@@ -249,8 +249,10 @@ export function ProjectEditor({
   // 与 probeErrors.thumbnails（请求失败）刻意分成两个状态——两者外观都是"没有缩略图"，
   // 但一个是环境未配置、一个是请求出错，混为一谈就无法定位。
   const [renderUnavailable, setRenderUnavailable] = useState(false);
+  // 讲稿栏三 Tab（讲稿 / 配音 / 动效）：沿用 propsOpen / animationOpen 作为唯一真源，
+  // 由它派生当前 Tab，避免再引入一份会漂移的 tab 状态。两个都关 = 讲稿 Tab。
   const [propsOpen, setPropsOpen] = useState(false);
-  // 逐页动效抽屉（tasks 3.2）：与配音设置同一个抽屉形态，不额外占一列。
+  // 逐页动效 Tab：与配音设置同一个面板形态，内嵌在讲稿栏里，不额外占一列。
   const [animationOpen, setAnimationOpen] = useState(false);
   // 单页动效视频统一在中间主舞台播放。抽屉是全屏遮罩，把 <video> 留在抽屉里
   // 会与主区域的 Player/页图并存成两个画面；预览成功后抽屉自动收起，画面只留一个。
@@ -287,14 +289,9 @@ export function ProjectEditor({
   const handleStagePreview = useCallback((next: AnimationStagePreview | null) => {
     setStageError('');
     setStagePreview(next);
-    // 预览成功后收起抽屉：全屏遮罩不会再把主舞台挡住。
-    if (next) setAnimationOpen(false);
+    // 动效面板已内嵌在讲稿栏 Tab，不再遮挡主舞台；预览直接显示在主舞台即可，
+    // 不强制把面板切回讲稿（否则用户正在调动效会被跳走）。
   }, []);
-
-  const closeAnimation = useCallback(() => {
-    setAnimationOpen(false);
-    clearStagePreview();
-  }, [clearStagePreview]);
 
   const propsDialogRef = useDialogA11y<HTMLElement>(() => setPropsOpen(false));
   const [oneDraftOpen, setOneDraftOpen] = useState(false);
@@ -1238,7 +1235,29 @@ export function ProjectEditor({
     // 草稿回到已保存值、生成方式回到增量、清掉上次失败提示，再拉一次待配音范围。
     voiceDraft.reset({ model: voiceModelName, voice: voiceId, ratePercent });
     setPropsOpen(true);
+    setAnimationOpen(false);
     void refreshVoiceStale();
+  };
+
+  // 讲稿栏当前 Tab：动效 > 配音 > 讲稿（与旧的模态抽屉优先级一致）。
+  const activeScriptTab: 'script' | 'voice' | 'animation' = animationOpen
+    ? 'animation'
+    : propsOpen
+      ? 'voice'
+      : 'script';
+  const selectScriptTab = (tab: 'script' | 'voice' | 'animation') => {
+    if (tab === 'voice') {
+      openVoiceDialog();
+    } else if (tab === 'animation') {
+      // 动效需要真实页面；无页面时不切换（按钮也会禁用）。
+      if (slidesState.mode !== 'real' || !activeSlideID) return;
+      setPropsOpen(false);
+      setAnimationOpen(true);
+    } else {
+      setPropsOpen(false);
+      setAnimationOpen(false);
+      // 只切 Tab，不动主舞台预览——预览归主区域管，Tab 切换不越界清理。
+    }
   };
 
   // 音色试听：草稿值 → 一次性 Blob。串音（换档/关窗即清）与泄漏（替换/卸载 revoke）
@@ -2031,19 +2050,7 @@ export function ProjectEditor({
           <button type="button" className="button-ghost" onClick={() => setOneDraftOpen(true)} disabled={!isReady || draftStatus.phase === 'generating'}>
             {t('editor.oneDraft')}
           </button>
-          <button type="button" className="button-ghost" onClick={openVoiceDialog} title={t('editor.propertiesTitle')}>
-            {t('editor.voiceButton')}
-          </button>
-          {/* 逐页动效：需要真实页面（有 slideId 才谈得上"这一页的动效"）。 */}
-          <button
-            type="button"
-            className="button-ghost"
-            disabled={slidesState.mode !== 'real' || !activeSlideID}
-            onClick={() => setAnimationOpen(true)}
-            title={t('editor.animationTitle')}
-          >
-            {t('editor.animationButton')}
-          </button>
+          {/* 配音与动效已移入讲稿栏的「讲稿 / 配音 / 动效」三 Tab，不再占用顶部按钮。 */}
           {/* B4-M1：导出要求 EDITOR（export.go:39）；无配音快照时无处可导，不渲染。 */}
           {canExport && realManifest && (
             <button
@@ -2405,19 +2412,95 @@ export function ProjectEditor({
             >
               ›
             </button>
-            <span className="eyebrow">{t('editor.scriptEyebrow')}</span>
-            <label className="script-language" title={t('editor.scriptLanguageTitle')}>
-              <select
-                value={scriptLanguage || 'zh-CN'}
-                onChange={(e) => persistScriptLanguage(e.currentTarget.value)}
-                aria-label={t('editor.scriptLanguage')}
-              >
-                <option value="zh-CN">{t('editor.languageChinese')}</option>
-                <option value="en-US">{t('editor.languageEnglish')}</option>
-              </select>
-            </label>
+            {/* 讲稿 / 配音 / 动效 三 Tab：配音与动效从顶部按钮与模态抽屉移到这里常驻。 */}
+            <div className="script-tabs" role="tablist" aria-label={t('editor.scriptEyebrow')}>
+              {(['script', 'voice', 'animation'] as const).map((tab) => (
+                <button
+                  key={tab}
+                  type="button"
+                  role="tab"
+                  aria-selected={activeScriptTab === tab}
+                  className={activeScriptTab === tab ? 'active' : ''}
+                  disabled={tab === 'animation' && (slidesState.mode !== 'real' || !activeSlideID)}
+                  onClick={() => selectScriptTab(tab)}
+                >
+                  {t(tab === 'script' ? 'editor.tabScript' : tab === 'voice' ? 'editor.tabVoice' : 'editor.tabAnimation')}
+                </button>
+              ))}
+            </div>
+            {activeScriptTab === 'script' && (
+              <label className="script-language" title={t('editor.scriptLanguageTitle')}>
+                <select
+                  value={scriptLanguage || 'zh-CN'}
+                  onChange={(e) => persistScriptLanguage(e.currentTarget.value)}
+                  aria-label={t('editor.scriptLanguage')}
+                >
+                  <option value="zh-CN">{t('editor.languageChinese')}</option>
+                  <option value="en-US">{t('editor.languageEnglish')}</option>
+                </select>
+              </label>
+            )}
           </div>
-          <div className="script-column-body">
+          {activeScriptTab === 'voice' && (
+            <div className="script-tabpanel" role="tabpanel">
+              <VoicePropsDrawer
+                dialogRef={propsDialogRef}
+                t={t}
+                models={voiceModels}
+                draftModel={voiceDraft.draft.model}
+                draftVoice={voiceDraft.draft.voice}
+                draftRate={voiceDraft.draft.ratePercent}
+                genMode={voiceDraft.genMode}
+                includeHiddenPages={includeHiddenPages}
+                hiddenPageCount={hiddenCount(slidesState.mode === 'real' ? slidesState.slides : [])}
+                hiddenScriptCount={hiddenScriptCount}
+                scriptReadyCount={scriptReadyCount}
+                staleCount={voiceStaleIds.length}
+                staleLoading={voiceStaleLoading}
+                preview={{
+                  loading: voicePreviewLoading,
+                  url: voicePreviewURL,
+                  error: voicePreviewError,
+                  model: voicePreviewModel,
+                  durationMs: voicePreviewDuration
+                }}
+                probeErrors={probeErrors}
+                saveError={voiceDraft.error}
+                saving={voiceDraft.saving}
+                canEdit={canEditScript}
+                onClose={() => selectScriptTab('script')}
+                onSelectModel={voiceDraft.selectModel}
+                onVoiceChange={voiceDraft.setVoice}
+                onRateChange={voiceDraft.setRate}
+                onGenModeChange={voiceDraft.setGenMode}
+                onToggleHiddenPages={setIncludeHiddenPages}
+                onPreview={() => void playVoicePreview()}
+                onRetryStale={() => void refreshVoiceStale()}
+                onRetryProbes={() => reloadProbes()}
+                onSubmit={() => void voiceDialogGenerate()}
+                inline
+              />
+            </div>
+          )}
+          {activeScriptTab === 'animation' && slidesState.mode === 'real' && activeSlideID && (
+            <div className="script-tabpanel" role="tabpanel">
+              <AnimationEditor
+                identity={identity}
+                projectId={projectId}
+                slideId={activeSlideID}
+                slideTitle={activeSlide?.title}
+                sourceRevisionNo={slidesState.revisionNo || initRevisionNo}
+                language={scriptLanguage || 'zh-CN'}
+                timelineKey={realManifest?.timelineKey}
+                canEdit={canEditScript}
+                trackEditor={exportAnimation?.capabilities?.trackEditor === true}
+                onPreview={handleStagePreview}
+                onClose={() => selectScriptTab('script')}
+                inline
+              />
+            </div>
+          )}
+          <div className={`script-column-body${activeScriptTab === 'script' ? '' : ' hidden'}`}>
             {scriptsLoadError && (
               <div className="load-failure" role="alert">
                 <p className="form-error">{scriptsLoadError}</p>
@@ -2568,66 +2651,7 @@ export function ProjectEditor({
         </button>
       )}
 
-      {/* 语音属性抽屉：仅语音模型 / 音色 / 语速 + 保存。保存后持久化到数据库。 */}
-      {animationOpen && slidesState.mode === 'real' && activeSlideID && (
-        <div className="drawer-backdrop" onClick={closeAnimation}>
-          <AnimationEditor
-            identity={identity}
-            projectId={projectId}
-            slideId={activeSlideID}
-            slideTitle={activeSlide?.title}
-            sourceRevisionNo={slidesState.revisionNo || initRevisionNo}
-            language={scriptLanguage || 'zh-CN'}
-            timelineKey={realManifest?.timelineKey}
-            canEdit={canEditScript}
-            // 元素级轨道编辑按租户开通（capabilities.trackEditor）。拿不到导出选项时
-            // 一律当作未开通：宁可少显示一个入口，也不要给一个保存后才失败的控件。
-            trackEditor={exportAnimation?.capabilities?.trackEditor === true}
-            // 预览结果进主舞台；父组件持有 blob URL 并在收起抽屉后继续播放。
-            onPreview={handleStagePreview}
-            onClose={closeAnimation}
-          />
-        </div>
-      )}
-
-      {propsOpen && (
-        <VoicePropsDrawer
-          dialogRef={propsDialogRef}
-          t={t}
-          models={voiceModels}
-          draftModel={voiceDraft.draft.model}
-          draftVoice={voiceDraft.draft.voice}
-          draftRate={voiceDraft.draft.ratePercent}
-          genMode={voiceDraft.genMode}
-          includeHiddenPages={includeHiddenPages}
-          hiddenPageCount={hiddenCount(slidesState.mode === 'real' ? slidesState.slides : [])}
-          hiddenScriptCount={hiddenScriptCount}
-          scriptReadyCount={scriptReadyCount}
-          staleCount={voiceStaleIds.length}
-          staleLoading={voiceStaleLoading}
-          preview={{
-            loading: voicePreviewLoading,
-            url: voicePreviewURL,
-            error: voicePreviewError,
-            model: voicePreviewModel,
-            durationMs: voicePreviewDuration
-          }}
-          probeErrors={probeErrors}
-          saveError={voiceDraft.error}
-          saving={voiceDraft.saving}
-          canEdit={canEditScript}
-          onClose={() => setPropsOpen(false)}
-          onSelectModel={voiceDraft.selectModel}
-          onVoiceChange={voiceDraft.setVoice}
-          onRateChange={voiceDraft.setRate}
-          onGenModeChange={voiceDraft.setGenMode}
-          onToggleHiddenPages={setIncludeHiddenPages}
-          onPreview={() => void playVoicePreview()}
-          onRetryStale={() => void refreshVoiceStale()}
-          onRetryProbes={() => reloadProbes()}
-          onSubmit={() => void voiceDialogGenerate()}
-        />
-      )}
+      {/* 配音与动效已改为讲稿栏内的 Tab（见上方 .script-tabpanel），不再作为模态抽屉渲染。 */}
 
       {oneClickOpen && (
         <OneClickDrawer

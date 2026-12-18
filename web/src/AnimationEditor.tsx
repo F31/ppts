@@ -91,7 +91,8 @@ export function AnimationEditor({
   trackEditor,
   /** 预览结果上报给编辑页主舞台。父组件持有场景，抽屉收起后画面还在。 */
   onPreview,
-  onClose
+  onClose,
+  inline = false
 }: {
   identity: ClientIdentity;
   projectId: string;
@@ -106,10 +107,12 @@ export function AnimationEditor({
   trackEditor: boolean;
   onPreview: (preview: AnimationStagePreview | null) => void;
   onClose: () => void;
+  /** 作为讲稿栏「动效」Tab 内嵌展示：不套模态、不抢焦点；用 Tab 切换离开即可。 */
+  inline?: boolean;
 }) {
   const { t } = useI18n();
-  // 与其它抽屉同一套无障碍行为：Esc 关闭、焦点收在抽屉内。
-  const dialogRef = useDialogA11y<HTMLElement>(onClose);
+  // 模态抽屉：Esc 关闭、焦点收在抽屉内。Tab 内嵌时保留 Esc，但不抢焦点/不设 aria-modal。
+  const dialogRef = useDialogA11y<HTMLElement>(onClose, !inline);
   const scope = useMemo<AnimationScope>(
     () => ({ projectId, slideId, sourceRevisionNo, language }),
     [projectId, slideId, sourceRevisionNo, language]
@@ -625,12 +628,12 @@ export function AnimationEditor({
 
   return (
     <aside
-      className="properties-drawer animation-drawer"
-      role="dialog"
-      aria-modal="true"
+      className={inline ? 'properties-drawer animation-drawer inline' : 'properties-drawer animation-drawer'}
+      role={inline ? undefined : 'dialog'}
+      aria-modal={inline ? undefined : true}
       aria-label={t('editor.animationTitle')}
-      ref={dialogRef}
-      onClick={(event) => event.stopPropagation()}
+      ref={inline ? undefined : dialogRef}
+      onClick={inline ? undefined : (event) => event.stopPropagation()}
     >
       <header>
         <div>
@@ -638,9 +641,11 @@ export function AnimationEditor({
           <h2>{t('editor.animationTitle')}</h2>
           {slideTitle && <p className="animation-slide">{slideTitle}</p>}
         </div>
-        <button type="button" className="dialog-close-icon" onClick={onClose} aria-label={t('common.close')} title={t('common.close')}>
-          ×
-        </button>
+        {!inline && (
+          <button type="button" className="dialog-close-icon" onClick={onClose} aria-label={t('common.close')} title={t('common.close')}>
+            ×
+          </button>
+        )}
       </header>
 
       {loading && <p className="narration-note">{t('editor.animationLoading')}</p>}

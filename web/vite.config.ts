@@ -2,6 +2,31 @@ import { writeFileSync } from 'node:fs';
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 
+// 开发态 API 目标：默认 8080；若被其他服务占用，用 PPTS_DEV_API_TARGET 覆盖（如 8081）。
+const API_TARGET = process.env.PPTS_DEV_API_TARGET || 'http://localhost:8080';
+
+// 后端 REST 端点分布在多个顶级路径（不只 /api），Connect RPC 走 /ppts.v1.。
+// 这些前缀必须全部代理，否则 dev 模式下 REST 请求会被 Vite 的 SPA fallback 回退成
+// index.html（HTML），前端 response.json() 解析时抛「Unexpected token '<'」，
+// 表现就是角色信息读取失败、权限判定被放宽（A26）。
+const REST_PREFIXES = [
+  '/api',
+  '/members',
+  '/projects',
+  '/artifacts',
+  '/auth',
+  '/jobs',
+  '/tags',
+  '/folders',
+  '/me',
+  '/public',
+  '/settings',
+  '/login',
+  '/ppts/object',
+  '/healthz',
+  '/debug/vars'
+];
+
 export default defineConfig({
   // 注意：不要在这里 define VITE_ALLOW_DEV_IDENTITY —— 发行版登录页不允许出现开发身份入口。
   // 开发态（vite dev）由 auth.ts 的 import.meta.env.DEV 自动放行；确有联调需要时用
@@ -25,26 +50,15 @@ export default defineConfig({
   server: {
     port: 5173,
     proxy: {
+      // Connect RPC（过程名以 /ppts.v1. 开头）优先级最高，放在最前。
       '/ppts.v1.': {
-        target: 'http://localhost:8080',
+        target: API_TARGET,
         changeOrigin: true
       },
-      '/api': {
-        target: 'http://localhost:8080',
-        changeOrigin: true
-      },
-      '/ppts/object': {
-        target: 'http://localhost:8080',
-        changeOrigin: true
-      },
-      '/healthz': {
-        target: 'http://localhost:8080',
-        changeOrigin: true
-      },
-      '/debug/vars': {
-        target: 'http://localhost:8080',
-        changeOrigin: true
-      }
+      // 其余为原生 REST 端点，按精确前缀代理；顺序不影响行为，Vite 按 key 前缀匹配。
+      ...Object.fromEntries(
+        REST_PREFIXES.map((prefix) => [prefix, { target: API_TARGET, changeOrigin: true }])
+      )
     }
   }
 });

@@ -103,6 +103,9 @@ export function Projects({
   const [archived, setArchived] = useState<ArchivedProject[]>([]);
   const [archivedBusy, setArchivedBusy] = useState(false);
   const [expandedProjectId, setExpandedProjectId] = useState('');
+  // 卡片视图：悬停/离开带来的「临时展开」。与 expandedProjectId（点击固定展开）分开，
+  // 这样移开鼠标只收起临时态，不会覆盖用户显式点开的固定态。表格视图不使用此状态。
+  const [hoveredProjectId, setHoveredProjectId] = useState('');
   // 导出弹窗：目标版本 + 已构建的播放清单（就地弹 ExportDialog，不再跳到编辑器）。
   const [exportTarget, setExportTarget] = useState<{ projectId: string; revisionNo: number } | null>(null);
   const [exportManifest, setExportManifest] = useState<PlaybackManifest | null>(null);
@@ -279,6 +282,8 @@ export function Projects({
   );
 
   const toggleVersions = async (project: Project) => {
+    // 点击时清掉临时悬停态：否则「悬停已展开 → 点击想收起」会因 hover 仍生效而看起来没反应。
+    setHoveredProjectId('');
     if (expandedProjectId === project.id) {
       setExpandedProjectId('');
       return;
@@ -627,7 +632,7 @@ export function Projects({
       </div>
     ) : null;
 
-  const renderVersionList = (project: Project) => {
+  const renderVersionList = (project: Project, variant: 'table' | 'cards' = 'table') => {
     const state = versionsByProject[project.id];
     if (!state || state.loading) return <p className="cell-sub">{t('common.loading')}</p>;
     if (state.error) return <p className="api-status error" role="alert">{state.error}</p>;
@@ -695,6 +700,137 @@ export function Projects({
         setError(err instanceof Error ? err.message : t('projects.downloadFailed'));
       }
     };
+
+    // 卡片视图：每份 PPT 是一张独立文档行，承载缩略图位、名称、当前版本徽章、页数、
+    // 配音状态文字徽章与操作。全部按钮复用上面 table 分支的同一套逻辑与 i18n，仅布局不同。
+    if (variant === 'cards') {
+      return (
+        <ul className="doc-list">
+          {state.revisions.map((revision) => {
+            const isEditing = editingCell === editKey(revision.revisionNo);
+            const voiceStatus = state.voice[revision.revisionNo];
+            const canExportRevision = voiceStatus?.status === 'complete';
+            const editorHref = `/projects/${project.id}/editor${revision.isCurrent ? '' : `?rev=${revision.revisionNo}`}`;
+            return (
+              <li className="doc-row" key={revision.revisionNo}>
+                <div className="doc-thumb" aria-hidden="true">
+                  <svg viewBox="0 0 24 30" width="30" height="38" focusable="false">
+                    <rect x="1" y="1" width="22" height="28" rx="2" fill="none" stroke="currentColor" strokeWidth="1.4" />
+                    <path d="M6 8h12M6 12h12M6 16h8" stroke="currentColor" strokeWidth="1.2" opacity=".55" />
+                  </svg>
+                </div>
+                <div className="doc-info">
+                  <div className="doc-title-line">
+                    {isEditing ? (
+                      <input
+                        className="ppt-name-input"
+                        defaultValue={getDisplayName(revision)}
+                        autoFocus
+                        onBlur={(e) => commitEdit(revision.revisionNo, e.currentTarget.value.trim())}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') e.currentTarget.blur();
+                          if (e.key === 'Escape') setEditingCell(null);
+                        }}
+                      />
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          className="ppt-name doc-name"
+                          title={t('projects.viewPpt')}
+                          onClick={() => navigate(editorHref)}
+                        >
+                          {getDisplayName(revision)}
+                        </button>
+                        <button
+                          type="button"
+                          className="ppt-name-edit"
+                          title={t('projects.editPptName')}
+                          aria-label={t('projects.editPptName')}
+                          onClick={() => startEdit(revision.revisionNo)}
+                        >
+                          ✎
+                        </button>
+                      </>
+                    )}
+                    {revision.isCurrent && (
+                      <span className="doc-current-badge">{t('projects.currentVersionBadge')}</span>
+                    )}
+                  </div>
+                  <div className="doc-meta-line">
+                    <span>{t('projects.colSlides')} {revision.pageCount}</span>
+                    <span>v{revision.revisionNo}</span>
+                    <TagChips projectId={project.id} />
+                  </div>
+                  <span className={`state-tag ${statusClass(voiceStatus)}`} title={statusTitle(voiceStatus)}>
+                    {statusLabel(voiceStatus)}
+                  </span>
+                </div>
+                <div className="doc-actions">
+                  <button
+                    type="button"
+                    className="button-ghost"
+                    onClick={() => navigate(editorHref)}
+                    title={t('projects.view')}
+                  >
+                    {t('projects.view')}
+                  </button>
+                  {canExportRevision ? (
+                    <button
+                      type="button"
+                      className="button-ghost"
+                      onClick={() => void openExport(project.id, revision.revisionNo)}
+                      title={t('projects.export')}
+                    >
+                      {t('projects.export')}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="button-ghost"
+                      onClick={() => void downloadRevision(revision)}
+                      title={t('projects.downloadPpt')}
+                    >
+                      {t('projects.downloadPpt')}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="button-ghost danger"
+                    onClick={async () => {
+                      const ok = await confirmAsk({
+                        kind: 'confirm',
+                        titleKey: revision.isCurrent ? 'projects.deleteCurrentPptTitle' : 'projects.deletePptTitle',
+                        messageKey: revision.isCurrent ? 'projects.deleteCurrentPptConfirm' : 'projects.deletePptConfirm',
+                        messageValues: { name: getDisplayName(revision), no: revision.revisionNo },
+                        confirmKey: 'common.delete',
+                        danger: true
+                      });
+                      if (!ok) return;
+                      try {
+                        await deleteSourceRevision(identity, project.id, revision.revisionNo);
+                        pushNotice(t('projects.pptDeleted', { name: getDisplayName(revision) }));
+                        void load(true);
+                        void fetchVersions(project);
+                      } catch (err) {
+                        const msg = err instanceof Error ? err.message : t('projects.deletePptFailed');
+                        if (msg.includes('only revision') || msg.includes('唯一')) setError(t('projects.deleteLastBlocked'));
+                        else if (msg.includes('current revision') || msg.includes('当前生效版本')) setError(t('projects.deleteCurrentBlocked'));
+                        else setError(msg);
+                      }
+                    }}
+                    title={t('projects.deletePpt')}
+                  >
+                    {t('projects.deletePpt')}
+                  </button>
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      );
+    }
+
     return (
       <table className="data-table nested-table">
         <thead>
@@ -1398,33 +1534,63 @@ export function Projects({
               ) : (
                 <div className="project-cards">
                   {visible.map((project) => {
+                    const vstate = versionsByProject[project.id];
+                    const docCount = vstate?.revisions.length ?? 0;
+                    const expanded = expandedProjectId === project.id || hoveredProjectId === project.id;
                     return (
-                      <div key={project.id} className={`project-card ${project.archived ? 'row-muted' : ''}`}>
-                        {canOrganize && (
-                          <label className="card-check">
-                            <input
-                              type="checkbox"
-                              checked={selected.has(project.id)}
-                              onChange={() => toggleSelect(project.id)}
-                              aria-label={t('projects.select', { title: project.title })}
-                            />
-                          </label>
-                        )}
-                        <div className="pc-head">
-                          {renderProjectName(project)}
+                      <section
+                        key={project.id}
+                        className={`project-group ${project.archived ? 'row-muted' : ''} ${expanded ? 'is-expanded' : ''}`}
+                        onMouseEnter={() => {
+                          setHoveredProjectId(project.id);
+                          // 悬停即预取版本列表：缓存不存在才拉，避免快速划过时重复请求。
+                          if (!versionsByProject[project.id]) void fetchVersions(project);
+                        }}
+                        onMouseLeave={() => setHoveredProjectId((current) => (current === project.id ? '' : current))}
+                      >
+                        <header className="pg-head">
+                          {canOrganize && (
+                            <label className="card-check">
+                              <input
+                                type="checkbox"
+                                checked={selected.has(project.id)}
+                                onChange={() => toggleSelect(project.id)}
+                                aria-label={t('projects.select', { title: project.title })}
+                              />
+                            </label>
+                          )}
+                          <button
+                            type="button"
+                            className="pg-toggle"
+                            onClick={() => void toggleVersions(project)}
+                            aria-expanded={expanded}
+                            title={t('projects.showPpts')}
+                          >
+                            <span className="pg-chevron" aria-hidden="true">{expanded ? '▾' : '▸'}</span>
+                            <span className="pg-titles">
+                              <span className="pg-name">{project.title}</span>
+                              <small className="pg-sub">
+                                {t('projects.docCount', { n: docCount })} · {t('projects.createdAt', { date: new Date(project.createdAtUnix * 1000).toLocaleDateString() })}
+                              </small>
+                            </span>
+                          </button>
                           {project.archived && (
                             <span className="state-tag empty">{t('projects.archivedBadge')}</span>
                           )}
+                        </header>
+                        <div className="pg-org">
+                          <span className="pc-org">{t('folders.title')}: <FolderControl projectId={project.id} /></span>
+                          <TagControl projectId={project.id} />
                         </div>
-                        <div className="pc-meta">
-                          <span className="pc-org">
-                            {t('folders.title')}: <FolderControl projectId={project.id} />
-                          </span>
-                        </div>
-                        <TagControl projectId={project.id} />
-                        {expandedProjectId === project.id && <div className="project-card-detail">{renderRenameError(project)}{renderVersionList(project)}</div>}
-                        {renderActions(project)}
-                      </div>
+                        {/* 项目级操作放在文档列表之前：悬停展开时按钮位置不动，避免误点。 */}
+                        <div className="pg-actions">{renderActions(project)}</div>
+                        {expanded && (
+                          <div className="pg-detail">
+                            {renderRenameError(project)}
+                            {renderVersionList(project, 'cards')}
+                          </div>
+                        )}
+                      </section>
                     );
                   })}
                 </div>
@@ -1451,7 +1617,7 @@ export function Projects({
               return next;
             });
             void load(true);
-            if (expandedProjectId === pid) void fetchVersions(importTarget);
+            if (expandedProjectId === pid || hoveredProjectId === pid) void fetchVersions(importTarget);
           }}
         />
       )}

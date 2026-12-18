@@ -46,6 +46,8 @@ export type VoicePropsDrawerProps = {
   onRetryStale: () => void;
   onRetryProbes: () => void;
   onSubmit: () => void;
+  /** 作为讲稿栏「配音」Tab 内嵌展示：不套模态遮罩、不抢焦点，内容原样复用。 */
+  inline?: boolean;
 };
 
 /** 音色显示名：网关返回的是 `provider:voice` 形式，用户只需要后段。 */
@@ -65,31 +67,38 @@ export function VoicePropsDrawer(props: VoicePropsDrawerProps) {
   const { dialogRef, t, models, draftModel, draftVoice, draftRate, preview, probeErrors } = props;
   const voices = models.find((model) => model.name === draftModel)?.voices ?? [];
 
+  // inline 形态下是讲稿栏里的一个 Tab 面板，不再是模态抽屉：容器退化成普通
+  // section，去掉 role=dialog/aria-modal 与关闭按钮，焦点陷阱也由调用方关闭。
   return (
-    <div className="drawer-backdrop" onClick={props.onClose}>
+    <div
+      className={props.inline ? 'script-inline-drawer' : 'drawer-backdrop'}
+      onClick={props.inline ? undefined : props.onClose}
+    >
       <aside
-        className="properties-drawer"
-        role="dialog"
-        aria-modal="true"
+        className={props.inline ? 'properties-drawer inline' : 'properties-drawer'}
+        role={props.inline ? undefined : 'dialog'}
+        aria-modal={props.inline ? undefined : true}
         aria-label={t('editor.properties')}
-        onClick={(event) => event.stopPropagation()}
-        ref={dialogRef}
+        onClick={props.inline ? undefined : (event) => event.stopPropagation()}
+        ref={props.inline ? undefined : dialogRef}
       >
-        <header>
-          <div>
-            <span className="eyebrow">{t('editor.properties')}</span>
-            <h2>{t('editor.properties')}</h2>
-          </div>
-          <button
-            type="button"
-            className="dialog-close-icon"
-            onClick={props.onClose}
-            aria-label={t('common.close')}
-            title={t('common.close')}
-          >
-            ×
-          </button>
-        </header>
+        {!props.inline && (
+          <header>
+            <div>
+              <span className="eyebrow">{t('editor.properties')}</span>
+              <h2>{t('editor.properties')}</h2>
+            </div>
+            <button
+              type="button"
+              className="dialog-close-icon"
+              onClick={props.onClose}
+              aria-label={t('common.close')}
+              title={t('common.close')}
+            >
+              ×
+            </button>
+          </header>
+        )}
         <section className="panel nested">
           <label className="field-label">
             {t('editor.voiceModel')}
