@@ -140,13 +140,19 @@ docker compose up -d
 ### 方式二：单二进制（SQLite 零配置）
 
 ```bash
-scripts/package.sh [版本号]        # 缺省取 git describe
+scripts/package.sh [版本号]        # 缺省取 git describe，默认产出完整包 + 核心包
 tar xzf dist/ppts-<版本>-linux-amd64.tar.gz && cd ppts-<版本>-linux-amd64
 sudo ./install.sh                  # 装依赖 → 建账号 → 生成配置 → 建库迁移 → systemd 启动
 ```
 
-发行包内含：单一入口二进制 `ppts`（`CGO_ENABLED=0` 纯静态）、静态 ffmpeg/ffprobe、`install.sh`、systemd unit 与配置模板。
-**前端产物与 SQL 迁移均已内嵌进二进制**，单文件即可部署。
+两种发行包，均含单一入口二进制 `ppts`（`CGO_ENABLED=0` 纯静态）、`install.sh`、systemd unit 与配置模板，**前端产物与 SQL 迁移均已内嵌进二进制**：
+
+| 包名 | ffmpeg/ffprobe | 体积 | 适用 |
+|---|---|---|---|
+| `ppts-<版本>-linux-amd64.tar.gz`（完整包） | 随包附带静态构建（带 libass） | ~69 MB | 开箱即用、离线部署、版本锁定 |
+| `ppts-<版本>-linux-amd64-core.tar.gz`（核心包） | 由 `install.sh` 装系统依赖 | ~13 MB | 常规在线部署，包体最小化 |
+
+核心包的安装脚本会探测系统 `ffmpeg`/`ffprobe` 并校验 `subtitles` 滤镜（libass，字幕烧录必需），缺失即给出明确安装指引而非静默继续。ppts 运行时通过 PATH 或 `PPTS_FFMPEG` 定位，两种包行为一致。只想构建一种包时用 `PACKAGE_VARIANT=core` 或 `PACKAGE_VARIANT=full`。
 
 四个子命令：
 

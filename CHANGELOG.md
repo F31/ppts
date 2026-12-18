@@ -1,5 +1,25 @@
 # 变更说明
 
+## v0.6.4
+
+发行包拆成核心包与完整包两种形态；核心包体积从 69 MB 降到约 13 MB。不改产品代码，已有成品与前版二进制行为一致。
+
+### 行为变化
+
+- `scripts/package.sh` 默认一次产出两个包：`ppts-<版本>-linux-amd64.tar.gz`（完整包，自带静态 ffmpeg/ffprobe）与 `ppts-<版本>-linux-amd64-core.tar.gz`（核心包，仅 ppts + 安装脚本）。可用 `PACKAGE_VARIANT=core|full|both` 选择，`SKIP_GO=1` 支持跨平台打包。
+- 核心包的 `install.sh` 从系统 PATH 探测 ffmpeg/ffprobe，缺失时给出明确安装指引（含 Debian/Ubuntu 与 RHEL/Fedora 命令），并校验 `subtitles` 滤镜（libass）——缺滤镜直接报错，不静默产出无字幕视频。完整包安装行为不变。
+- 两包的 ppts 二进制相同，运行时通过 PATH 或 `PPTS_FFMPEG` 定位 ffmpeg，行为一致。
+
+### 运维
+
+- 常规在线部署用核心包（~13 MB），离线或版本锁定场景用完整包（~69 MB）。
+- 核心包需先在目标机装带 libass 的 ffmpeg：`apt-get install -y ffmpeg` 或 `dnf install -y ffmpeg`。
+- 发布构建 `GOWORK=off`；两包各带 `.sha256`。
+
+### 回滚
+
+直接用 v0.6.3 的完整包二进制替换即可；本次未改产品代码与数据模型，无需迁移。
+
 ## v0.6.3
 
 讲稿编辑栏改为「讲稿 / 配音 / 动效」三个 Tab；项目列表卡片支持悬停展开、移开折叠。只改前端交互与开发联调配置，播放器、导出格式和数据模型不变，已有成品不受影响。

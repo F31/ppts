@@ -5,10 +5,15 @@
 # 幂等：可重复执行；已存在的配置/账号/数据库不会被覆盖。
 #
 # 布局：
-#   /opt/ppts/bin/          ppts（server/worker/migrate 子命令）+ ffmpeg ffprobe
+#   /opt/ppts/bin/          ppts（server/worker/migrate 子命令）；完整包另含 ffmpeg ffprobe
 #   /etc/ppts/config.env    两个服务共用的环境配置（systemd EnvironmentFile）
 #   /var/lib/ppts/          本地对象存储 + LibreOffice profile
 #   systemd: ppts-api.service ppts-worker.service
+#
+# 两种发行包：
+#   完整包：bin/ 自带静态 ffmpeg/ffprobe（带 libass），直接安装。
+#   核心包：bin/ 只有 ppts；ffmpeg/ffprobe 从系统 PATH 探测，缺失则报错并给出安装指引。
+#           ppts 运行时同样通过 PATH 或 PPTS_FFMPEG 定位，两者行为一致。
 #
 # 环境变量开关：
 #   SKIP_DEPS=1    跳过系统依赖安装（离线/已装好依赖时）
@@ -32,20 +37,31 @@ die() { printf '[install] ERROR: %s\n' "$*" >&2; exit 1; }
 
 # ---------- 1. 系统依赖 ----------
 # LibreOffice（页面渲染）、poppler（PDF→PNG）、中文字体（字幕烧录）、PostgreSQL。
+# ffmpeg/ffprobe 仅核心包需要随系统安装：完整包自带静态构建，无需重复装。
+BUNDLED_FFMPEG=0
+[[ -x "$SRC_DIR/bin/ffmpeg" && -x "$SRC_DIR/bin/ffprobe" ]] && BUNDLED_FFMPEG=1
+if (( BUNDLED_FFMPEG )); then
+  log "检测到完整包：ffmpeg/ffprobe 随包提供，跳过系统安装"
+else
+  log "检测到核心包：ffmpeg/ffprobe 将从系统安装"
+fi
+
 install_deps() {
   if command -v apt-get >/dev/null 2>&1; then
     export DEBIAN_FRONTEND=noninteractive
     apt-get update -qq
-    apt-get install -y --no-install-recommends \
-      libreoffice-impress-nogui poppler-utils fonts-wqy-zenhei postgresql
+    local pkgs=(libreoffice-impress-nogui poppler-utils fonts-wqy-zenhei postgresql)
+    (( BUNDLED_FFMPEG )) || pkgs+=(ffmpeg)
+    apt-get install -y --no-install-recommends "${pkgs[@]}"
   elif command -v dnf >/dev/null 2>&1; then
-    dnf install -y libreoffice-impress poppler-utils wqy-zenhei-fonts postgresql-server
+    dnf install -y libreoffice-impress poppler-utils wqy-zenhei-fonts postgresql-server ffmpeg
     # RHEL 系首次安装需初始化数据目录
     if [[ ! -d /var/lib/pgsql/data/base ]]; then
       postgresql-setup --initdb || /usr/bin/postgresql-setup --initdb
     fi
   else
     log "未识别的包管理器，跳过依赖安装；请自行确保 libreoffice-impress / poppler-utils / 中文字体 / postgresql 可用"
+    (( BUNDLED_FFMPEG )) || log "核心包还需自行安装带 libass 的 ffmpeg 与 ffprobe，并确保在 PATH 中"
   fi
 }
 if [[ "${SKIP_DEPS:-0}" != "1" ]]; then
@@ -65,9 +81,24 @@ install -d -m 0750 -o "$APP_USER" -g "$APP_USER" "$DATA_DIR" "$DATA_DIR/objects"
 
 # ---------- 3. 安装二进制 ----------
 install -m 0755 "$SRC_DIR/bin/ppts" "$PREFIX/bin/"
-# ffmpeg/ffprobe 为随包附带的静态构建（带 libass 字幕滤镜）
-install -m 0755 "$SRC_DIR/bin/ffmpeg" "$SRC_DIR/bin/ffprobe" "$PREFIX/bin/"
-log "二进制安装到 $PREFIX/bin"
+if (( BUNDLED_FFMPEG )); then
+  # 完整包：随包附带的静态构建（打包时已校验 libass 与可执行性）
+  install -m 0755 "$SRC_DIR/bin/ffmpeg" "$SRC_DIR/bin/ffprobe" "$PREFIX/bin/"
+  log "二进制安装到 $PREFIX/bin（含随包 ffmpeg/ffprobe）"
+else
+  # 核心包：ppts 通过 PATH 或 PPTS_FFMPEG 定位 ffmpeg，两者都必须可用。
+  # 缺 ffprobe 会让 MP4 导出在 worker 里恒定失败（历史事故），所以两个都要校验。
+  FFMPEG_BIN="$(command -v ffmpeg || true)"
+  FFPROBE_BIN="$(command -v ffprobe || true)"
+  if [[ -z "$FFMPEG_BIN" || -z "$FFPROBE_BIN" ]]; then
+    die $'核心包需要系统提供 ffmpeg 与 ffprobe（当前：ffmpeg='"${FFMPEG_BIN:-缺失}"$' ffprobe='"${FFPROBE_BIN:-缺失}"$'）。\n   Debian/Ubuntu: sudo apt-get install -y ffmpeg\n   RHEL/Fedora:   sudo dnf install -y ffmpeg\n   装完重新运行本脚本；或使用自带 ffmpeg 的完整包。'
+  fi
+  # 字幕烧录依赖 libass（subtitles 滤镜）。缺失时不静默继续——否则 MP4 会没有字幕。
+  if ! "$FFMPEG_BIN" -hide_banner -filters 2>/dev/null | grep -qw subtitles; then
+    die $'系统 ffmpeg（'"$FFMPEG_BIN"$'）缺少 subtitles 滤镜（libass），MP4 字幕烧录不可用。\n   请安装带 libass 的 ffmpeg，或改用自带静态 ffmpeg 的完整包。'
+  fi
+  log "二进制安装到 $PREFIX/bin（ffmpeg=$FFMPEG_BIN ffprobe=$FFPROBE_BIN，libass 已校验）"
+fi
 
 # ---------- 4. 配置（已存在则不覆盖） ----------
 # 先确保 PostgreSQL 已启动，否则下面的在线集群端口探测会落空
