@@ -275,12 +275,15 @@ function CloneWizard({ identity, t, lang, quota, onClose, onCreated }: WizardPro
 
   const startRecording = async () => {
     setError('');
+    // 非安全上下文（HTTP 且非 localhost）下浏览器不提供 mediaDevices。
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
       setError(t('voiceclone.micUnsupported'));
       return;
     }
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      // 各浏览器支持容器不同（Chrome/Firefox: webm/ogg，Safari: mp4），
+      // 不传 mimeType 让浏览器选默认，文件名按实际类型决定。
       const recorder = new MediaRecorder(stream);
       chunks.current = [];
       recorder.ondataavailable = (e) => {
@@ -288,8 +291,10 @@ function CloneWizard({ identity, t, lang, quota, onClose, onCreated }: WizardPro
       };
       recorder.onstop = () => {
         stream.getTracks().forEach((track) => track.stop());
-        const blob = new Blob(chunks.current, { type: recorder.mimeType || 'audio/webm' });
-        const file = new File([blob], 'sample.webm', { type: blob.type });
+        const mime = recorder.mimeType || chunks.current[0]?.type || 'audio/webm';
+        const blob = new Blob(chunks.current, { type: mime });
+        const ext = mime.includes('mp4') ? 'm4a' : mime.includes('ogg') ? 'ogg' : 'webm';
+        const file = new File([blob], `sample.${ext}`, { type: blob.type });
         acceptSample(file, sampleSec);
       };
       recorder.start();
@@ -305,8 +310,16 @@ function CloneWizard({ identity, t, lang, quota, onClose, onCreated }: WizardPro
           return s + 1;
         });
       }, 1000);
-    } catch {
-      setError(t('voiceclone.micDenied'));
+    } catch (err: unknown) {
+      // 不再把所有失败都说成「权限被拒」：设备缺失/被占用/策略拦截对应不同指引。
+      const name = err instanceof DOMException ? err.name : '';
+      if (name === 'NotFoundError' || name === 'DevicesNotFoundError' || name === 'OverconstrainedError') {
+        setError(t('voiceclone.micNotFound'));
+      } else if (name === 'NotReadableError' || name === 'TrackStartError' || name === 'AbortError') {
+        setError(t('voiceclone.micBusy'));
+      } else {
+        setError(t('voiceclone.micDenied'));
+      }
     }
   };
 

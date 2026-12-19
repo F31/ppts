@@ -122,4 +122,13 @@ func TestSecurityHeaders(t *testing.T) {
 	if csp == "" || !strings.Contains(csp, "frame-ancestors 'none'") || !strings.Contains(csp, "https://idp.example.com") {
 		t.Fatalf("unexpected CSP: %q", csp)
 	}
+	// 声音克隆向导依赖同源 getUserMedia 录音：microphone 必须放开 self，
+	// 写成 microphone=() 会被浏览器直接拒绝（NotAllowedError）。
+	pp := rr.Header().Get("Permissions-Policy")
+	if !strings.Contains(pp, "microphone=(self)") {
+		t.Fatalf("Permissions-Policy must allow same-origin microphone, got %q", pp)
+	}
+	if strings.Contains(pp, "camera=(self)") || strings.Contains(pp, "geolocation=(self)") {
+		t.Fatalf("camera/geolocation must stay disabled: %q", pp)
+	}
 }

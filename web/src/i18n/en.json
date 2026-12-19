@@ -1760,5 +1760,7 @@
   "voiceclone.creating": "Cloning…",
   "voiceclone.createFailed": "Cloning failed. Check the sample quality or try again later.",
   "editor.voiceGroupClones": "My voices",
-  "editor.voiceManageClones": "Manage my voices (clone a voice) →"
+  "editor.voiceManageClones": "Manage my voices (clone a voice) →",
+  "voiceclone.micNotFound": "No microphone detected. Connect one and try again, or upload a file instead.",
+  "voiceclone.micBusy": "The microphone is busy or could not start. Close other apps using it, or upload a file instead."
 }

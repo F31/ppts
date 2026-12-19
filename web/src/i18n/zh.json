@@ -1760,5 +1760,7 @@
   "voiceclone.creating": "正在克隆…",
   "voiceclone.createFailed": "克隆失败，请检查样本质量或稍后重试",
   "editor.voiceGroupClones": "我的音色",
-  "editor.voiceManageClones": "管理我的音色（克隆声音）→"
+  "editor.voiceManageClones": "管理我的音色（克隆声音）→",
+  "voiceclone.micNotFound": "未检测到可用的麦克风设备，请连接麦克风后重试，或改用上传文件",
+  "voiceclone.micBusy": "麦克风被其他应用占用或暂时无法启动，请关闭占用它的应用后重试，或改用上传文件"
 }

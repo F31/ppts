@@ -69,7 +69,9 @@ func securityHeaders(next http.Handler, cfg SecurityHeadersConfig) http.Handler 
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("X-Frame-Options", "DENY")
 		h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
-		h.Set("Permissions-Policy", "geolocation=(), microphone=(), camera=(), payment=()")
+		// microphone=(self)：声音克隆向导需要在同源页面调用 getUserMedia 录音；
+		// 其余敏感能力保持关闭。注意不能写 microphone=()——那会让浏览器直接拒绝录音请求。
+		h.Set("Permissions-Policy", "geolocation=(), microphone=(self), camera=(), payment=()")
 		if cfg.CSP != "" {
 			h.Set("Content-Security-Policy", cfg.CSP)
 		}
