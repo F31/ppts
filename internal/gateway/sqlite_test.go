@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/F31/ppts/internal/db"
+	"github.com/F31/ppts/internal/integrations/customhttp"
 	"github.com/F31/ppts/internal/tenant"
 	"github.com/F31/ppts/migrations"
 )
@@ -46,9 +47,18 @@ func newTestGateway(tenant string, enabled bool) *Gateway {
 		VisionModel: "vision-model",
 		Voice:       "zh-CN-female",
 		SampleRate:  24000,
-		IsDefault:   true,
-		Enabled:     enabled,
-		Version:     1,
+		Options: &customhttp.Config{
+			Path:            "/custom/tts",
+			Method:          "POST",
+			AuthHeader:      "Authorization",
+			AuthPrefix:      "Bearer ",
+			RequestFormat:   customhttp.FormatJSON,
+			RequestTemplate: `{"model":"{{model}}","input":"{{text}}"}`,
+			ResponseType:    customhttp.ResponseBinary,
+		},
+		IsDefault: true,
+		Enabled:   enabled,
+		Version:   1,
 	}
 }
 
@@ -129,6 +139,15 @@ func assertGatewayFields(t *testing.T, path string, got, want *Gateway) {
 	if got.Version != want.Version {
 		t.Fatalf("%s: Version = %d want %d", path, got.Version, want.Version)
 	}
+	if want.Options != nil {
+		if got.Options == nil {
+			t.Fatalf("%s: Options = nil want %+v（options 列未往返）", path, want.Options)
+		}
+		if got.Options.Path != want.Options.Path || got.Options.RequestTemplate != want.Options.RequestTemplate ||
+			got.Options.ResponseType != want.Options.ResponseType || got.Options.AuthHeader != want.Options.AuthHeader {
+			t.Fatalf("%s: Options = %+v want %+v", path, got.Options, want.Options)
+		}
+	}
 	// 时间列经 CAST(strftime('%s', …)) 转成 unix 秒，读不出来会退化成 0。
 	if got.CreatedAt == 0 || got.UpdatedAt == 0 {
 		t.Fatalf("%s: 时间戳未解析 CreatedAt=%d UpdatedAt=%d", path, got.CreatedAt, got.UpdatedAt)
@@ -157,6 +176,9 @@ func TestSQLiteGatewayResolveReturnsAPIKey(t *testing.T) {
 	}
 	if cfg.BaseURL != "https://api.example.com/v1" || cfg.SampleRate != 24000 {
 		t.Fatalf("Config 字段错位：%+v", cfg)
+	}
+	if cfg.Options == nil || cfg.Options.Path != "/custom/tts" {
+		t.Fatalf("ResolveNamed 必须带出 options 协议映射：%+v", cfg.Options)
 	}
 
 	resolved, err := store.Resolve(ctx, tenantID, KindTTS)

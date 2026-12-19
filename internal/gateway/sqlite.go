@@ -13,7 +13,7 @@ import (
 
 // sqColumnsSQL 是 SQLite 的列清单：时间以 unix 秒返回，布尔以 INTEGER 返回。
 const sqColumnsSQL = `tenant_id, name, kind, provider, base_url, encrypted_creds,
-	model, vision_model, voice, sample_rate, is_default, enabled, version,
+	model, vision_model, voice, sample_rate, is_default, enabled, version, options,
 	CAST(strftime('%s', created_at) AS INTEGER), CAST(strftime('%s', updated_at) AS INTEGER)`
 
 // SQLiteStore 是 Store 与 Resolver 的 SQLite 实现（单租户精简 profile）。
@@ -63,10 +63,18 @@ func sqScanRow(row rowScanner) (rawRow, error) {
 	var isDefault, enabled int
 	err := row.Scan(&r.tenantID, &r.name, &r.kind, &r.provider, &r.baseURL, &r.enc,
 		&r.model, &r.visionModel, &r.voice, &r.sampleRate, &isDefault, &enabled,
-		&r.version, &r.createdAt, &r.updatedAt)
+		&r.version, &r.optionsRaw, &r.createdAt, &r.updatedAt)
+	if err != nil {
+		return r, err
+	}
+	opt, err := decodeGatewayOptions(r.optionsRaw)
+	if err != nil {
+		return r, err
+	}
+	r.options = opt
 	r.isDefault = isDefault != 0
 	r.enabled = enabled != 0
-	return r, err
+	return r, nil
 }
 
 // sqToGateway 把 rawRow 转为 Gateway（与 PGStore.toGateway 同逻辑，驱动无关）。
@@ -74,7 +82,7 @@ func sqToGateway(r rawRow, apiKey string) *Gateway {
 	return &Gateway{
 		TenantID: r.tenantID, Name: r.name, Kind: Kind(r.kind), Provider: r.provider,
 		BaseURL: r.baseURL, Model: r.model, VisionModel: r.visionModel, Voice: r.voice,
-		SampleRate: r.sampleRate, IsDefault: r.isDefault, Enabled: r.enabled,
+		SampleRate: r.sampleRate, Options: r.options, IsDefault: r.isDefault, Enabled: r.enabled,
 		Version: r.version, HasKey: apiKey != "", KeyMasked: MaskKey(apiKey),
 		CreatedAt: r.createdAt, UpdatedAt: r.updatedAt,
 	}
@@ -139,7 +147,7 @@ func (s *SQLiteStore) ResolveNamed(ctx context.Context, tenantID, name string, k
 	return &Config{
 		Name: r.name, Kind: Kind(r.kind), Provider: r.provider, BaseURL: r.baseURL, APIKey: apiKey,
 		Model: r.model, VisionModel: r.visionModel, Voice: r.voice,
-		SampleRate: r.sampleRate, Version: r.version,
+		SampleRate: r.sampleRate, Options: r.options, Version: r.version,
 	}, nil
 }
 
@@ -148,14 +156,18 @@ func (s *SQLiteStore) Create(ctx context.Context, gw *Gateway, apiKey string) er
 	if err != nil {
 		return err
 	}
+	optJSON, err := encodeGatewayOptions(gw.Options)
+	if err != nil {
+		return err
+	}
 	if _, err := s.db.ExecContext(ctx,
 		`INSERT INTO model_gateways
 			(tenant_id, name, kind, provider, base_url, encrypted_creds, model, vision_model, voice,
-			 sample_rate, is_default, enabled, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			 sample_rate, is_default, enabled, options, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		gw.TenantID, gw.Name, string(gw.Kind), gw.Provider, gw.BaseURL, enc,
 		gw.Model, gw.VisionModel, gw.Voice, gw.SampleRate, b2i(gw.IsDefault), b2i(gw.Enabled),
-		dbNow(), dbNow()); err != nil {
+		optJSON, dbNow(), dbNow()); err != nil {
 		return fmt.Errorf("gateway create: %w", err)
 	}
 	s.Invalidate(gw.TenantID, gw.Kind)
@@ -180,6 +192,10 @@ func (s *SQLiteStore) Update(ctx context.Context, gw *Gateway, apiKey string) er
 			return err
 		}
 	}
+	optJSON, err := encodeGatewayOptions(gw.Options)
+	if err != nil {
+		return err
+	}
 	version := gw.Version + 1
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -196,10 +212,10 @@ func (s *SQLiteStore) Update(ctx context.Context, gw *Gateway, apiKey string) er
 	res, err := tx.ExecContext(ctx,
 		`UPDATE model_gateways SET provider = ?, base_url = ?, encrypted_creds = ?, model = ?,
 			vision_model = ?, voice = ?, sample_rate = ?, is_default = ?, enabled = ?,
-			version = ?, updated_at = ?
+			options = ?, version = ?, updated_at = ?
 		 WHERE tenant_id = ? AND name = ? AND kind = ?`,
 		gw.Provider, gw.BaseURL, enc, gw.Model, gw.VisionModel, gw.Voice, gw.SampleRate,
-		b2i(gw.IsDefault), b2i(gw.Enabled), version, dbNow(),
+		b2i(gw.IsDefault), b2i(gw.Enabled), optJSON, version, dbNow(),
 		gw.TenantID, gw.Name, string(gw.Kind))
 	if err != nil {
 		return fmt.Errorf("gateway update: %w", err)
@@ -241,6 +257,10 @@ func (s *SQLiteStore) ChangeKind(ctx context.Context, gw *Gateway, oldKind Kind,
 	if err != nil {
 		return err
 	}
+	optJSON, err := encodeGatewayOptions(gw.Options)
+	if err != nil {
+		return err
+	}
 	version := gw.Version + 1
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -265,11 +285,11 @@ func (s *SQLiteStore) ChangeKind(ctx context.Context, gw *Gateway, oldKind Kind,
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO model_gateways
 			(tenant_id, name, kind, provider, base_url, encrypted_creds, model, vision_model, voice,
-			 sample_rate, is_default, enabled, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			 sample_rate, is_default, enabled, options, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		gw.TenantID, gw.Name, string(gw.Kind), gw.Provider, gw.BaseURL, enc,
 		gw.Model, gw.VisionModel, gw.Voice, gw.SampleRate, b2i(gw.IsDefault), b2i(gw.Enabled),
-		dbNow(), dbNow()); err != nil {
+		optJSON, dbNow(), dbNow()); err != nil {
 		return fmt.Errorf("gateway change kind: %w", err)
 	}
 	res, err := tx.ExecContext(ctx,
@@ -391,7 +411,7 @@ func (s *SQLiteStore) lookupDefault(ctx context.Context, tenantID string, kind K
 	return &Config{
 		Name: r.name, Kind: Kind(r.kind), Provider: r.provider, BaseURL: r.baseURL, APIKey: apiKey,
 		Model: r.model, VisionModel: r.visionModel, Voice: r.voice,
-		SampleRate: r.sampleRate, Version: r.version,
+		SampleRate: r.sampleRate, Options: r.options, Version: r.version,
 	}, true, nil
 }
 

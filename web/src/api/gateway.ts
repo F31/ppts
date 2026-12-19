@@ -9,6 +9,21 @@ import { identityHeaders } from './identity';
 
 export type GatewayKind = 'tts' | 'llm' | 'asr';
 
+/** custom_http 自定义协议的请求/响应映射（与后端 customhttp.Config 对应）。 */
+export type GatewayOptions = {
+  path?: string;
+  method?: string;
+  authHeader?: string;
+  authPrefix?: string;
+  headers?: Record<string, string>;
+  requestFormat?: string;
+  requestTemplate?: string;
+  fileField?: string;
+  responseType?: string;
+  responsePath?: string;
+  timeoutSeconds?: number;
+};
+
 export type ModelGateway = {
   tenantId: string;
   name: string;
@@ -35,6 +50,8 @@ export type ModelGateway = {
   protocol?: string;
   /** 该网关实际具备的能力清单（如 tts.synthesize / voice_clone.remote / asr.transcribe）。 */
   capabilities?: string[];
+  /** 协议级非机密配置（custom_http 的请求模板/响应字段提取等）。 */
+  options?: GatewayOptions;
 };
 
 export type GatewayProtocol = {
@@ -43,7 +60,7 @@ export type GatewayProtocol = {
   labelKey: string;
   hintKey?: string;
   capabilities: string[];
-  defaults: { baseUrl: string; model: string; voice: string };
+  defaults: { baseUrl: string; model: string; voice: string; options?: GatewayOptions };
 };
 
 export type GatewayTestResult = { ok: boolean; latencyMs: number; error?: string; probeCode?: string };
@@ -74,7 +91,7 @@ export async function listGateways(identity: ClientIdentity, kind?: GatewayKind,
 
 export async function createGateway(
   identity: ClientIdentity,
-  input: { kind: GatewayKind; name: string; baseUrl: string; apiKey: string; model: string; provider?: string; visionModel?: string; voice?: string; sampleRate?: number; isDefault?: boolean },
+  input: { kind: GatewayKind; name: string; baseUrl: string; apiKey: string; model: string; provider?: string; visionModel?: string; voice?: string; sampleRate?: number; options?: GatewayOptions; isDefault?: boolean },
   scope: GatewayScope = 'tenant'
 ): Promise<ModelGateway> {
   const data = (await gatewayPath(identity, 'POST', `/api/model-gateways?scope=${scope}`, input)) as { gateway?: ModelGateway };
@@ -84,7 +101,7 @@ export async function createGateway(
 export async function updateGateway(
   identity: ClientIdentity,
   name: string,
-  input: { kind: GatewayKind; originalKind?: GatewayKind; version: number; baseUrl?: string; apiKey?: string; model?: string; provider?: string; visionModel?: string; voice?: string; sampleRate?: number; isDefault?: boolean; enabled?: boolean },
+  input: { kind: GatewayKind; originalKind?: GatewayKind; version: number; baseUrl?: string; apiKey?: string; model?: string; provider?: string; visionModel?: string; voice?: string; sampleRate?: number; options?: GatewayOptions; isDefault?: boolean; enabled?: boolean },
   scope: GatewayScope = 'tenant'
 ): Promise<ModelGateway> {
   const data = (await gatewayPath(identity, 'PUT', `/api/model-gateways/${encodeURIComponent(name)}?scope=${scope}`, input)) as { gateway?: ModelGateway };

@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/F31/ppts/internal/integrations/customhttp"
 	"github.com/F31/ppts/internal/tenant"
 )
 
@@ -92,11 +93,13 @@ type Gateway struct {
 	VisionModel string `json:"visionModel"`
 	Voice       string `json:"voice"`
 	SampleRate  int    `json:"sampleRate"`
-	IsDefault   bool   `json:"isDefault"`
-	Enabled     bool   `json:"enabled"`
-	Version     int    `json:"version"`
-	HasKey      bool   `json:"hasKey"`
-	KeyMasked   string `json:"keyMasked"`
+	// Options 是协议级非机密配置（当前用于 custom_http 的请求模板/响应提取）。
+	Options   *customhttp.Config `json:"options,omitempty"`
+	IsDefault bool               `json:"isDefault"`
+	Enabled   bool               `json:"enabled"`
+	Version   int                `json:"version"`
+	HasKey    bool               `json:"hasKey"`
+	KeyMasked string             `json:"keyMasked"`
 	// KeyUnreadable 表示这一行确实存了密文，但用当前 AES 密钥解不开（跨实例搬迁、
 	// 轮换密钥、AAD 与 tenant/name/kind 不匹配）。它不是「没配 key」：前者需要管理员
 	// 修复密钥或重新录入凭据，后者只需要用户填一次。管理面必须把两者分开显示，
@@ -117,7 +120,9 @@ type Config struct {
 	VisionModel string
 	Voice       string
 	SampleRate  int
-	Version     int
+	// Options 是协议级非机密配置（custom_http 请求/响应映射），仅进程内使用。
+	Options *customhttp.Config
+	Version int
 }
 
 // Store 管理网关配置的持久化（管理面）。

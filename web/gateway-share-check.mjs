@@ -183,6 +183,22 @@ test('模型服务页提供克隆协议下拉、能力标签与联动词案接�
   assert.match(src, /protocolHintOf\(form\.kind, form\.provider\)/, '切换协议后必须显示能力说明');
   assert.match(src, /capabilities: protocols\.find/, '表单克隆提示必须使用下发的能力清单');
   assert.match(src, /gateway\.transcribeSupported/, 'ASR 网关必须显示转写能力标签');
+  assert.match(src, /gateway\.providerCustomHttp/, 'TTS 必须提供自定义 HTTP（请求模板）协议入口');
+  assert.match(src, /gateway\.protocolAsrCustomHttp/, 'ASR 必须提供自定义 HTTP 转写协议入口');
+  assert.match(src, /gateway\.customTemplateLabel/, '自定义 HTTP 表单必须提供请求模板字段');
+  assert.match(src, /gateway\.customResponseTypeLabel/, '自定义 HTTP 表单必须提供响应提取方式');
+  assert.match(src, /isCustomHttp/, '自定义 HTTP 高级字段必须按选定协议条件渲染');
+  assert.match(src, /form\.provider === 'custom_http' \? form\.options : undefined/, '提交时必须只在 custom_http 协议下携带 options');
+  assert.equal(
+    m.hasUsableCredential({ ...tts({ provider: 'custom_http', protocol: 'custom_http', hasKey: false }) }),
+    true,
+    'custom_http 允许免鉴权接口，不能误报未配置密钥'
+  );
+  assert.equal(
+    m.hasUsableCredential({ ...tts({ provider: 'openai_compatible', protocol: 'openai_compatible', baseUrl: 'https://api.example.com', hasKey: false }) }),
+    false,
+    '普通远程协议缺 key 仍必须报未配置'
+  );
 
   const voices = readFileSync(new URL('./src/pages/SettingsVoiceClones.tsx', import.meta.url), 'utf8');
   assert.match(voices, /capability\?\.supported !== false/, '向导必须读取默认网关克隆能力');

@@ -1,5 +1,18 @@
 # 变更说明
 
+## v0.6.17
+
+通用化再进一步：新增 `custom_http` 自定义 HTTP 协议适配器，零代码接入任意 TTS / ASR HTTP 接口。
+
+### 新增与变化
+
+- 新增共享适配库 `internal/integrations/customhttp`：JSON 请求体模板占位符（整段占位符保留数字/布尔类型）、响应提取（`binary` / `json_base64` / `json_url` / `json_text`，字段路径支持数组下标）、鉴权头/前缀、附加请求头、方法/路径/超时配置、模板与配置校验。
+- 新增 TTS `CustomHTTPProvider`（规范化 PCM16 WAV 并估算对齐）与 ASR 自定义协议路径（multipart 文件上传 / JSON Base64，自定义响应字段提取，允许免鉴权）。
+- 协议目录新增 TTS / ASR `custom_http` 项并下发默认请求映射；新增 `PrepareProtocolOptions` 统一校验（非 custom_http 携带 options 返回 400、占位符/响应类型/字段路径校验）；网关 API 支持 `options`，部分更新保留既有映射。
+- 探活支持自定义请求模板与提取规则；克隆参考文本转写优先使用独立 `kind=asr` 的自定义网关，旧兜底路径跳过自定义 TTS 网关；试听与克隆允许 custom_http 免密钥。
+- 迁移 `0061_custom_http_gateway_options.sql` / SQLite `0027_custom_http_gateway_options.sql`：`model_gateways.options`（jsonb / TEXT，默认 `{}`）。
+- 模型服务页新增「自定义 HTTP（请求模板）」/「自定义 HTTP 转写」协议与高级请求映射表单（方法、路径、请求格式、响应提取方式与字段路径、超时、文件字段、请求模板、鉴权头/前缀）；新增中英文文案、表单样式与门禁断言。
+
 ## v0.6.16
 
 模型网关组件化与通用化改造：独立 ASR 语音识别网关、协议目录下发、克隆音色绑定网关。

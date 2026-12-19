@@ -10,10 +10,12 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/F31/ppts/internal/integrations/customhttp"
 )
 
 const columnsSQL = `tenant_id::text, name, kind, provider, base_url, encrypted_creds,
-	model, vision_model, voice, sample_rate, is_default, enabled, version,
+	model, vision_model, voice, sample_rate, is_default, enabled, version, options::text,
 	EXTRACT(EPOCH FROM created_at)::bigint, EXTRACT(EPOCH FROM updated_at)::bigint`
 
 type cacheKey struct {
@@ -72,20 +74,30 @@ type rawRow struct {
 	sampleRate                              int
 	isDefault, enabled                      bool
 	version                                 int
+	optionsRaw                              string
+	options                                 *customhttp.Config
 	createdAt, updatedAt                    int64
 }
 
 func (r *rawRow) scan(row interface{ Scan(...any) error }) error {
-	return row.Scan(&r.tenantID, &r.name, &r.kind, &r.provider, &r.baseURL, &r.enc,
+	if err := row.Scan(&r.tenantID, &r.name, &r.kind, &r.provider, &r.baseURL, &r.enc,
 		&r.model, &r.visionModel, &r.voice, &r.sampleRate, &r.isDefault, &r.enabled,
-		&r.version, &r.createdAt, &r.updatedAt)
+		&r.version, &r.optionsRaw, &r.createdAt, &r.updatedAt); err != nil {
+		return err
+	}
+	opt, err := decodeGatewayOptions(r.optionsRaw)
+	if err != nil {
+		return err
+	}
+	r.options = opt
+	return nil
 }
 
 func (s *PGStore) toGateway(r rawRow, apiKey string) *Gateway {
 	return &Gateway{
 		TenantID: r.tenantID, Name: r.name, Kind: Kind(r.kind), Provider: r.provider,
 		BaseURL: r.baseURL, Model: r.model, VisionModel: r.visionModel, Voice: r.voice,
-		SampleRate: r.sampleRate, IsDefault: r.isDefault, Enabled: r.enabled,
+		SampleRate: r.sampleRate, Options: r.options, IsDefault: r.isDefault, Enabled: r.enabled,
 		Version: r.version, HasKey: apiKey != "", KeyMasked: MaskKey(apiKey),
 		CreatedAt: r.createdAt, UpdatedAt: r.updatedAt,
 	}
@@ -149,7 +161,7 @@ func (s *PGStore) ResolveNamed(ctx context.Context, tenantID, name string, kind 
 	return &Config{
 		Name: r.name, Kind: Kind(r.kind), Provider: r.provider, BaseURL: r.baseURL, APIKey: apiKey,
 		Model: r.model, VisionModel: r.visionModel, Voice: r.voice,
-		SampleRate: r.sampleRate, Version: r.version,
+		SampleRate: r.sampleRate, Options: r.options, Version: r.version,
 	}, nil
 }
 
@@ -158,12 +170,16 @@ func (s *PGStore) Create(ctx context.Context, gw *Gateway, apiKey string) error 
 	if err != nil {
 		return err
 	}
+	optJSON, err := encodeGatewayOptions(gw.Options)
+	if err != nil {
+		return err
+	}
 	_, err = s.pool.Exec(ctx,
 		`INSERT INTO model_gateways
-			(tenant_id, name, kind, provider, base_url, encrypted_creds, model, vision_model, voice, sample_rate, is_default, enabled)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+			(tenant_id, name, kind, provider, base_url, encrypted_creds, model, vision_model, voice, sample_rate, is_default, enabled, options)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::jsonb)`,
 		gw.TenantID, gw.Name, string(gw.Kind), gw.Provider, gw.BaseURL, enc,
-		gw.Model, gw.VisionModel, gw.Voice, gw.SampleRate, gw.IsDefault, gw.Enabled)
+		gw.Model, gw.VisionModel, gw.Voice, gw.SampleRate, gw.IsDefault, gw.Enabled, optJSON)
 	if err != nil {
 		return fmt.Errorf("gateway create: %w", err)
 	}
@@ -202,6 +218,10 @@ func (s *PGStore) Update(ctx context.Context, gw *Gateway, apiKey string) error 
 // updateTx 在事务内更新网关；is_default=true 时先清除同租户同类别的其他默认行
 // （满足每租户每 kind 至多一个默认的部分唯一索引）。
 func (s *PGStore) updateTx(ctx context.Context, gw *Gateway, enc []byte, version int) error {
+	optJSON, err := encodeGatewayOptions(gw.Options)
+	if err != nil {
+		return err
+	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("gateway update: %w", err)
@@ -218,11 +238,11 @@ func (s *PGStore) updateTx(ctx context.Context, gw *Gateway, enc []byte, version
 	tag, err = tx.Exec(ctx,
 		`UPDATE model_gateways SET provider=$3, base_url=$4, encrypted_creds=$5, model=$6,
 			vision_model=$7, voice=$8, sample_rate=$9, is_default=$10, enabled=$11,
-			version=$12, updated_at=now()
+			version=$12, options=$14::jsonb, updated_at=now()
 		 WHERE tenant_id=$1 AND name=$2 AND kind=$13`,
 		gw.TenantID, gw.Name, gw.Provider, gw.BaseURL, enc, gw.Model,
 		gw.VisionModel, gw.Voice, gw.SampleRate, gw.IsDefault, gw.Enabled,
-		version, string(gw.Kind))
+		version, string(gw.Kind), optJSON)
 	if err != nil {
 		return fmt.Errorf("gateway update: %w", err)
 	}
@@ -282,12 +302,16 @@ func (s *PGStore) ChangeKind(ctx context.Context, gw *Gateway, oldKind Kind, api
 			return fmt.Errorf("gateway change kind: %w", err)
 		}
 	}
+	optJSON, err := encodeGatewayOptions(gw.Options)
+	if err != nil {
+		return err
+	}
 	if _, err := tx.Exec(ctx,
 		`INSERT INTO model_gateways
-			(tenant_id, name, kind, provider, base_url, encrypted_creds, model, vision_model, voice, sample_rate, is_default, enabled)
-		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+			(tenant_id, name, kind, provider, base_url, encrypted_creds, model, vision_model, voice, sample_rate, is_default, enabled, options)
+		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb)`,
 		gw.TenantID, gw.Name, string(gw.Kind), gw.Provider, gw.BaseURL, enc,
-		gw.Model, gw.VisionModel, gw.Voice, gw.SampleRate, gw.IsDefault, gw.Enabled); err != nil {
+		gw.Model, gw.VisionModel, gw.Voice, gw.SampleRate, gw.IsDefault, gw.Enabled, optJSON); err != nil {
 		return fmt.Errorf("gateway change kind: %w", err)
 	}
 	tag, err := tx.Exec(ctx,
@@ -407,6 +431,6 @@ func (s *PGStore) lookupDefault(ctx context.Context, tenantID string, kind Kind)
 	return &Config{
 		Name: r.name, Kind: Kind(r.kind), Provider: r.provider, BaseURL: r.baseURL, APIKey: apiKey,
 		Model: r.model, VisionModel: r.visionModel, Voice: r.voice,
-		SampleRate: r.sampleRate, Version: r.version,
+		SampleRate: r.sampleRate, Options: r.options, Version: r.version,
 	}, true, nil
 }

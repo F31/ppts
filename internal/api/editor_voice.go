@@ -172,6 +172,10 @@ func remoteTTSVoices(ctx context.Context, store gateway.StoreResolver, tenantID 
 	if err != nil || cfg == nil || strings.TrimSpace(cfg.BaseURL) == "" {
 		return nil
 	}
+	// 自定义 HTTP 协议没有统一的音色列表接口，避免向其发送不必要的探测请求。
+	if gateway.NormalizeProviderForKind(gateway.KindTTS, cfg.Provider, cfg.BaseURL) == gateway.ProviderCustomHTTP {
+		return nil
+	}
 	// 本地语音模型一般不校验 API Key；此前这里一律跳过空 key 网关，
 	// 结果本地 9 个音色一个都列不出来，只能拿配置里的兜底音色。
 	// 远程网关仍必须带 key，避免把「没配凭据」当成可匿名访问。

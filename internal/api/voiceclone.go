@@ -32,6 +32,7 @@ import (
 	"github.com/F31/ppts/internal/audit"
 	"github.com/F31/ppts/internal/gateway"
 	"github.com/F31/ppts/internal/integrations/asr"
+	"github.com/F31/ppts/internal/integrations/customhttp"
 	"github.com/F31/ppts/internal/integrations/objectstore"
 	"github.com/F31/ppts/internal/integrations/tts"
 	"github.com/F31/ppts/internal/membership"
@@ -765,12 +766,28 @@ func asrConfigFromGateway(cfg *gateway.Config, includeModel bool) (asr.Config, b
 	}
 	baseURL := strings.TrimSpace(cfg.BaseURL)
 	apiKey := strings.TrimSpace(cfg.APIKey)
-	if baseURL == "" || apiKey == "" {
+	isCustom := strings.EqualFold(strings.TrimSpace(cfg.Provider), gateway.ProviderCustomHTTP)
+	if isCustom && !includeModel {
+		// 自定义 HTTP TTS/LLM 网关的地址与模板只服务于其自身能力，
+		// 不能当作 ASR 兜底候选；只有独立 ASR 网关（includeModel=true）才可用。
+		return asr.Config{}, false
+	}
+	if baseURL == "" || (apiKey == "" && !isCustom) {
 		return asr.Config{}, false
 	}
 	out := asr.Config{BaseURL: baseURL, APIKey: apiKey}
 	if includeModel {
 		out.Model = strings.TrimSpace(cfg.Model)
+	}
+	if isCustom {
+		out.Options = cfg.Options
+		if out.Options == nil {
+			d := customhttp.DefaultASR()
+			out.Options = &d
+		} else {
+			cp := *out.Options
+			out.Options = &cp
+		}
 	}
 	return out, true
 }

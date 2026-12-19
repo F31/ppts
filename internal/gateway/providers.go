@@ -34,6 +34,9 @@ const ProviderSiliconFlow = "siliconflow"
 // ProviderOpenAICompatible 是通用 OpenAI 兼容通道（仅预置音色）。
 const ProviderOpenAICompatible = "openai_compatible"
 
+// ProviderCustomHTTP 是用户自定义 HTTP 协议（请求模板 + 响应字段提取，无需改代码接入任意接口）。
+const ProviderCustomHTTP = "custom_http"
+
 // IsSiliconFlowBaseURL 判断网关地址是否指向硅基流动官方域名。
 func IsSiliconFlowBaseURL(baseURL string) bool {
 	u, err := url.Parse(strings.TrimSpace(baseURL))
@@ -77,6 +80,16 @@ func SupportsVoiceClone(provider, baseURL string) bool {
 // NewTTSProvider 从运行时配置构建 TTS 供应商。
 func NewTTSProvider(cfg *Config) tts.TTSProvider {
 	provider := EffectiveProvider(cfg.Provider, cfg.BaseURL)
+	if provider == ProviderCustomHTTP {
+		return tts.NewCustomHTTPProvider(tts.CustomHTTPConfig{
+			BaseURL:    cfg.BaseURL,
+			APIKey:     cfg.APIKey,
+			Model:      cfg.Model,
+			Voice:      cfg.Voice,
+			SampleRate: cfg.SampleRate,
+			Options:    cfg.Options,
+		})
+	}
 	if provider == ProviderCosyVoice {
 		return tts.NewCosyVoiceProvider(tts.CosyVoiceConfig{
 			BaseURL:    cfg.BaseURL,

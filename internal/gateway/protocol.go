@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/F31/ppts/internal/integrations/asr"
+	"github.com/F31/ppts/internal/integrations/customhttp"
 )
 
 // 本文件是模型网关组件的协议注册表：把「协议标识」映射为能力声明与界面元数据。
@@ -35,6 +36,8 @@ type ProtocolDefaults struct {
 	BaseURL string `json:"baseUrl"`
 	Model   string `json:"model"`
 	Voice   string `json:"voice"`
+	// Options 是 custom_http 等协议的高级请求/响应映射默认值，界面选择协议时预填。
+	Options *customhttp.Config `json:"options,omitempty"`
 }
 
 // ProtocolDescriptor 是协议目录项：界面据此渲染下拉、提示与默认值，路由据此判定能力。
@@ -70,6 +73,13 @@ var protocolCatalog = []ProtocolDescriptor{
 		Capabilities: []Capability{CapabilitySpeech},
 	},
 	{
+		ID: ProviderCustomHTTP, Kind: KindTTS,
+		LabelKey:     "gateway.providerCustomHttp",
+		HintKey:      "gateway.providerCustomHttpHint",
+		Capabilities: []Capability{CapabilitySpeech},
+		Defaults:     ProtocolDefaults{Options: optionsPtr(customhttp.DefaultTTS())},
+	},
+	{
 		ID: ProviderOpenAICompatible, Kind: KindLLM,
 		LabelKey:     "gateway.protocolLlmOpenAI",
 		HintKey:      "gateway.protocolLlmOpenAIHint",
@@ -89,6 +99,34 @@ var protocolCatalog = []ProtocolDescriptor{
 		HintKey:      "gateway.protocolAsrOpenAIHint",
 		Capabilities: []Capability{CapabilityTranscribe},
 	},
+	{
+		ID: ProviderCustomHTTP, Kind: KindASR,
+		LabelKey:     "gateway.protocolAsrCustomHttp",
+		HintKey:      "gateway.protocolAsrCustomHttpHint",
+		Capabilities: []Capability{CapabilityTranscribe},
+		Defaults:     ProtocolDefaults{Options: optionsPtr(customhttp.DefaultASR())},
+	},
+}
+
+func optionsPtr(c customhttp.Config) *customhttp.Config {
+	cp := cloneOptions(&c)
+	return cp
+}
+
+func cloneOptions(c *customhttp.Config) *customhttp.Config {
+	if c == nil {
+		return nil
+	}
+	cp := *c
+	if len(c.Headers) > 0 {
+		cp.Headers = make(map[string]string, len(c.Headers))
+		for k, v := range c.Headers {
+			cp.Headers[k] = v
+		}
+	} else {
+		cp.Headers = nil
+	}
+	return &cp
 }
 
 // AllKinds 返回模型网关支持的网关类别（界面类型下拉/列表过滤共用）。
@@ -109,6 +147,9 @@ func ProtocolCatalog() []ProtocolDescriptor {
 	out := make([]ProtocolDescriptor, len(protocolCatalog))
 	for i, p := range protocolCatalog {
 		p.Capabilities = append([]Capability(nil), p.Capabilities...)
+		if p.Defaults.Options != nil {
+			p.Defaults.Options = cloneOptions(p.Defaults.Options)
+		}
 		out[i] = p
 	}
 	return out
@@ -122,6 +163,9 @@ func ProtocolsForKind(kind Kind) []ProtocolDescriptor {
 			continue
 		}
 		p.Capabilities = append([]Capability(nil), p.Capabilities...)
+		if p.Defaults.Options != nil {
+			p.Defaults.Options = cloneOptions(p.Defaults.Options)
+		}
 		out = append(out, p)
 	}
 	return out
@@ -211,7 +255,78 @@ func CloneModeFor(kind Kind, provider, baseURL string) string {
 	}
 }
 
-// NewASRProvider 从运行时配置构建语音识别客户端（OpenAI 兼容 /v1/audio/transcriptions）。
+// PrepareProtocolOptions 校验并规整协议级选项（model_gateways.options）：
+//   - 非 custom_http 协议不接受非空 options，避免配置保存了却被静默忽略；
+//   - custom_http 按网关类别补齐默认值，并校验占位符、响应类型与字段路径。
+func PrepareProtocolOptions(kind Kind, provider, baseURL string, opts *customhttp.Config) (*customhttp.Config, error) {
+	protocol := NormalizeProviderForKind(kind, provider, baseURL)
+	if protocol != ProviderCustomHTTP {
+		if opts != nil && !opts.IsZero() {
+			return nil, errors.New("options 仅支持 custom_http 协议")
+		}
+		return nil, nil
+	}
+	merged := customhttp.Config{}
+	if opts != nil {
+		merged = *opts
+		if len(opts.Headers) > 0 {
+			merged.Headers = make(map[string]string, len(opts.Headers))
+			for k, v := range opts.Headers {
+				merged.Headers[k] = v
+			}
+		}
+	}
+	if err := merged.Validate(); err != nil {
+		return nil, err
+	}
+	switch kind {
+	case KindTTS:
+		merged = merged.WithDefaults(customhttp.DefaultTTS())
+		if merged.RequestFormat != customhttp.FormatJSON {
+			return nil, errors.New("TTS 自定义协议仅支持 json 请求格式")
+		}
+		switch merged.ResponseType {
+		case customhttp.ResponseBinary:
+		case customhttp.ResponseJSONBase64, customhttp.ResponseJSONURL:
+			if strings.TrimSpace(merged.ResponsePath) == "" {
+				return nil, errors.New("JSON 响应类型需要填写响应字段路径")
+			}
+		default:
+			return nil, errors.New("TTS 自定义协议响应类型仅支持 binary / json_base64 / json_url")
+		}
+		if err := customhttp.ValidateTemplate(merged.RequestTemplate, "model", "text", "voice", "language", "sampleRate", "speed"); err != nil {
+			return nil, err
+		}
+	case KindASR:
+		merged = merged.WithDefaults(customhttp.DefaultASR())
+		if merged.RequestFormat != customhttp.FormatJSON && merged.RequestFormat != customhttp.FormatMultipart {
+			return nil, errors.New("ASR 自定义协议请求格式仅支持 json 或 multipart")
+		}
+		if merged.ResponseType != customhttp.ResponseJSONText {
+			return nil, errors.New("ASR 自定义协议仅支持 json_text 响应类型")
+		}
+		if strings.TrimSpace(merged.ResponsePath) == "" {
+			return nil, errors.New("ASR 自定义协议需要填写响应字段路径")
+		}
+		if err := customhttp.ValidateTemplate(merged.RequestTemplate, "model", "filename", "contentType", "audioSize", "audioBase64"); err != nil {
+			return nil, err
+		}
+	default:
+		return nil, fmt.Errorf("custom_http 不支持网关类别 %q", kind)
+	}
+	// 鉴权默认值显式落库，便于界面回显与后续修改；运行时 AuthHeaderAndPrefix 仍兼容空值。
+	if strings.TrimSpace(merged.AuthHeader) == "" && merged.AuthPrefix == "" {
+		merged.AuthHeader = "Authorization"
+		merged.AuthPrefix = "Bearer "
+	}
+	if err := merged.Validate(); err != nil {
+		return nil, err
+	}
+	return &merged, nil
+}
+
+// NewASRProvider 从运行时配置构建语音识别客户端：
+// 默认 OpenAI 兼容协议；协议为 custom_http 时按 Options 的请求/响应映射执行。
 func NewASRProvider(cfg *Config) (*asr.Provider, error) {
 	if cfg == nil {
 		return nil, errors.New("gateway: nil config")
@@ -220,11 +335,15 @@ func NewASRProvider(cfg *Config) (*asr.Provider, error) {
 	if model == "" {
 		model = asr.DefaultModel
 	}
-	return asr.NewOpenAICompatible(asr.Config{
-		BaseURL: cfg.BaseURL,
-		APIKey:  cfg.APIKey,
-		Model:   model,
-	})
+	out := asr.Config{BaseURL: cfg.BaseURL, APIKey: cfg.APIKey, Model: model}
+	if NormalizeProviderForKind(KindASR, cfg.Provider, cfg.BaseURL) == ProviderCustomHTTP {
+		if cfg.Options != nil {
+			out.Options = cloneOptions(cfg.Options)
+		} else {
+			out.Options = optionsPtr(customhttp.DefaultASR())
+		}
+	}
+	return asr.NewOpenAICompatible(out)
 }
 
 // probeASR 发送一段 0.25 秒静音 WAV 调用转写接口做最小真实探活。

@@ -8,9 +8,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/F31/ppts/internal/gateway"
+	"github.com/F31/ppts/internal/integrations/customhttp"
 	"github.com/F31/ppts/internal/membership"
 )
 
@@ -532,5 +534,122 @@ func TestGatewayCatalogAndASRGateway(t *testing.T) {
 
 	if rec := gwDo(t, h, "GET", "/api/model-gateways?kind=unknown", ""); rec.Code != http.StatusBadRequest {
 		t.Fatalf("unknown kind status = %d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestGatewayCustomHTTPProtocolOptions(t *testing.T) {
+	store := newFakeGatewayStore()
+	h := gwHandler(t, store, membership.RoleAdmin)
+
+	type customView struct {
+		Gateway struct {
+			Name         string             `json:"name"`
+			Provider     string             `json:"provider"`
+			Protocol     string             `json:"protocol"`
+			Capabilities []string           `json:"capabilities"`
+			Version      int                `json:"version"`
+			Options      *customhttp.Config `json:"options"`
+		} `json:"gateway"`
+	}
+
+	// 创建 custom_http TTS 网关：未传 options 时自动补全默认模板与鉴权头。
+	rec := gwDo(t, h, "POST", "/api/model-gateways", `{"kind":"tts","name":"my-tts","provider":"custom_http","baseUrl":"https://tts.example","model":"m1"}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create custom tts = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var created customView
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	if created.Gateway.Provider != gateway.ProviderCustomHTTP || created.Gateway.Protocol != gateway.ProviderCustomHTTP ||
+		created.Gateway.Options == nil || created.Gateway.Options.Path != "/v1/audio/speech" ||
+		created.Gateway.Options.AuthHeader != "Authorization" || created.Gateway.Options.AuthPrefix != "Bearer " ||
+		len(created.Gateway.Capabilities) != 1 || created.Gateway.Capabilities[0] != string(gateway.CapabilitySpeech) {
+		t.Fatalf("created custom tts = %+v options=%+v", created.Gateway, created.Gateway.Options)
+	}
+
+	// 模板占位符非法必须 400（且 JSON 错误体不会被引号破坏）。
+	rec = gwDo(t, h, "POST", "/api/model-gateways", `{"kind":"tts","name":"bad","provider":"custom_http","baseUrl":"https://tts.example","model":"m","options":{"requestTemplate":"{\"input\":\"{{bogus}}\"}"}}`)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "bogus") {
+		t.Fatalf("bad placeholder = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var errResp map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &errResp); err != nil || errResp["code"] != "invalid" {
+		t.Fatalf("error body invalid JSON: %v body=%s", err, rec.Body.String())
+	}
+
+	// 非 custom_http 协议携带 options 必须拒绝，避免配置被静默忽略。
+	rec = gwDo(t, h, "POST", "/api/model-gateways", `{"kind":"tts","name":"bad2","provider":"siliconflow","baseUrl":"https://api.siliconflow.cn","apiKey":"sk-x","model":"m","options":{"path":"/x"}}`)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("options on builtin protocol = %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 创建 custom_http ASR 网关（JSON Base64 模板）。
+	rec = gwDo(t, h, "POST", "/api/model-gateways", `{"kind":"asr","name":"my-asr","provider":"custom_http","baseUrl":"https://asr.example","model":"asr1","options":{"requestFormat":"json","requestTemplate":"{\"model\":\"{{model}}\",\"audio\":\"{{audioBase64}}\"}","responsePath":"result.text"}}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create custom asr = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var asrCreated customView
+	if err := json.Unmarshal(rec.Body.Bytes(), &asrCreated); err != nil {
+		t.Fatal(err)
+	}
+	if asrCreated.Gateway.Options == nil || asrCreated.Gateway.Options.Path != "/v1/audio/transcriptions" ||
+		asrCreated.Gateway.Options.RequestFormat != "json" || asrCreated.Gateway.Options.ResponseType != "json_text" ||
+		len(asrCreated.Gateway.Capabilities) != 1 || asrCreated.Gateway.Capabilities[0] != string(gateway.CapabilityTranscribe) {
+		t.Fatalf("created custom asr = %+v options=%+v", asrCreated.Gateway, asrCreated.Gateway.Options)
+	}
+
+	// 更新 options：JSON Base64 音频提取。
+	rec = gwDo(t, h, "PUT", "/api/model-gateways/my-tts", `{"kind":"tts","version":1,"provider":"custom_http","baseUrl":"https://tts.example","model":"m1","options":{"path":"/custom/speech","requestFormat":"json","requestTemplate":"{\"text\":\"{{text}}\",\"model\":\"{{model}}\",\"speed\":\"{{speed}}\"}","responseType":"json_base64","responsePath":"data.audio"}}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("update custom options = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var updated customView
+	if err := json.Unmarshal(rec.Body.Bytes(), &updated); err != nil {
+		t.Fatal(err)
+	}
+	if updated.Gateway.Options == nil || updated.Gateway.Options.Path != "/custom/speech" ||
+		updated.Gateway.Options.ResponseType != "json_base64" || updated.Gateway.Options.ResponsePath != "data.audio" {
+		t.Fatalf("updated options = %+v", updated.Gateway.Options)
+	}
+
+	// 不提交 options 的更新保留原映射（只改模型/音色不会丢模板）。
+	rec = gwDo(t, h, "PUT", "/api/model-gateways/my-tts", `{"kind":"tts","version":2,"provider":"custom_http","baseUrl":"https://tts.example","model":"m2","voice":"v2"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("update without options = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var preserved customView
+	if err := json.Unmarshal(rec.Body.Bytes(), &preserved); err != nil {
+		t.Fatal(err)
+	}
+	if preserved.Gateway.Options == nil || preserved.Gateway.Options.Path != "/custom/speech" || preserved.Gateway.Options.ResponsePath != "data.audio" {
+		t.Fatalf("options lost on partial update: %+v", preserved.Gateway.Options)
+	}
+}
+
+func TestGatewayCatalogIncludesCustomHTTPDefaults(t *testing.T) {
+	store := newFakeGatewayStore()
+	h := gwHandler(t, store, membership.RoleAdmin)
+	rec := gwDo(t, h, "GET", "/api/model-gateways/catalog", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("catalog = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var cat struct {
+		Protocols []gateway.ProtocolDescriptor `json:"protocols"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &cat); err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for _, p := range cat.Protocols {
+		if p.ID == gateway.ProviderCustomHTTP {
+			if p.Defaults.Options == nil || p.Defaults.Options.Path == "" || p.Defaults.Options.RequestTemplate == "" {
+				t.Fatalf("custom_http catalog defaults missing for %s: %+v", p.Kind, p.Defaults)
+			}
+			seen[string(p.Kind)] = true
+		}
+	}
+	if !seen["tts"] || !seen["asr"] {
+		t.Fatalf("custom_http catalog kinds = %+v", seen)
 	}
 }

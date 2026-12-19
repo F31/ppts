@@ -263,6 +263,10 @@ button, textarea, input { font: inherit; }
 .form-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .gateway-form label { display: grid; gap: 6px; font-size: 12px; color: var(--text-muted); }
 .gateway-form input, .gateway-form select { border: 1px solid rgba(255,255,255,.14); border-radius: 8px; padding: 10px; background: rgba(5,10,20,.7); color: #edf1f7; font-size: 13px; }
+.gateway-form textarea { border: 1px solid rgba(255,255,255,.14); border-radius: 8px; padding: 10px; background: rgba(5,10,20,.7); color: #edf1f7; font-size: 12px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; resize: vertical; line-height: 1.5; }
+.gateway-form textarea:focus { border-color: var(--accent); outline: none; }
+.custom-http-section { display: grid; gap: 10px; padding: 12px; border: 1px dashed var(--border); border-radius: 10px; }
+.custom-http-section .field-label { margin-bottom: 0; }
 .checkbox-row { flex-direction: row !important; align-items: center; gap: 8px; font-size: 13px !important; }
 .form-error { color: #fca5a5; background: rgba(252,165,165,.1); border-radius: 12px; padding: 10px; font-size: 13px; }
 .test-result { margin: 8px 0 0; font-size: 12px; }

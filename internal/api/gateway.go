@@ -10,6 +10,7 @@ import (
 
 	"github.com/F31/ppts/internal/audit"
 	"github.com/F31/ppts/internal/gateway"
+	"github.com/F31/ppts/internal/integrations/customhttp"
 	"github.com/F31/ppts/internal/membership"
 )
 
@@ -67,9 +68,11 @@ type gatewayRequest struct {
 	VisionModel  string `json:"visionModel"`
 	Voice        string `json:"voice"`
 	SampleRate   int    `json:"sampleRate"`
-	IsDefault    *bool  `json:"isDefault,omitempty"`
-	Enabled      *bool  `json:"enabled,omitempty"`
-	Version      int    `json:"version"`
+	// Options 是协议级非机密配置（custom_http 的请求模板/响应提取等）。
+	Options   *customhttp.Config `json:"options,omitempty"`
+	IsDefault *bool              `json:"isDefault,omitempty"`
+	Enabled   *bool              `json:"enabled,omitempty"`
+	Version   int                `json:"version"`
 }
 
 func (h *GatewayHandler) requireAdmin(w http.ResponseWriter, r *http.Request) (Principal, bool) {
@@ -214,7 +217,7 @@ func (h *GatewayHandler) create(w http.ResponseWriter, r *http.Request) {
 	}
 	gw, err := buildGateway(p.TenantID, &req)
 	if err != nil {
-		http.Error(w, `{"code":"invalid","message":"`+err.Error()+`"}`, http.StatusBadRequest)
+		writeJSON(w, http.StatusBadRequest, map[string]any{"code": "invalid", "message": err.Error()})
 		return
 	}
 	wasDefault := req.IsDefault != nil && *req.IsDefault
@@ -273,14 +276,27 @@ func (h *GatewayHandler) update(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"code":"internal","message":"failed to load gateway"}`, http.StatusInternalServerError)
 		return
 	}
+	nextProvider := gateway.NormalizeProviderForKind(kind, valueOr(req.Provider, cur.Provider), valueOr(req.BaseURL, cur.BaseURL))
+	var reqOptions *customhttp.Config
+	if req.Options != nil {
+		reqOptions = req.Options
+	} else if nextProvider == gateway.ProviderCustomHTTP {
+		// 未提交 options 时保留原配置（custom_http 网关只改名称/超时等不会丢映射）。
+		reqOptions = cur.Options
+	}
+	opts, err := gateway.PrepareProtocolOptions(kind, nextProvider, valueOr(req.BaseURL, cur.BaseURL), reqOptions)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"code": "invalid", "message": err.Error()})
+		return
+	}
 	gw := &gateway.Gateway{
 		TenantID: cur.TenantID, Name: cur.Name, Kind: kind,
-		Provider:    valueOr(req.Provider, cur.Provider),
+		Provider:    nextProvider,
 		BaseURL:     valueOr(req.BaseURL, cur.BaseURL),
 		Model:       valueOr(req.Model, cur.Model),
 		VisionModel: valueOr(req.VisionModel, cur.VisionModel),
 		Voice:       valueOr(req.Voice, cur.Voice),
-		SampleRate:  cur.SampleRate, IsDefault: cur.IsDefault, Enabled: cur.Enabled,
+		SampleRate:  cur.SampleRate, Options: opts, IsDefault: cur.IsDefault, Enabled: cur.Enabled,
 		Version: req.Version,
 	}
 	if req.SampleRate > 0 {
@@ -292,7 +308,6 @@ func (h *GatewayHandler) update(w http.ResponseWriter, r *http.Request) {
 	if req.Enabled != nil {
 		gw.Enabled = *req.Enabled
 	}
-	gw.Provider = gateway.NormalizeProviderForKind(gw.Kind, gw.Provider, gw.BaseURL)
 	var saveErr error
 	if oldKind != kind {
 		saveErr = h.store.ChangeKind(r.Context(), gw, oldKind, req.APIKey)
@@ -498,6 +513,10 @@ func buildGateway(tenantID string, req *gatewayRequest) (*gateway.Gateway, error
 	// 按类别与协议归一：TTS/ASR 的硅基流动官方地址归一为 siliconflow，
 	// 使运行时按协议目录启用对应能力（克隆上传 / 独立识别模型）。
 	provider = gateway.NormalizeProviderForKind(kind, provider, strings.TrimRight(baseURL, "/"))
+	opts, err := gateway.PrepareProtocolOptions(kind, provider, strings.TrimRight(baseURL, "/"), req.Options)
+	if err != nil {
+		return nil, err
+	}
 	enabled := true
 	if req.Enabled != nil {
 		enabled = *req.Enabled
@@ -506,7 +525,7 @@ func buildGateway(tenantID string, req *gatewayRequest) (*gateway.Gateway, error
 		TenantID: tenantID, Name: name, Kind: kind, Provider: provider,
 		BaseURL: strings.TrimRight(baseURL, "/"), Model: model,
 		VisionModel: strings.TrimSpace(req.VisionModel), Voice: strings.TrimSpace(req.Voice),
-		SampleRate: req.SampleRate, Enabled: enabled,
+		SampleRate: req.SampleRate, Options: opts, Enabled: enabled,
 		Version: req.Version,
 	}, nil
 }

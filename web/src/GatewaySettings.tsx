@@ -9,6 +9,7 @@ import {
   updateGateway,
   type ClientIdentity,
   type GatewayKind,
+  type GatewayOptions,
   type GatewayProtocol,
   type GatewayScope,
   type GatewayTestResult,
@@ -29,6 +30,7 @@ type FormState = {
   model: string;
   visionModel: string;
   voice: string;
+  options: GatewayOptions;
   isDefault: boolean;
 };
 
@@ -50,6 +52,18 @@ const fallbackProtocols: GatewayProtocol[] = [
     capabilities: ['tts.synthesize'], defaults: { baseUrl: '', model: '', voice: '' }
   },
   {
+    id: 'custom_http', kind: 'tts', labelKey: 'gateway.providerCustomHttp', hintKey: 'gateway.providerCustomHttpHint',
+    capabilities: ['tts.synthesize'],
+    defaults: {
+      baseUrl: '', model: '', voice: '',
+      options: {
+        path: '/v1/audio/speech', method: 'POST', requestFormat: 'json',
+        requestTemplate: '{"model":"{{model}}","input":"{{text}}","voice":"{{voice}}","response_format":"wav"}',
+        responseType: 'binary', responsePath: ''
+      }
+    }
+  },
+  {
     id: 'openai_compatible', kind: 'llm', labelKey: 'gateway.protocolLlmOpenAI', hintKey: 'gateway.protocolLlmOpenAIHint',
     capabilities: ['llm.generate', 'llm.vision'], defaults: { baseUrl: '', model: 'Qwen/Qwen2.5-7B-Instruct', voice: '' }
   },
@@ -60,6 +74,18 @@ const fallbackProtocols: GatewayProtocol[] = [
   {
     id: 'openai_compatible', kind: 'asr', labelKey: 'gateway.protocolAsrOpenAI', hintKey: 'gateway.protocolAsrOpenAIHint',
     capabilities: ['asr.transcribe'], defaults: { baseUrl: '', model: '', voice: '' }
+  },
+  {
+    id: 'custom_http', kind: 'asr', labelKey: 'gateway.protocolAsrCustomHttp', hintKey: 'gateway.protocolAsrCustomHttpHint',
+    capabilities: ['asr.transcribe'],
+    defaults: {
+      baseUrl: '', model: '', voice: '',
+      options: {
+        path: '/v1/audio/transcriptions', method: 'POST', requestFormat: 'multipart',
+        requestTemplate: '{"model":"{{model}}"}', fileField: 'file',
+        responseType: 'json_text', responsePath: 'text'
+      }
+    }
   }
 ];
 
@@ -78,19 +104,19 @@ function findProtocol(protocols: GatewayProtocol[], kind: GatewayKind, id: strin
 }
 
 function protocolDefaults(protocols: GatewayProtocol[], kind: GatewayKind, id: string): GatewayProtocol['defaults'] {
-  return findProtocol(protocols, kind, id)?.defaults ?? { baseUrl: '', model: defaultModelByKind[kind], voice: '' };
+  return findProtocol(protocols, kind, id)?.defaults ?? { baseUrl: '', model: defaultModelByKind[kind], voice: '', options: undefined };
 }
 
 function emptyFormFor(kind: GatewayKind, protocols: GatewayProtocol[]): FormState {
   const desired = kind === 'llm' ? 'openai_compatible' : 'siliconflow';
-  const proto = findProtocol(protocols, kind, desired) ?? { id: 'openai_compatible', defaults: { baseUrl: '', model: '', voice: '' } };
+  const proto = findProtocol(protocols, kind, desired) ?? { id: 'openai_compatible', defaults: { baseUrl: '', model: '', voice: '', options: undefined } };
   const defaults = proto.defaults;
   return {
     kind, name: '', provider: proto.id,
     baseUrl: defaults.baseUrl,
     apiKey: '',
     model: defaults.model || defaultModelByKind[kind],
-    visionModel: '', voice: '', isDefault: true
+    visionModel: '', voice: '', options: { ...(defaults.options ?? {}) }, isDefault: true
   };
 }
 
@@ -181,6 +207,8 @@ function ScopedGatewaySettings({
       const def = protocolDefaults(protocols, kind, protocolId);
       if (def.baseUrl && knownBases.has(currentBase)) next.baseUrl = def.baseUrl;
       if (def.model && knownModels.has(currentModel)) next.model = def.model;
+      // 切换协议时重置高级请求映射：custom_http 用目录下发的默认模板，其它协议清空。
+      next.options = { ...(def.options ?? {}) };
       return next;
     });
   };
@@ -188,6 +216,7 @@ function ScopedGatewaySettings({
   const submit = async () => {
     if (!form) return;
     setError('');
+    const options = form.provider === 'custom_http' ? form.options : undefined;
     try {
       if (editing) {
         await updateGateway(identity, editing.name, {
@@ -200,6 +229,7 @@ function ScopedGatewaySettings({
           model: form.model,
           visionModel: form.kind === 'llm' ? form.visionModel || undefined : undefined,
           voice: form.kind === 'tts' ? form.voice || undefined : undefined,
+          options,
           isDefault: form.isDefault
         }, scope);
       } else {
@@ -212,6 +242,7 @@ function ScopedGatewaySettings({
           model: form.model,
           visionModel: form.kind === 'llm' ? form.visionModel || undefined : undefined,
           voice: form.kind === 'tts' ? form.voice || undefined : undefined,
+          options,
           isDefault: form.isDefault
         }, scope);
       }
@@ -226,15 +257,18 @@ function ScopedGatewaySettings({
 
   const startEdit = (gw: ModelGateway) => {
     setEditing({ kind: gw.kind, name: gw.name, version: gw.version });
+    const protocol = effectiveGatewayProtocol(gw);
+    const defaultOptions = protocolDefaults(protocols, gw.kind, protocol).options ?? {};
     setForm({
       kind: gw.kind,
       name: gw.name,
-      provider: effectiveGatewayProtocol(gw),
+      provider: protocol,
       baseUrl: gw.baseUrl,
       apiKey: '',
       model: gw.model,
       visionModel: gw.visionModel,
       voice: gw.voice,
+      options: { ...defaultOptions, ...(gw.options ?? {}) },
       isDefault: gw.isDefault
     });
   };
@@ -283,6 +317,8 @@ function ScopedGatewaySettings({
     const options = protocolsFor(form.kind);
     const selectedKnown = options.some((p) => p.id === form.provider);
     const defaults = protocolDefaults(protocols, form.kind, form.provider);
+    const isCustomHttp = form.provider === 'custom_http';
+    const setOption = (patch: Partial<GatewayOptions>) => setForm((f) => f && ({ ...f, options: { ...f.options, ...patch } }));
     return (
       <form
         className="gateway-form"
@@ -393,6 +429,122 @@ function ScopedGatewaySettings({
                 <span className="form-hint">{t('gateway.visionHint')}</span>
               </label>
             )}
+          </div>
+        )}
+        {isCustomHttp && (
+          <div className="custom-http-section">
+            <p className="form-hint">{t('gateway.customSection')}</p>
+            <div className="form-row">
+              <label>
+                {t('gateway.customMethodLabel')}
+                <select value={form.options.method ?? 'POST'} onChange={(e) => setOption({ method: e.target.value })}>
+                  <option value="POST">POST</option>
+                  <option value="PUT">PUT</option>
+                  <option value="PATCH">PATCH</option>
+                  <option value="GET">GET</option>
+                </select>
+              </label>
+              <label>
+                {t('gateway.customPathLabel')}
+                <input
+                  value={form.options.path ?? ''}
+                  placeholder={t('gateway.customPathPlaceholder')}
+                  onChange={(e) => setOption({ path: e.target.value })}
+                  required
+                />
+              </label>
+            </div>
+            <div className="form-row">
+              <label>
+                {t('gateway.customRequestFormatLabel')}
+                <select value={form.options.requestFormat ?? 'json'} onChange={(e) => setOption({ requestFormat: e.target.value })}>
+                  <option value="json">{t('gateway.customFormatJson')}</option>
+                  {form.kind === 'asr' && <option value="multipart">{t('gateway.customFormatMultipart')}</option>}
+                </select>
+              </label>
+              <label>
+                {t('gateway.customResponseTypeLabel')}
+                <select
+                  value={form.options.responseType ?? (form.kind === 'tts' ? 'binary' : 'json_text')}
+                  onChange={(e) => setOption({ responseType: e.target.value })}
+                >
+                  {form.kind === 'tts' ? (
+                    <>
+                      <option value="binary">{t('gateway.customRespBinary')}</option>
+                      <option value="json_base64">{t('gateway.customRespBase64')}</option>
+                      <option value="json_url">{t('gateway.customRespUrl')}</option>
+                    </>
+                  ) : (
+                    <option value="json_text">{t('gateway.customRespText')}</option>
+                  )}
+                </select>
+              </label>
+            </div>
+            <div className="form-row">
+              <label>
+                {t('gateway.customResponsePathLabel')}
+                <input
+                  value={form.options.responsePath ?? ''}
+                  placeholder={t('gateway.customResponsePathPlaceholder')}
+                  onChange={(e) => setOption({ responsePath: e.target.value })}
+                  required={form.kind === 'asr' || form.options.responseType === 'json_base64' || form.options.responseType === 'json_url'}
+                />
+              </label>
+              <label>
+                {t('gateway.customTimeoutLabel')}
+                <input
+                  type="number"
+                  min={1}
+                  max={300}
+                  value={form.options.timeoutSeconds ?? ''}
+                  placeholder="60"
+                  onChange={(e) => setOption({ timeoutSeconds: e.target.value ? Number(e.target.value) : undefined })}
+                />
+              </label>
+            </div>
+            {form.kind === 'asr' && (form.options.requestFormat ?? 'multipart') === 'multipart' && (
+              <div className="form-row">
+                <label>
+                  {t('gateway.customFileFieldLabel')}
+                  <input
+                    value={form.options.fileField ?? 'file'}
+                    placeholder="file"
+                    onChange={(e) => setOption({ fileField: e.target.value })}
+                  />
+                </label>
+              </div>
+            )}
+            <label className="field-label">
+              {t('gateway.customTemplateLabel')}
+              <textarea
+                rows={3}
+                spellCheck={false}
+                value={form.options.requestTemplate ?? ''}
+                onChange={(e) => setOption({ requestTemplate: e.target.value })}
+                required
+              />
+              <span className="form-hint">
+                {form.kind === 'tts' ? t('gateway.customTemplateHintTts') : t('gateway.customTemplateHintAsr')}
+              </span>
+            </label>
+            <div className="form-row">
+              <label>
+                {t('gateway.customAuthHeaderLabel')}
+                <input
+                  value={form.options.authHeader ?? ''}
+                  placeholder="Authorization"
+                  onChange={(e) => setOption({ authHeader: e.target.value })}
+                />
+              </label>
+              <label>
+                {t('gateway.customAuthPrefixLabel')}
+                <input
+                  value={form.options.authPrefix ?? ''}
+                  placeholder="Bearer "
+                  onChange={(e) => setOption({ authPrefix: e.target.value })}
+                />
+              </label>
+            </div>
           </div>
         )}
         <label className="checkbox-row">

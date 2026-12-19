@@ -73,9 +73,9 @@ export function effectiveGatewayProtocol(gw: { kind?: string; provider?: string;
   return 'openai_compatible';
 }
 
-/** 该网关是否具备可用凭据：显式 key，或本机免鉴权服务。 */
+/** 该网关是否具备可用凭据：显式 key、本机免鉴权服务，或 custom_http 自定义接口（模板可免鉴权）。 */
 export function hasUsableCredential(gw: ModelGateway): boolean {
-  return gw.hasKey || isLoopbackBaseURL(gw.baseUrl);
+  return gw.hasKey || isLoopbackBaseURL(gw.baseUrl) || gw.protocol === 'custom_http' || gw.provider === 'custom_http';
 }
 
 /**

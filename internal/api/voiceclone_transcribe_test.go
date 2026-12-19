@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/F31/ppts/internal/gateway"
+	"github.com/F31/ppts/internal/integrations/customhttp"
 )
 
 type transcribeGatewayStore struct {
@@ -218,5 +219,69 @@ func TestASRCandidatePrefersIndependentASRGateway(t *testing.T) {
 	store.cfgs[gateway.KindASR] = &gateway.Config{Name: "asr", BaseURL: "https://asr.example.com"}
 	if got := asrCandidateConfigs(context.Background(), store, "tenant-1"); len(got) != 0 {
 		t.Fatalf("broken ASR gateway must not fall back to other gateways: %+v", got)
+	}
+}
+
+func TestASRCandidateCustomHTTPGateway(t *testing.T) {
+	var gotPath, gotAuth, gotModel, gotFileField, gotFile string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		gotAuth = r.Header.Get("Authorization")
+		if err := r.ParseMultipartForm(1 << 20); err != nil {
+			t.Fatalf("parse multipart: %v", err)
+		}
+		gotModel = r.FormValue("model")
+		file, _, err := r.FormFile("audio")
+		if err != nil {
+			t.Fatalf("form file: %v", err)
+		}
+		defer file.Close()
+		raw, _ := io.ReadAll(file)
+		gotFileField, gotFile = "audio", string(raw)
+		_, _ = w.Write([]byte(`{"result":{"text":"<|zh|>自定义转写结果"}}`))
+	}))
+	defer srv.Close()
+
+	customOptions := &customhttp.Config{
+		Path: "/custom/asr", RequestFormat: customhttp.FormatMultipart,
+		RequestTemplate: `{"model":"{{model}}"}`,
+		FileField:       "audio", ResponseType: customhttp.ResponseJSONText, ResponsePath: "result.text",
+	}
+	store := &transcribeGatewayStore{
+		fakeGatewayStore: newFakeGatewayStore(),
+		cfgs: map[gateway.Kind]*gateway.Config{
+			gateway.KindASR: {
+				Name: "custom-asr", Provider: gateway.ProviderCustomHTTP, BaseURL: srv.URL,
+				Model: "custom-asr-model", Options: customOptions,
+			},
+			// custom_http 的 TTS 网关不能充当 ASR 兜底候选。
+			gateway.KindTTS: {
+				Name: "custom-tts", Provider: gateway.ProviderCustomHTTP, BaseURL: srv.URL,
+				APIKey: "k-tts", Options: &customhttp.Config{Path: "/tts"},
+			},
+		},
+	}
+	cfgs := asrCandidateConfigs(context.Background(), store, "tenant-1")
+	if len(cfgs) != 1 || cfgs[0].Options == nil || cfgs[0].Options.Path != "/custom/asr" || cfgs[0].APIKey != "" {
+		t.Fatalf("custom asr candidates = %+v", cfgs)
+	}
+	deps := voiceCloneDeps{gateways: store}
+	text, err := deps.transcribeSample(context.Background(), "tenant-1", []byte("sample-audio"), "sample.wav", "audio/wav")
+	if err != nil || text != "自定义转写结果" {
+		t.Fatalf("transcribeSample text=%q err=%v", text, err)
+	}
+	if gotPath != "/custom/asr" || gotAuth != "" || gotModel != "custom-asr-model" || gotFileField != "audio" || gotFile != "sample-audio" {
+		t.Fatalf("request path=%q auth=%q model=%q field=%q file=%q", gotPath, gotAuth, gotModel, gotFileField, gotFile)
+	}
+
+	// 旧回退路径也必须跳过 custom_http TTS（不会把自定义合成接口当转写接口调用）。
+	fallbackOnly := &transcribeGatewayStore{
+		fakeGatewayStore: newFakeGatewayStore(),
+		cfgs: map[gateway.Kind]*gateway.Config{
+			gateway.KindTTS: {Name: "custom-tts", Provider: gateway.ProviderCustomHTTP, BaseURL: srv.URL, APIKey: "k", Options: &customhttp.Config{Path: "/tts"}},
+		},
+	}
+	if got := asrCandidateConfigs(context.Background(), fallbackOnly, "tenant-1"); len(got) != 0 {
+		t.Fatalf("custom_http TTS must not be ASR fallback candidate: %+v", got)
 	}
 }

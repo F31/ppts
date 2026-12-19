@@ -8,6 +8,9 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/F31/ppts/internal/integrations/customhttp"
+	"github.com/F31/ppts/internal/integrations/tts"
 )
 
 func TestProtocolCatalogAndCapabilities(t *testing.T) {
@@ -142,5 +145,155 @@ func TestProtocolCatalogJSONShape(t *testing.T) {
 		if !strings.Contains(string(raw), want) {
 			t.Fatalf("catalog json missing %s: %s", want, raw)
 		}
+	}
+}
+
+func TestCustomHTTPProtocolAndOptions(t *testing.T) {
+	// 协议目录同时提供 TTS / ASR 的 custom_http，默认映射下发到界面。
+	for _, kind := range []Kind{KindTTS, KindASR} {
+		desc, ok := LookupProtocol(kind, ProviderCustomHTTP)
+		if !ok {
+			t.Fatalf("missing custom_http descriptor for %s", kind)
+		}
+		if desc.Defaults.Options == nil || desc.Defaults.Options.Path == "" || desc.Defaults.Options.RequestTemplate == "" {
+			t.Fatalf("custom_http defaults incomplete for %s: %+v", kind, desc.Defaults.Options)
+		}
+		if HasCapability(desc.Capabilities, CapabilityCloneRemote) || HasCapability(desc.Capabilities, CapabilityCloneReference) {
+			t.Fatalf("custom_http %s must not claim clone capability: %+v", kind, desc.Capabilities)
+		}
+	}
+	if EffectiveProtocol(KindTTS, ProviderCustomHTTP, "https://api.siliconflow.cn") != ProviderCustomHTTP {
+		t.Fatal("custom_http protocol must not be normalized to siliconflow")
+	}
+	if !HasCapability(CapabilitiesFor(KindTTS, ProviderCustomHTTP, "https://x.example"), CapabilitySpeech) {
+		t.Fatal("custom tts must declare speech capability")
+	}
+	if !HasCapability(CapabilitiesFor(KindASR, ProviderCustomHTTP, "https://x.example"), CapabilityTranscribe) {
+		t.Fatal("custom asr must declare transcribe capability")
+	}
+
+	// 非 custom_http 协议不接受非空 options。
+	bad := &customhttp.Config{Path: "/x"}
+	if opts, err := PrepareProtocolOptions(KindTTS, ProviderSiliconFlow, "https://api.siliconflow.cn", bad); err == nil || opts != nil {
+		t.Fatalf("non-custom options should be rejected: opts=%+v err=%v", opts, err)
+	}
+	if opts, err := PrepareProtocolOptions(KindTTS, ProviderSiliconFlow, "https://api.siliconflow.cn", nil); err != nil || opts != nil {
+		t.Fatalf("nil options for builtin protocol should be fine: opts=%+v err=%v", opts, err)
+	}
+
+	// custom_http 缺省补全默认模板与鉴权头。
+	opts, err := PrepareProtocolOptions(KindTTS, ProviderCustomHTTP, "https://tts.example", nil)
+	if err != nil {
+		t.Fatalf("prepare default tts options: %v", err)
+	}
+	if opts.Path != "/v1/audio/speech" || opts.ResponseType != customhttp.ResponseBinary ||
+		opts.AuthHeader != "Authorization" || opts.AuthPrefix != "Bearer " {
+		t.Fatalf("default tts options = %+v", opts)
+	}
+	asrOpts, err := PrepareProtocolOptions(KindASR, ProviderCustomHTTP, "https://asr.example", nil)
+	if err != nil {
+		t.Fatalf("prepare default asr options: %v", err)
+	}
+	if asrOpts.Path != "/v1/audio/transcriptions" || asrOpts.RequestFormat != customhttp.FormatMultipart ||
+		asrOpts.ResponseType != customhttp.ResponseJSONText || asrOpts.ResponsePath != "text" {
+		t.Fatalf("default asr options = %+v", asrOpts)
+	}
+
+	// 占位符必须在该类别允许列表内。
+	_, err = PrepareProtocolOptions(KindTTS, ProviderCustomHTTP, "https://tts.example", &customhttp.Config{
+		RequestTemplate: `{"input":"{{text}}","x":"{{audioBase64}}"}`,
+	})
+	if err == nil || !strings.Contains(err.Error(), "audioBase64") {
+		t.Fatalf("disallowed TTS placeholder err = %v", err)
+	}
+	// TTS 不支持 multipart / json_text。
+	if _, err := PrepareProtocolOptions(KindTTS, ProviderCustomHTTP, "https://tts.example", &customhttp.Config{RequestFormat: customhttp.FormatMultipart}); err == nil {
+		t.Fatal("TTS multipart should be rejected")
+	}
+	if _, err := PrepareProtocolOptions(KindTTS, ProviderCustomHTTP, "https://tts.example", &customhttp.Config{
+		ResponseType: customhttp.ResponseJSONBase64,
+	}); err == nil {
+		t.Fatal("json response type without responsePath should be rejected")
+	}
+	if _, err := PrepareProtocolOptions(KindASR, ProviderCustomHTTP, "https://asr.example", &customhttp.Config{
+		ResponseType: customhttp.ResponseBinary,
+	}); err == nil {
+		t.Fatal("ASR binary response type should be rejected")
+	}
+	// ASR JSON + Base64 模板合法。
+	if _, err := PrepareProtocolOptions(KindASR, ProviderCustomHTTP, "https://asr.example", &customhttp.Config{
+		RequestFormat:   customhttp.FormatJSON,
+		RequestTemplate: `{"model":"{{model}}","audio":"{{audioBase64}}"}`,
+	}); err != nil {
+		t.Fatalf("valid asr json options rejected: %v", err)
+	}
+
+	// 构建供应商：TTS 返回 custom 适配器；ASR 允许空密钥。
+	ttsProvider := NewTTSProvider(&Config{Kind: KindTTS, Provider: ProviderCustomHTTP, BaseURL: "https://tts.example", Model: "m", Options: opts})
+	if _, ok := ttsProvider.(*tts.CustomHTTPProvider); !ok {
+		t.Fatalf("custom tts provider type = %T", ttsProvider)
+	}
+	asrProvider, err := NewASRProvider(&Config{Kind: KindASR, Provider: ProviderCustomHTTP, BaseURL: "https://asr.example", Model: "m", Options: asrOpts})
+	if err != nil || asrProvider == nil {
+		t.Fatalf("custom asr provider = %v err=%v", asrProvider, err)
+	}
+}
+
+func TestProbeCustomHTTPGateway(t *testing.T) {
+	wav := probeSilenceWAV()
+	var ttsPath, ttsAuth, asrPath, asrModel, asrFile string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/custom/tts":
+			ttsPath = r.URL.Path
+			ttsAuth = r.Header.Get("X-API-Key")
+			_, _ = w.Write(wav)
+		case "/custom/asr":
+			asrPath = r.URL.Path
+			if err := r.ParseMultipartForm(1 << 20); err != nil {
+				t.Errorf("parse multipart: %v", err)
+			}
+			asrModel = r.FormValue("model")
+			f, _, err := r.FormFile("audio")
+			if err != nil {
+				t.Errorf("form file: %v", err)
+				return
+			}
+			defer f.Close()
+			raw, _ := io.ReadAll(f)
+			asrFile = string(raw)
+			_, _ = w.Write([]byte(`{"result":{"text":"probe ok"}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	ttsCfg := &Config{
+		Kind: KindTTS, Provider: ProviderCustomHTTP, BaseURL: srv.URL, APIKey: "sk-custom", Model: "tts-m",
+		Options: &customhttp.Config{
+			Path: "/custom/tts", AuthHeader: "X-API-Key", RequestTemplate: `{"model":"{{model}}","input":"{{text}}"}`,
+		},
+	}
+	if latency, err := Probe(context.Background(), ttsCfg); err != nil || latency < 0 {
+		t.Fatalf("custom tts probe latency=%d err=%v", latency, err)
+	}
+	if ttsPath != "/custom/tts" || ttsAuth != "sk-custom" {
+		t.Fatalf("tts probe path=%q auth=%q", ttsPath, ttsAuth)
+	}
+
+	asrCfg := &Config{
+		Kind: KindASR, Provider: ProviderCustomHTTP, BaseURL: srv.URL, Model: "asr-m",
+		Options: &customhttp.Config{
+			Path: "/custom/asr", RequestFormat: customhttp.FormatMultipart,
+			RequestTemplate: `{"model":"{{model}}"}`,
+			FileField:       "audio", ResponseType: customhttp.ResponseJSONText, ResponsePath: "result.text",
+		},
+	}
+	if latency, err := Probe(context.Background(), asrCfg); err != nil || latency < 0 {
+		t.Fatalf("custom asr probe latency=%d err=%v", latency, err)
+	}
+	if asrPath != "/custom/asr" || asrModel != "asr-m" || asrFile != string(wav) {
+		t.Fatalf("asr probe path=%q model=%q fileLen=%d", asrPath, asrModel, len(asrFile))
 	}
 }
