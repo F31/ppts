@@ -1782,5 +1782,6 @@
   "voiceclone.goModelServices": "Open model services",
   "voiceclone.unsupported": "The current TTS gateway does not support voice cloning. Choose SiliconFlow or CosyVoice in Settings → Model services.",
   "voiceclone.uploadFailed": "Voice clone upload to upstream failed: {message}",
-  "voiceclone.uploadFailedGeneric": "Voice clone upload to upstream failed. Check the TTS gateway configuration and account balance, then retry."
+  "voiceclone.uploadFailedGeneric": "Voice clone upload to upstream failed. Check the TTS gateway configuration and account balance, then retry.",
+  "voiceclone.sampleConvertFailed": "Could not convert the sample audio. Re-record it or upload a wav / mp3 file."
 }

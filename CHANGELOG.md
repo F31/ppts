@@ -1,5 +1,15 @@
 # 变更说明
 
+## v0.6.14
+
+声音克隆上传样本格式修复：浏览器录音转标准 WAV 后再提交。
+
+### 修复
+
+- 创建克隆音色时，`MediaRecorder` 录出的 webm/ogg（以及上传的 m4a）在提交前通过 Web Audio 解码、混单声道、重采样到 16 kHz，并编码为 PCM16 WAV（`sample.wav`）；wav / mp3 原样上传。此前直接上传 webm 会被 SiliconFlow 自定义音色接口拒绝并返回 400「Only wav/mp3/pcm/opus are supported.」。
+- 转换失败时给出明确提示，引导重新录制或上传 wav / mp3，不再把原始 webm 提交到上游。
+- 新增 `voice-clone-audio-check.mjs` 前端门禁并接入构建流程。
+
 ## v0.6.13
 
 声音克隆参考文本自动识别稳定性修复：候选网关并发探测，避免失败等待 16 秒。

@@ -1,0 +1,68 @@
+#!/usr/bin/env node
+/**
+ * voice-clone-audio-check —— 克隆样本上传格式归一门禁。
+ *
+ * 浏览器 MediaRecorder 产出 webm/ogg（Safari 为 m4a），而硅基流动自定义音色接口只接受
+ * wav/mp3/pcm/opus，直接上传会返回 400 "Only wav/mp3/pcm/opus are supported."。
+ * 这里守住 WAV 编码器、混音/重采样和向导真正调用转换的接线。
+ */
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+
+const m = await import('./src/voiceSampleAudio.ts');
+
+test('encodeWavPcm16 生成合法的 16-bit 单声道 PCM WAV 头与采样值', () => {
+  const samples = new Float32Array([-1, 0, 1, 0.5]);
+  const bytes = m.encodeWavPcm16(samples, 16000);
+  assert.equal(bytes.length, 44 + samples.length * 2);
+  const view = new DataView(bytes.buffer);
+  const ascii = (start, len) => String.fromCharCode(...bytes.subarray(start, start + len));
+  assert.equal(ascii(0, 4), 'RIFF');
+  assert.equal(view.getUint32(4, true), 36 + samples.length * 2);
+  assert.equal(ascii(8, 4), 'WAVE');
+  assert.equal(ascii(12, 4), 'fmt ');
+  assert.equal(view.getUint32(16, true), 16);
+  assert.equal(view.getUint16(20, true), 1);
+  assert.equal(view.getUint16(22, true), 1);
+  assert.equal(view.getUint32(24, true), 16000);
+  assert.equal(view.getUint32(28, true), 32000);
+  assert.equal(view.getUint16(32, true), 2);
+  assert.equal(view.getUint16(34, true), 16);
+  assert.equal(ascii(36, 4), 'data');
+  assert.equal(view.getUint32(40, true), samples.length * 2);
+  assert.equal(view.getInt16(44, true), -32768);
+  assert.equal(view.getInt16(46, true), 0);
+  assert.equal(view.getInt16(48, true), 32767);
+  assert.equal(view.getInt16(50, true), 16384);
+});
+
+test('mixToMonoResampled 合并立体声并重采样到 16k，保持时长', () => {
+  const left = new Float32Array([1, 0.5, -1, 0]);
+  const right = new Float32Array([0, 0.5, 1, 0]);
+  const mono = m.mixToMonoResampled([left, right], 48000);
+  // 4 帧 @48k -> 约 1.33 帧 @16k，时长约 1.333/16000 == 4/48000
+  assert.equal(mono.length, Math.round((4 * 16000) / 48000));
+  assert.ok(mono.length >= 1);
+  assert.ok(Math.abs(mono[0] - 0.5) < 1e-6, '左右声道应平均为 0.5');
+  // 同采样率只混声道，不重采样。
+  const same = m.mixToMonoResampled([left, right], 16000);
+  assert.equal(same.length, 4);
+  assert.deepEqual(Array.from(same), [0.5, 0.5, 0, 0]);
+});
+
+test('mixToMonoResampled 拒绝空通道与非法采样率', () => {
+  assert.throws(() => m.mixToMonoResampled([], 16000));
+  assert.throws(() => m.mixToMonoResampled([new Float32Array(0)], 16000));
+  assert.throws(() => m.mixToMonoResampled([new Float32Array(4)], 0));
+});
+
+test('克隆提交前转换样本格式并处理转换失败', () => {
+  const src = readFileSync(new URL('./src/pages/SettingsVoiceClones.tsx', import.meta.url), 'utf8');
+  assert.match(src, /prepareCloneSample/, '创建音色前必须调用样本格式归一');
+  assert.match(src, /sample:\s*uploadSample/, '必须上传转换后的样本而不是原始录音');
+  assert.match(src, /voiceclone\.sampleConvertFailed/, '转换失败时必须给出明确提示');
+  const helper = readFileSync(new URL('./src/voiceSampleAudio.ts', import.meta.url), 'utf8');
+  assert.match(helper, /ext === 'wav' \|\| ext === 'mp3'/, '上游已支持的 wav/mp3 应原样上传');
+  assert.match(helper, /new File\(\[wavBuffer\], 'sample\.wav', \{ type: 'audio\/wav' \}\)/, '转换结果必须是 .wav');
+});

@@ -1782,5 +1782,6 @@
   "voiceclone.goModelServices": "去模型服务",
   "voiceclone.unsupported": "当前 TTS 网关不支持声音克隆，请到 设置 → 模型服务 选择硅基流动或 CosyVoice",
   "voiceclone.uploadFailed": "上游克隆上传失败：{message}",
-  "voiceclone.uploadFailedGeneric": "上游克隆上传失败，请检查 TTS 网关配置与账户余额后重试"
+  "voiceclone.uploadFailedGeneric": "上游克隆上传失败，请检查 TTS 网关配置与账户余额后重试",
+  "voiceclone.sampleConvertFailed": "样本音频格式转换失败，请重新录制或上传 wav / mp3 文件"
 }

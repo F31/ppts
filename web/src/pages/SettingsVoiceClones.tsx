@@ -16,6 +16,7 @@ import { useDialogA11y } from '../a11y';
 import { useConfirmDialog } from '../components/ConfirmDialog';
 import { useI18n } from '../i18n';
 import { navigate } from '../router';
+import { prepareCloneSample } from '../voiceSampleAudio';
 import type { Translate } from './projectEditor/model';
 
 const SAMPLE_MIN_SEC = 3;
@@ -550,11 +551,21 @@ function CloneWizard({ identity, t, lang, quota, capability, onClose, onCreated 
     setBusy(true);
     setError('');
     try {
+      // 浏览器录制产物多为 webm/ogg/m4a，上游克隆接口只收 wav/mp3/pcm/opus：
+      // 提交前统一转成 16 kHz 单声道 WAV，避免 400 "Only wav/mp3/pcm/opus are supported."。
+      let uploadSample: File;
+      try {
+        uploadSample = await prepareCloneSample(sample);
+      } catch {
+        setError(t('voiceclone.sampleConvertFailed'));
+        setBusy(false);
+        return;
+      }
       await createVoiceClone(identity, {
         name: name.trim(),
         note: note.trim(),
         refText: refText.trim(),
-        sample
+        sample: uploadSample
       });
       onCreated();
     } catch (err) {
