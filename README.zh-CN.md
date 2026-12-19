@@ -319,8 +319,8 @@ docs/               技术方案 / ADR / Runbook / 跟踪计划
 | `PPTS_OBJECT_BACKEND` | `local`（默认）/ `s3` / `byos:<credential_id>` |
 | `PPTS_OBJECT_ROOT` | 本地对象存储根目录 |
 | `PPTS_OBJECT_SECRET` | 本地签名链接密钥 |
-| `PPTS_TTS_PROVIDER` | `fake`（开发）/ `siliconflow`（正式） |
-| `PPTS_LLM_PROVIDER` | `siliconflow`（当前支持 OpenAI 兼容接口） |
+| `PPTS_TTS_PROVIDER` | `fake`（开发）/ `custom_http`（通用 env 网关，`siliconflow` 为兼容别名） |
+| `PPTS_LLM_PROVIDER` | `siliconflow` / `openai_compatible`（OpenAI 兼容对话接口） |
 | `PPTS_GATEWAY_AES_KEY_BASE64` | 模型网关凭据加密密钥 |
 | `PPTS_METRICS_TOKEN` | `/metrics` 与 `/debug/vars` 的 Bearer token（**未配置一律拒绝**） |
 | `PPTS_OTEL_EXPORTER_OTLP_ENDPOINT` | 设置后经 OTLP 导出链路，未设置则 no-op |
@@ -345,10 +345,12 @@ docs/               技术方案 / ADR / Runbook / 跟踪计划
 两者均走 OpenAI 兼容接口，可通过 Web 顶栏「模型网关」配置，**优先级为「租户默认 → 平台默认 → 环境变量」**，运行时解析结果缓存 30s。
 网关里的 API Key 以 AES-GCM 加密落库，读接口只返回 `hasKey` / `keyMasked`。
 
-| 供应商 | 默认模型 | 备注 |
+| 协议 | 默认模型 | 备注 |
 |---|---|---|
-| TTS `siliconflow` | `FunAudioLLM/CosyVoice2-0.5B` | voice 约定 `<model>:<voice>`；429 / 5xx 映射为可重试 |
-| LLM `siliconflow` | `Qwen/Qwen2.5-7B-Instruct` | 视觉模型默认 `Qwen/Qwen3-VL-8B-Instruct`，用于页面图理解 |
+| TTS `custom_http`（兼容别名 `siliconflow`） | 硅基端点缺省 `FunAudioLLM/CosyVoice2-0.5B`（音色 `<model>:<voice>`） | 通用 HTTP 模板协议；在「模型服务」配置请求/响应映射及可选的克隆上传路径。env 播种仅对 `siliconflow` 或硅基域名补硅基默认值，其它端点需设 `PPTS_TTS_CLONE_PATH` 才声明远端克隆能力。 |
+| TTS `cosyvoice` | — | 本地 CosyVoice 运行时内置零样本适配器（参考音频）。 |
+| ASR `custom_http` | `FunAudioLLM/SenseVoiceSmall` | 默认 OpenAI 兼容转写（`/v1/audio/transcriptions`，取 JSON `text`），模板可在「模型服务」覆盖。 |
+| LLM `openai_compatible` | `Qwen/Qwen2.5-7B-Instruct` | 视觉模型默认 `Qwen/Qwen3-VL-8B-Instruct`，用于页面图理解。 |
 | TTS `fake` | — | 只生成静音 WAV，**不构成正式供应商验收** |
 
 ### 存储

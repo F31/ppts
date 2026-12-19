@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/F31/ppts/internal/integrations/customhttp"
+	"github.com/F31/ppts/internal/observability"
 )
 
 // DefaultModel 是 SiliconFlow 上的语音识别模型（托管调用，无需本地部署模型）。
@@ -185,11 +186,14 @@ func (p *Provider) transcribeCustom(ctx context.Context, audio []byte, filename,
 	req.Header.Set("Content-Type", reqContentType)
 	req.Header.Set("Accept", "application/json")
 	customhttp.ApplyHeaders(req, *opts, p.apiKey)
+	started := time.Now()
 	resp, err := p.client.Do(req)
 	if err != nil {
+		observability.CustomHTTPUpstream("asr", 0, time.Since(started))
 		return "", fmt.Errorf("asr: %w", err)
 	}
 	defer resp.Body.Close()
+	observability.CustomHTTPUpstream("asr", resp.StatusCode, time.Since(started))
 	respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxCustomResponseBytes))
 	if err != nil {
 		return "", fmt.Errorf("asr: read response: %w", err)

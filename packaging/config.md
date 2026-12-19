@@ -8,7 +8,7 @@
 两套缺省不要混：
 
 - **代码缺省**是进程什么都不设时的行为，偏向安全：sqlite、开发头关闭、指标拒绝匿名、配音未配置则 worker 不起。
-- **安装模板**（`config.env.example`）是 PostgreSQL 单机安装，密钥写 `CHANGE_ME`（install.sh 会换成随机值），TTS 用 `fake` 以便不接供应商也能把服务拉起来。正式配音要改成模型网关或 `siliconflow`。
+- **安装模板**（`config.env.example`）是 PostgreSQL 单机安装，密钥写 `CHANGE_ME`（install.sh 会换成随机值），TTS 用 `fake` 以便不接供应商也能把服务拉起来。正式配音改为在界面「设置 → 模型服务」配置模型网关（或设 `PPTS_TTS_PROVIDER=custom_http` 并给出 `PPTS_TTS_BASE_URL` / `PPTS_TTS_MODEL`）。
 
 解析器版本不是环境变量。修订记录里的版本来自 `go.mod` 的 `github.com/F31/go-pptx/v2`，避免报告里的版本和实际链接的库不一致。
 
@@ -76,15 +76,16 @@
 | `PPTS_COSYVOICE_PROMPT_WAV` | string | `（空）` | （空） | CosyVoice 零样本参考音频路径。用到该供应商时必填。 |
 | `PPTS_NARRATION_TTS_CONCURRENCY` | int | `0` | `0` | 一段配音里的合成并发。0 表示跟随供应商声明；未声明时串行。只能调低，不能高于供应商声明。 |
 | `PPTS_TTS_API_KEY` | string | `（空）` | （空） | TTS API 密钥。 |
-| `PPTS_TTS_BASE_URL` | string | `（空）` | （空） | TTS 端点。硅基种子缺省 https://api.siliconflow.cn。 |
-| `PPTS_TTS_MODEL` | string | `（空）` | （空） | TTS 模型。硅基种子缺省 FunAudioLLM/CosyVoice2-0.5B。 |
-| `PPTS_TTS_PROVIDER` | string | `（空）` | `fake` | fake 或 siliconflow。代码缺省为空：没有模型网关时 worker 拒绝启动，避免生产静默出静音。安装模板用 fake，让单机先跑通。正式配音改网关或 siliconflow。 |
-| `PPTS_TTS_VOICE` | string | `（空）` | （空） | TTS 音色。 |
+| `PPTS_TTS_BASE_URL` | string | `（空）` | （空） | TTS 端点。siliconflow 或硅基域名种子缺省 https://api.siliconflow.cn；通用 custom_http 必须显式设置。 |
+| `PPTS_TTS_CLONE_PATH` | string | `（空）` | （空） | 远端音色克隆上传路径（custom_http TTS 专用，如 /v1/uploads/audio/voice）。留空且为硅基端点时自动使用硅基克隆映射；通用自定义网关须显式填写才会声明支持声音克隆。 |
+| `PPTS_TTS_MODEL` | string | `（空）` | （空） | TTS 模型。硅基端点种子缺省 FunAudioLLM/CosyVoice2-0.5B；通用 custom_http 必须显式设置。 |
+| `PPTS_TTS_PROVIDER` | string | `（空）` | `fake` | fake、custom_http（兼容别名 siliconflow）。代码缺省为空：没有模型网关时 worker 拒绝启动，避免生产静默出静音。安装模板用 fake，让单机先跑通。正式配音在界面「设置 → 模型服务」配置网关；env 播种时 custom_http 要求显式 PPTS_TTS_BASE_URL 与 PPTS_TTS_MODEL，siliconflow 或硅基域名才补默认模型/音色与克隆映射。 |
+| `PPTS_TTS_VOICE` | string | `（空）` | （空） | TTS 音色。硅基端点种子缺省 <模型>:alex；通用 custom_http 留空则由上游默认。 |
 | `PPTS_GATEWAY_AES_KEY_BASE64` | string | `（空）` | `CHANGE_ME` | 模型网关与消息服务凭据的 AES-256 密钥，32 字节 base64。留空则这些接口返回 503。 |
 | `PPTS_LLM_API_KEY` | string | `（空）` | （空） | 大模型 API 密钥。 |
 | `PPTS_LLM_BASE_URL` | string | `（空）` | （空） | 大模型端点。硅基种子缺省 https://api.siliconflow.cn。 |
 | `PPTS_LLM_MODEL` | string | `（空）` | （空） | 对话模型。硅基种子缺省 Qwen/Qwen2.5-7B-Instruct。 |
-| `PPTS_LLM_PROVIDER` | string | `（空）` | （空） | 留空或 none 表示不启用大模型。当前只接受 siliconflow。 |
+| `PPTS_LLM_PROVIDER` | string | `（空）` | （空） | 留空或 none 表示不启用大模型。接受 siliconflow / openai_compatible。 |
 | `PPTS_LLM_REQUEST_TIMEOUT` | duration | `180s` | （空） | PPTS_LLM_TIMEOUT 的旧名。两者都设时用新名。 |
 | `PPTS_LLM_TIMEOUT` | duration | `180s` | `180s` | 大模型 HTTP 超时。也认旧名 PPTS_LLM_REQUEST_TIMEOUT，新名优先。 |
 | `PPTS_LLM_VISION_MODEL` | string | `（空）` | （空） | 视觉模型。留空则不提取视觉锚点。硅基直连时的库内缺省名是 Qwen/Qwen3-VL-8B-Instruct，但不会自动启用。 |
@@ -146,8 +147,8 @@
 | `PPTS_LOCAL_TTS_PROVIDER` | string | `openai_compatible` | — | 本地 TTS 的 provider。CosyVoice 运行时填 cosyvoice。 |
 | `PPTS_LOCAL_TTS_SET_DEFAULT` | string | `1` | — | 0 表示不抢占现有默认网关。 |
 | `PPTS_LOCAL_TTS_VOICE` | string | `vivian` | — | 本地 TTS 音色。 |
-| `PPTS_ASR_API_KEY` | string | `（空）` | （空） | 语音识别 API 密钥。未设置时沿用 PPTS_TTS_API_KEY（仅限硅基流动）。 |
-| `PPTS_ASR_BASE_URL` | string | `（空）` | （空） | 语音识别端点。未设置时沿用 PPTS_TTS_BASE_URL / 硅基流动默认地址。 |
+| `PPTS_ASR_API_KEY` | string | `（空）` | （空） | 语音识别 API 密钥。未设置时仅历史 siliconflow TTS 部署沿用 PPTS_TTS_API_KEY。 |
+| `PPTS_ASR_BASE_URL` | string | `（空）` | （空） | 语音识别端点。未设置时：历史 siliconflow TTS 部署沿用 PPTS_TTS_BASE_URL 或 https://api.siliconflow.cn；其它须显式设置。 |
 | `PPTS_ASR_MODEL` | string | `（空）` | （空） | 语音识别模型。默认 FunAudioLLM/SenseVoiceSmall。 |
-| `PPTS_ASR_PROVIDER` | string | `（空）` | （空） | 语音识别协议：siliconflow 或留空（OpenAI 兼容）。未设置时沿用硅基流动 TTS 的地址与密钥播种独立 ASR 网关。 |
+| `PPTS_ASR_PROVIDER` | string | `（空）` | （空） | 语音识别协议：统一为 custom_http（历史 siliconflow / openai_compatible 仍接受并归一）。未设置且为历史硅基流动 TTS 部署时沿用其地址与密钥播种独立 ASR 网关。 |
 

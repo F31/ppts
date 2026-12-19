@@ -640,7 +640,7 @@
   "gateway.new": "Add model",
   "gateway.typeLabel": "Type",
   "gateway.nameLabel": "Name",
-  "gateway.namePlaceholder": "e.g. siliconflow",
+  "gateway.namePlaceholder": "e.g. my-tts-gateway",
   "gateway.baseUrlLabel": "Gateway URL (OpenAI-compatible)",
   "gateway.apiKeyLabel": "API Key (blank = unchanged; required for new)",
   "gateway.modelLabel": "Model",

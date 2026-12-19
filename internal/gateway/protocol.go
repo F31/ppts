@@ -193,6 +193,10 @@ func EffectiveProtocol(kind Kind, provider, baseURL string) string {
 }
 
 // NormalizeProviderForKind 是管理面写入时的协议归一（落库值）。
+//
+// 兼容层：历史协议标识（TTS/ASR 的 siliconflow、openai_compatible）仍可被接受并归一为
+// custom_http，供旧客户端/迁移前导入使用；新代码与界面只应提交 ProviderCustomHTTP /
+// ProviderCosyVoice / ProviderOpenAICompatible。运行期不再按域名推断协议。
 func NormalizeProviderForKind(kind Kind, provider, baseURL string) string {
 	return EffectiveProtocol(kind, provider, baseURL)
 }

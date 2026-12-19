@@ -2,8 +2,8 @@
 /**
  * voice-clone-audio-check —— 克隆样本上传格式归一门禁。
  *
- * 浏览器 MediaRecorder 产出 webm/ogg（Safari 为 m4a），而硅基流动自定义音色接口只接受
- * wav/mp3/pcm/opus，直接上传会返回 400 "Only wav/mp3/pcm/opus are supported."。
+ * 浏览器 MediaRecorder 产出 webm/ogg（Safari 为 m4a），而部分语音网关（如硅基流动兼容接口）
+ * 只接受 wav/mp3/pcm/opus，直接上传会返回 400 "Only wav/mp3/pcm/opus are supported."。
  * 这里守住 WAV 编码器、混音/重采样和向导真正调用转换的接线。
  */
 import test from 'node:test';

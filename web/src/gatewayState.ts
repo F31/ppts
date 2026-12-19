@@ -4,7 +4,7 @@
 // - `model_gateways` 表只有配置字段，**没有** tested_at / status 列（migrations/0023_model_gateways.sql），
 //   因此「检测通过 / 当前不可用」只能来自**本次会话内**的 `POST /api/model-gateways/{name}/test` 结果，
 //   刷新页面即回到「未检测」。未检测 ≠ 不可用，UI 必须显式标注。
-// - worker 侧真实 TTS 供应商由环境变量 `PPTS_TTS_PROVIDER`（fake | siliconflow）决定
+// - worker 侧环境变量 TTS 回退供应商由 `PPTS_TTS_PROVIDER`（fake | custom_http | 兼容别名 siliconflow）决定
 //   （cmd/ppts/worker.go），**不经任何 HTTP/RPC 端点暴露**。控制台无法直接得知，
 //   故不渲染 `fake` 这类内部枚举（见 docs/PPT讲解平台-控制台UI设计评审.md:53、:57），
 //   只用可验证的等价信号：「本租户是否接入了可用（启用 + 有密钥）的网关」。

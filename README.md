@@ -334,8 +334,8 @@ Most used:
 | `PPTS_OBJECT_BACKEND` | `local` (default) / `s3` / `byos:<credential_id>` |
 | `PPTS_OBJECT_ROOT` | Root directory for local object storage |
 | `PPTS_OBJECT_SECRET` | Signing key for local links |
-| `PPTS_TTS_PROVIDER` | `fake` (development) / `siliconflow` (production) |
-| `PPTS_LLM_PROVIDER` | `siliconflow` (currently supports OpenAI-compatible endpoints) |
+| `PPTS_TTS_PROVIDER` | `fake` (development) / `custom_http` (generic env gateway; `siliconflow` is a legacy alias) |
+| `PPTS_LLM_PROVIDER` | `siliconflow` / `openai_compatible` (OpenAI-compatible chat endpoints) |
 | `PPTS_GATEWAY_AES_KEY_BASE64` | Encryption key for model gateway credentials |
 | `PPTS_METRICS_TOKEN` | Bearer token for `/metrics` and `/debug/vars` (**unconfigured means denied**) |
 | `PPTS_OTEL_EXPORTER_OTLP_ENDPOINT` | When set, traces are exported via OTLP; otherwise a no-op |
@@ -367,10 +367,12 @@ Both speak OpenAI-compatible HTTP and can be configured from the top-bar **Model
 **tenant default → platform default → environment variable**, cached for 30s. Gateway API keys are stored
 AES-GCM encrypted; read APIs only return `hasKey` / `keyMasked`.
 
-| Provider | Default model | Notes |
+| Protocol | Default model | Notes |
 |---|---|---|
-| TTS `siliconflow` | `FunAudioLLM/CosyVoice2-0.5B` | voice is `<model>:<voice>`; 429 / 5xx are mapped to retryable |
-| LLM `siliconflow` | `Qwen/Qwen2.5-7B-Instruct` | vision model defaults to `Qwen/Qwen3-VL-8B-Instruct` for slide understanding |
+| TTS `custom_http` (legacy alias `siliconflow`) | SiliconFlow endpoints default to `FunAudioLLM/CosyVoice2-0.5B` (voice `<model>:<voice>`) | Generic HTTP template protocol; configure request/response mapping and optional clone upload path in **Model services**. Env seeding sets SiliconFlow defaults only for `siliconflow` or a SiliconFlow host; set `PPTS_TTS_CLONE_PATH` to enable remote voice cloning on other endpoints. |
+| TTS `cosyvoice` | — | Built-in zero-shot adapter for local CosyVoice runtime (reference audio). |
+| ASR `custom_http` | `FunAudioLLM/SenseVoiceSmall` | OpenAI-compatible transcription default (`/v1/audio/transcriptions`, JSON `text`); template overridable in Model services. |
+| LLM `openai_compatible` | `Qwen/Qwen2.5-7B-Instruct` | Vision model defaults to `Qwen/Qwen3-VL-8B-Instruct` for slide understanding. |
 | TTS `fake` | — | Produces silent WAV only; **not a valid production provider acceptance test** |
 
 ### Storage

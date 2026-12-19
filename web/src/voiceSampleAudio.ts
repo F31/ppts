@@ -1,7 +1,7 @@
 // 声音克隆样本上传前的格式归一。
 //
-// 浏览器录音默认产出 webm/opus（Safari 为 m4a），而硅基流动自定义音色接口只接受
-// wav/mp3/pcm/opus 容器，直接上传 webm 会返回 400 "Only wav/mp3/pcm/opus are supported."。
+// 浏览器录音默认产出 webm/opus（Safari 为 m4a），而部分语音网关（如硅基流动兼容接口）
+// 只接受 wav/mp3/pcm/opus 容器，直接上传 webm 会返回 400 "Only wav/mp3/pcm/opus are supported."。
 // 这里用 Web Audio 解码样本，混成单声道并重采样到 16 kHz，再编码为标准 PCM16 WAV；
 // 纯函数部分不依赖 DOM，方便在 Node 门禁里单测。
 

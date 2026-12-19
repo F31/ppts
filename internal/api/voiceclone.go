@@ -9,10 +9,12 @@ package api
 //   PATCH  /voice-clones/{id}             重命名 / 改备注
 //   DELETE /voice-clones/{id}             删除（同时删除样本对象）
 //
-// 合成策略：克隆音色统一走 CosyVoice zero-shot，用用户上传的样本替换进程级全局
-// 参考音频。这样即使部署没有配置 PPTS_COSYVOICE_PROMPT_WAV，克隆音色依然可用——
-// 样本就是这次合成需要的 prompt_wav，参考文本来自创建时的 ref_text。
-// 供应商不可用（未配置 CosyVoice runtime）时给出明确错误，不静默回落到预置音色。
+// 合成策略：按克隆音色创建时绑定的网关与模式执行——
+//   - remote（custom_http 配置了克隆上传路径）：创建时上传样本注册远端自定义音色，
+//     保存返回的音色 ID，后续合成直接作为 VoiceID；
+//   - zero_shot（内置 CosyVoice）：用用户上传的样本替换进程级全局参考音频，
+//     样本就是这次合成需要的 prompt_wav，参考文本来自创建时的 ref_text。
+// 供应商不可用或不支持对应克隆方式时给出明确错误，不静默回落到预置音色。
 
 import (
 	"bytes"
@@ -36,6 +38,7 @@ import (
 	"github.com/F31/ppts/internal/integrations/objectstore"
 	"github.com/F31/ppts/internal/integrations/tts"
 	"github.com/F31/ppts/internal/membership"
+	"github.com/F31/ppts/internal/observability"
 )
 
 const (
@@ -49,7 +52,7 @@ type voiceCloneDeps struct {
 	store    app.VoiceCloneStore
 	objects  objectstore.ObjectStore
 	gateways gateway.StoreResolver
-	// provider 覆盖合成供应商（测试/离线）；nil 时按租户 TTS 网关构造 CosyVoice。
+	// provider 覆盖合成供应商（测试/离线）；nil 时按租户 TTS 网关构造（custom_http 或 CosyVoice）。
 	provider tts.TTSProvider
 	// transcriber 覆盖语音识别（测试/离线）；nil 时按环境变量或 OpenAI 兼容网关解析。
 	transcriber func(ctx context.Context, tenantID string, audio []byte, filename, contentType string) (string, error)
@@ -198,10 +201,12 @@ func voiceCloneCreate(w http.ResponseWriter, r *http.Request, deps voiceCloneDep
 			writeJSON(w, http.StatusBadRequest, map[string]any{"code": "gateway_not_found", "message": sanitizeProviderError(err)})
 			return
 		}
+		observability.VoiceClone("unsupported")
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"code": "clone_unsupported", "message": sanitizeProviderError(err)})
 		return
 	}
 	if target.Mode == "" {
+		observability.VoiceClone("unsupported")
 		writeJSON(w, http.StatusBadRequest, map[string]any{
 			"code":    "clone_unsupported",
 			"message": "configured TTS gateway does not support voice cloning; choose a CosyVoice gateway or configure the clone upload path on a custom_http TTS gateway in Model services",
@@ -233,6 +238,7 @@ func voiceCloneCreate(w http.ResponseWriter, r *http.Request, deps voiceCloneDep
 			Audio: raw, Filename: header.Filename, ContentType: contentType,
 		})
 		if uploadErr != nil {
+			observability.VoiceClone("upload_failed")
 			_ = deps.objects.Delete(r.Context(), key)
 			writeJSON(w, http.StatusBadGateway, map[string]any{"code": "clone_upload_failed", "message": sanitizeProviderError(uploadErr)})
 			return
@@ -254,6 +260,11 @@ func voiceCloneCreate(w http.ResponseWriter, r *http.Request, deps voiceCloneDep
 		_ = deps.objects.Delete(r.Context(), key)
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"code": "internal", "message": "create voice clone failed"})
 		return
+	}
+	if remoteVoiceID != "" {
+		observability.VoiceClone("ok_remote")
+	} else {
+		observability.VoiceClone("ok_local")
 	}
 	deps.record(r, principal, "voiceclone.create", id, map[string]any{
 		"name": name, "model": resolvedModel, "remote": remoteVoiceID != "", "gateway": boundGateway,

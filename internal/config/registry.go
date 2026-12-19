@@ -184,7 +184,7 @@ func CatalogMarkdown() string {
 	b.WriteString("布尔只认 `1/true/yes/on` 与 `0/false/no/off`。时长只认 Go 语法（`90s`、`5m`），0 和负数退回缺省。\n\n")
 	b.WriteString("两套缺省不要混：\n\n")
 	b.WriteString("- **代码缺省**是进程什么都不设时的行为，偏向安全：sqlite、开发头关闭、指标拒绝匿名、配音未配置则 worker 不起。\n")
-	b.WriteString("- **安装模板**（`config.env.example`）是 PostgreSQL 单机安装，密钥写 `CHANGE_ME`（install.sh 会换成随机值），TTS 用 `fake` 以便不接供应商也能把服务拉起来。正式配音要改成模型网关或 `siliconflow`。\n\n")
+	b.WriteString("- **安装模板**（`config.env.example`）是 PostgreSQL 单机安装，密钥写 `CHANGE_ME`（install.sh 会换成随机值），TTS 用 `fake` 以便不接供应商也能把服务拉起来。正式配音改为在界面「设置 → 模型服务」配置模型网关（或设 `PPTS_TTS_PROVIDER=custom_http` 并给出 `PPTS_TTS_BASE_URL` / `PPTS_TTS_MODEL`）。\n\n")
 	b.WriteString("解析器版本不是环境变量。修订记录里的版本来自 `go.mod` 的 `github.com/F31/go-pptx/v2`，避免报告里的版本和实际链接的库不一致。\n\n")
 	b.WriteString("| 键 | 类型 | 缺省 | 安装模板 | 说明 |\n|---|---|---|---|---|\n")
 	for _, s := range Keys() {

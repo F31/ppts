@@ -664,13 +664,15 @@ func requireTTSProvider(envProvider tts.TTSProvider) error {
 		return nil
 	}
 	if _, err := gateway.CipherFromEnv(); err != nil {
-		return errors.New("worker: no TTS provider configured: set PPTS_TTS_PROVIDER=siliconflow with PPTS_TTS_API_KEY, or configure a model gateway (requires PPTS_GATEWAY_AES_KEY_BASE64)")
+		return errors.New("worker: no TTS provider configured: set PPTS_TTS_PROVIDER=custom_http with PPTS_TTS_BASE_URL/PPTS_TTS_MODEL (or legacy siliconflow with PPTS_TTS_API_KEY), or configure a model gateway (requires PPTS_GATEWAY_AES_KEY_BASE64)")
 	}
 	return nil
 }
 
 // ttsProviderFromEnv 按 PPTS_TTS_PROVIDER 构建 TTS 供应商。
-// siliconflow 需要 PPTS_TTS_BASE_URL / PPTS_TTS_API_KEY / PPTS_TTS_MODEL / PPTS_TTS_VOICE。
+// custom_http（以及兼容别名 siliconflow）与 SeedFromEnv 共用 gateway.TTSConfigFromEnv：
+// 需要 PPTS_TTS_BASE_URL / PPTS_TTS_MODEL（硅基端点有默认值）及可选 PPTS_TTS_API_KEY /
+// PPTS_TTS_VOICE / PPTS_TTS_CLONE_PATH。
 //
 // 空值返回 (nil, nil)：那表示"不配 env 供应商"，而不是"配置缺失"——租户可以在 Web 里
 // 配模型网关（DB 行），这条路不需要本变量。是否可接受由启动期结合网关可用性判定。
@@ -680,32 +682,32 @@ func ttsProviderFromEnv(logger *slog.Logger) (tts.TTSProvider, error) {
 	switch provider := config.String("PPTS_TTS_PROVIDER", ""); provider {
 	case "":
 		return nil, nil
-	case "siliconflow":
-		model := config.String("PPTS_TTS_MODEL", "")
-		if strings.TrimSpace(model) == "" {
-			model = "FunAudioLLM/CosyVoice2-0.5B"
+	case "siliconflow", "custom_http":
+		env := gateway.Env{
+			TTSProvider:  provider,
+			TTSBaseURL:   config.String("PPTS_TTS_BASE_URL", ""),
+			TTSAPIKey:    config.String("PPTS_TTS_API_KEY", ""),
+			TTSModel:     config.String("PPTS_TTS_MODEL", ""),
+			TTSVoice:     config.String("PPTS_TTS_VOICE", ""),
+			TTSClonePath: config.String("PPTS_TTS_CLONE_PATH", ""),
 		}
-		voice := config.String("PPTS_TTS_VOICE", "")
-		if strings.TrimSpace(voice) == "" {
-			voice = tts.DefaultVoice(model)
+		cfg, key, err := gateway.TTSConfigFromEnv(env)
+		if err != nil {
+			return nil, fmt.Errorf("TTS env fallback invalid: %w", err)
 		}
-		return tts.NewCustomHTTPProvider(tts.CustomHTTPConfig{
-			BaseURL: config.String("PPTS_TTS_BASE_URL", ""),
-			APIKey:  config.String("PPTS_TTS_API_KEY", ""),
-			Model:   model,
-			Voice:   voice,
-		}), nil
+		cfg.APIKey = key
+		return gateway.NewTTSProvider(cfg), nil
 	case "fake":
 		// 这条日志说的是「env 回退供应商已就绪」，不是「本次任务会用 fake」。
 		// 运行时先按租户→平台解析 DB 网关（logTTSResolution 会打 source=gateway），
 		// 只有解析不到时才落到这条 env 回退。写成 "fake provider active" 会让运维
 		// 误以为平台共享的 TTS 网关没生效，反复去查一个并不存在的问题。
 		logger.Warn("TTS env fallback provider is fake: narration is SILENT only when no tenant/platform gateway resolves; not suitable for any non-development use",
-			"hint", "runtime prefers a model gateway configured in Settings > Model services; otherwise set PPTS_TTS_PROVIDER=siliconflow with PPTS_TTS_API_KEY")
+			"hint", "runtime prefers a model gateway configured in Settings > Model services; otherwise set PPTS_TTS_PROVIDER=custom_http (or legacy siliconflow) with PPTS_TTS_BASE_URL and PPTS_TTS_API_KEY")
 		observability.SetTTSFakeProviderActive(true)
 		return tts.NewFakeProvider(), nil
 	default:
-		return nil, fmt.Errorf("unsupported PPTS_TTS_PROVIDER=%q (supported: fake, siliconflow); refusing to run because failure to configure TTS must not silently produce silent audio", provider)
+		return nil, fmt.Errorf("unsupported PPTS_TTS_PROVIDER=%q (supported: fake, custom_http, siliconflow); refusing to run because failure to configure TTS must not silently produce silent audio", provider)
 	}
 }
 

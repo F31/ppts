@@ -1,5 +1,22 @@
 # 变更说明
 
+## v0.6.19
+
+环境变量播种通用化、旧协议文档清理，以及 custom_http 分块并发与可观测性增强。
+
+### 新增与变化
+
+- `PPTS_TTS_PROVIDER` 现支持 `custom_http`（保留 `siliconflow` 兼容别名），env 播种与 worker 回退共用 `gateway.TTSConfigFromEnv`：
+  - `siliconflow` 或 BaseURL 指向 SiliconFlow 域名时保留旧默认值（模型、音色、克隆映射），升级行为不变；
+  - 通用 `custom_http` 需显式设置 `PPTS_TTS_BASE_URL` 与 `PPTS_TTS_MODEL`，不再默认指向 SiliconFlow；只有显式设置 `PPTS_TTS_CLONE_PATH`（或为 SiliconFlow 端点）才声明远端克隆能力，避免界面误称支持克隆；
+  - 新增 `PPTS_TTS_CLONE_PATH` 配置项，并重新生成 `packaging/config.env.example` / `packaging/config.md`。
+- ASR env 播种统一写 `custom_http`；仅历史 `siliconflow` TTS 部署沿用 TTS 地址与密钥，通用 custom_http TTS 不再假设上游提供转写接口，需显式 `PPTS_ASR_*`。
+- `SeedFromEnv` 各类别独立播种并合并错误：TTS 配置错误不再阻止 LLM / ASR 落库。
+- custom_http TTS 本机回环分块合成改为受限并发（2 路），结果保序拼接；首个错误取消在途请求并原样返回。
+- 新增可观测指标：`ppts_tts_custom_http_chunks_total`（分块数分桶）、`ppts_custom_http_upstream_total` / `ppts_custom_http_upstream_duration_ms_total`（op=tts/clone/asr × HTTP 状态码或 transport）、`ppts_voice_clone_total`（ok_remote / ok_local / upload_failed / unsupported）。
+- 清理旧协议文档与文案：README / README.zh-CN 环境变量与协议表、配置说明、界面网关名占位符（如 my-tts-gateway）及克隆相关注释；`NormalizeProviderForKind` 明确标注为历史协议别名兼容层。
+- 补充 env 播种、worker custom_http 回退、并发分块保序与新增指标的回归测试。
+
 ## v0.6.18
 
 协议收敛与声音克隆通用化：TTS / ASR 全部统一到 `custom_http` 协议，补齐远端克隆上传与分块，删除旧 SiliconFlow 适配器与全部旧兜底路径。

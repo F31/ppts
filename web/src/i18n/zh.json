@@ -640,7 +640,7 @@
   "gateway.new": "接入模型",
   "gateway.typeLabel": "类型",
   "gateway.nameLabel": "名称",
-  "gateway.namePlaceholder": "如 siliconflow",
+  "gateway.namePlaceholder": "如 my-tts-gateway",
   "gateway.baseUrlLabel": "网关地址（OpenAI 兼容）",
   "gateway.apiKeyLabel": "API Key（留空=不变，新建必填）",
   "gateway.modelLabel": "模型",

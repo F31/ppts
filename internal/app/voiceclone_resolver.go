@@ -1,7 +1,7 @@
 package app
 
 // 克隆音色合成目标解析器：把 clone: 前缀的 voice ID 解析成合成所需的目标：
-//   - 供应商侧已注册的克隆音色 ID（硅基流动 speech:...）：直接作为 SynthesisRequest.VoiceID；
+//   - 远端已注册的克隆音色 ID（custom_http 克隆上传返回，如 speech:...）：直接作为 SynthesisRequest.VoiceID；
 //   - 本地零样本参考音频（CosyVoice zero-shot）：注入 SynthesisRequest.Reference。
 // 供 worker 的配音链路与 API 试听共用同一份逻辑。
 

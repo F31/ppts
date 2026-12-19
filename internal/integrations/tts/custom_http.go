@@ -12,9 +12,11 @@ import (
 	"net/http"
 	"net/textproto"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/F31/ppts/internal/integrations/customhttp"
+	"github.com/F31/ppts/internal/observability"
 )
 
 // maxCustomAudioBytes 限制自定义 HTTP 响应体 / 音频下载体积，避免异常大响应拖垮进程。
@@ -119,13 +121,16 @@ func (p *CustomHTTPProvider) Synthesize(ctx context.Context, req SynthesisReques
 	if IsLoopbackBaseURL(p.baseURL) && (p.opts.ResponseType == "" || p.opts.ResponseType == customhttp.ResponseBinary) {
 		chunks = splitTTSChunks(text, localTTSChunkRunes)
 	}
-	parts := make([][]byte, 0, len(chunks))
-	for _, chunk := range chunks {
-		part, err := p.synthesizeOnce(ctx, chunk, voice, language, sampleRate, rate)
+	observability.CustomHTTPChunks(len(chunks))
+	parts := make([][]byte, len(chunks))
+	if len(chunks) == 1 {
+		part, err := p.synthesizeOnce(ctx, chunks[0], voice, language, sampleRate, rate)
 		if err != nil {
 			return SynthesisResult{}, err
 		}
-		parts = append(parts, part)
+		parts[0] = part
+	} else if err := p.synthesizeChunks(ctx, chunks, parts, voice, language, sampleRate, rate); err != nil {
+		return SynthesisResult{}, err
 	}
 	var audio []byte
 	var err error
@@ -159,6 +164,59 @@ func (p *CustomHTTPProvider) Synthesize(ctx context.Context, req SynthesisReques
 	}, nil
 }
 
+// localTTSChunkConcurrency 限制本机回环分块的并发度：本地推理算力有限，
+// 2 路并发即可明显压低长文本总延迟，又不会把单机服务一次性打满。
+// 远程网关不分块、始终单次请求，不受此常量影响。
+const localTTSChunkConcurrency = 2
+
+// synthesizeChunks 受限并发合成各分块，结果按原始顺序写入 parts（保序拼接）。
+// 首个错误会取消其余在途请求并原样返回；不会把取消错误误报为根因。
+func (p *CustomHTTPProvider) synthesizeChunks(ctx context.Context, chunks []string, parts [][]byte, voice, language string, sampleRate, rate int) error {
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	jobs := make(chan int, len(chunks))
+	for i := range chunks {
+		jobs <- i
+	}
+	close(jobs)
+	workers := localTTSChunkConcurrency
+	if workers > len(chunks) {
+		workers = len(chunks)
+	}
+	var (
+		wg       sync.WaitGroup
+		mu       sync.Mutex
+		firstErr error
+	)
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range jobs {
+				if runCtx.Err() != nil {
+					return
+				}
+				part, err := p.synthesizeOnce(runCtx, chunks[i], voice, language, sampleRate, rate)
+				if err != nil {
+					mu.Lock()
+					if firstErr == nil {
+						firstErr = err
+						cancel()
+					}
+					mu.Unlock()
+					return
+				}
+				parts[i] = part
+			}
+		}()
+	}
+	wg.Wait()
+	if firstErr != nil {
+		return firstErr
+	}
+	return ctx.Err()
+}
+
 // synthesizeOnce 按模板发一次合成请求并解析出 WAV 音频字节。
 func (p *CustomHTTPProvider) synthesizeOnce(ctx context.Context, text, voice, language string, sampleRate, rate int) ([]byte, error) {
 	body, err := customhttp.Render(p.opts.RequestTemplate, map[string]any{
@@ -188,11 +246,14 @@ func (p *CustomHTTPProvider) synthesizeOnce(ctx context.Context, text, voice, la
 	httpReq.Header.Set("Accept", "audio/wav, application/json")
 	customhttp.ApplyHeaders(httpReq, p.opts, p.apiKey)
 
+	started := time.Now()
 	resp, err := p.client.Do(httpReq)
 	if err != nil {
+		observability.CustomHTTPUpstream("tts", 0, time.Since(started))
 		return nil, &RetryableError{Err: err}
 	}
 	defer resp.Body.Close()
+	observability.CustomHTTPUpstream("tts", resp.StatusCode, time.Since(started))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 		return nil, customHTTPError(resp.StatusCode, msg)
@@ -304,11 +365,14 @@ func (p *CustomHTTPProvider) CloneVoice(ctx context.Context, req VoiceCloneReque
 	httpReq.Header.Set("Content-Type", mw.FormDataContentType())
 	httpReq.Header.Set("Accept", "application/json")
 	customhttp.ApplyHeaders(httpReq, p.opts, p.apiKey)
+	started := time.Now()
 	resp, err := p.client.Do(httpReq)
 	if err != nil {
+		observability.CustomHTTPUpstream("clone", 0, time.Since(started))
 		return "", &RetryableError{Err: err}
 	}
 	defer resp.Body.Close()
+	observability.CustomHTTPUpstream("clone", resp.StatusCode, time.Since(started))
 	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
 		return "", &RetryableError{Err: err}

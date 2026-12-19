@@ -47,6 +47,29 @@ func TestTTSProviderFromEnvRejectsUnknownValue(t *testing.T) {
 	}
 }
 
+// TestTTSProviderFromEnvCustomHTTP 守通用 custom_http 环境变量回退：
+// 与 SeedFromEnv 共用同一套规则，不再只认 siliconflow 一个名字。
+func TestTTSProviderFromEnvCustomHTTP(t *testing.T) {
+	t.Setenv("PPTS_TTS_PROVIDER", "custom_http")
+	t.Setenv("PPTS_TTS_BASE_URL", "http://127.0.0.1:18080")
+	t.Setenv("PPTS_TTS_API_KEY", "k")
+	t.Setenv("PPTS_TTS_MODEL", "my-tts")
+	t.Setenv("PPTS_TTS_VOICE", "v")
+	t.Setenv("PPTS_TTS_CLONE_PATH", "")
+	provider, err := ttsProviderFromEnv(discardLogger())
+	if err != nil {
+		t.Fatalf("custom_http 环境变量应可构建供应商：%v", err)
+	}
+	if _, ok := provider.(*tts.CustomHTTPProvider); !ok {
+		t.Fatalf("custom_http 应构建 CustomHTTPProvider，实际 %T", provider)
+	}
+	// 通用 custom_http 缺模型属于显式配置缺项，必须报错而不是猜一个模型。
+	t.Setenv("PPTS_TTS_MODEL", "")
+	if _, err := ttsProviderFromEnv(discardLogger()); err == nil || !strings.Contains(err.Error(), "PPTS_TTS_MODEL") {
+		t.Fatalf("缺 PPTS_TTS_MODEL 应给出明确错误，实际：%v", err)
+	}
+}
+
 // TestTTSFallback 守"配了但没设默认"这条线。
 //
 // 修前：Resolve 返回 ErrNotFound 时一律回退 env 供应商。而 ErrNotFound 同时表示

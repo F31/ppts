@@ -5,12 +5,14 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/F31/ppts/internal/integrations/customhttp"
 )
@@ -229,36 +231,82 @@ func TestCustomHTTPProviderCloneVoice(t *testing.T) {
 
 func TestCustomHTTPProviderChunksOnLoopback(t *testing.T) {
 	var mu sync.Mutex
-	var inputs []string
-	wav := smallWAV(t)
+	inputs := map[string]int{}
+	var textBuf strings.Builder
+	for i := 0; i < 12; i++ {
+		fmt.Fprintf(&textBuf, "第%d页介绍本地语音模型的接入方式与注意事项，讲稿需要被稳定合成；", i)
+	}
+	long := textBuf.String()
+	chunks := splitTTSChunks(long, localTTSChunkRunes)
+	if len(chunks) < 3 {
+		t.Fatalf("测试文本应切成至少 3 块，实际 %d", len(chunks))
+	}
+	indexOf := make(map[string]int, len(chunks))
+	for i, c := range chunks {
+		indexOf[c] = i
+	}
+	var inFlight, maxInFlight int
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			Input string `json:"input"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
+		idx, ok := indexOf[body.Input]
+		if !ok {
+			t.Errorf("unexpected chunk input: %q", body.Input)
+		}
 		mu.Lock()
-		inputs = append(inputs, body.Input)
+		inputs[body.Input]++
+		inFlight++
+		if inFlight > maxInFlight {
+			maxInFlight = inFlight
+		}
 		mu.Unlock()
+		time.Sleep(25 * time.Millisecond)
+		mu.Lock()
+		inFlight--
+		mu.Unlock()
+		// 用首采样值标记块序号，最终音频里可按顺序读回，验证并发后仍保序拼接。
+		wav := smallWAV(t)
+		putU16(wav[44:46], uint16((idx+1)*100))
 		_, _ = w.Write(wav)
 	}))
 	defer srv.Close()
 	p := NewCustomHTTPProvider(CustomHTTPConfig{BaseURL: srv.URL, Model: "local", Options: &customhttp.Config{Path: "/tts"}})
-	long := strings.Repeat("这一页介绍本地语音模型的接入方式与注意事项，讲稿需要被稳定合成。", 6)
 	res, err := p.Synthesize(context.Background(), SynthesisRequest{Text: long})
 	if err != nil {
 		t.Fatalf("synthesize: %v", err)
 	}
-	if len(inputs) < 2 {
-		t.Fatalf("本机回环长文本应分块合成，实际 %d 次请求", len(inputs))
+	mu.Lock()
+	gotRequests, peak := len(inputs), maxInFlight
+	mu.Unlock()
+	if gotRequests != len(chunks) {
+		t.Fatalf("应每块请求一次：got=%d want=%d", gotRequests, len(chunks))
 	}
-	if res.RealDurationMS < int64(len(inputs))*900 {
-		t.Fatalf("拼接后时长应随块数增长，duration=%d chunks=%d", res.RealDurationMS, len(inputs))
+	for _, c := range chunks {
+		if inputs[c] != 1 {
+			t.Fatalf("chunk requested %d times: %q", inputs[c], c)
+		}
 	}
-	var joined strings.Builder
-	for _, in := range inputs {
-		joined.WriteString(in)
+	if peak < 2 {
+		t.Fatalf("分块应受限并发执行，实际峰值并发 %d", peak)
 	}
-	if joined.String() != long {
-		t.Fatal("分块合成文本拼接后与原文不一致")
+	if peak > localTTSChunkConcurrency {
+		t.Fatalf("分块并发超过上限：peak=%d limit=%d", peak, localTTSChunkConcurrency)
+	}
+	samples, sr, ch, ok := wavPCM16(res.Audio)
+	if !ok || sr != 16000 || ch != 1 {
+		t.Fatalf("拼接结果不是 16kHz 单声道 PCM16 WAV: ok=%v sr=%d ch=%d", ok, sr, ch)
+	}
+	if len(samples) != len(chunks)*16000 {
+		t.Fatalf("拼接样本数 = %d, want %d", len(samples), len(chunks)*16000)
+	}
+	for i := range chunks {
+		if got := int(samples[i*16000]); got != (i+1)*100 {
+			t.Fatalf("第 %d 块在拼接结果中的顺序/内容不对: sample=%d want=%d", i, got, (i+1)*100)
+		}
+	}
+	if res.RealDurationMS < int64(len(chunks))*900 {
+		t.Fatalf("拼接后时长应随块数增长，duration=%d chunks=%d", res.RealDurationMS, len(chunks))
 	}
 }

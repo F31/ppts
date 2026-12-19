@@ -42,7 +42,7 @@ export type VoiceCloneGateway = {
 export type VoiceCloneCapability = {
   supported: boolean;
   provider?: string;
-  /** remote=硅基流动自定义音色；zero_shot=本地 CosyVoice 参考音频。 */
+  /** remote=远端注册的自定义音色；zero_shot=本地 CosyVoice 参考音频。 */
   mode?: string;
   /** 当前可用且支持克隆的网关；向导据此显式选择，避免依赖默认网关。 */
   gateways?: VoiceCloneGateway[];
