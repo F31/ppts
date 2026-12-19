@@ -17,9 +17,20 @@ import (
 
 	"github.com/F31/ppts/internal/app"
 	"github.com/F31/ppts/internal/gateway"
+	"github.com/F31/ppts/internal/integrations/customhttp"
 	"github.com/F31/ppts/internal/integrations/objectstore"
 	"github.com/F31/ppts/internal/integrations/tts"
 )
+
+func testCloneTTSOptions() *customhttp.Config {
+	opts := customhttp.DefaultTTS()
+	opts.ClonePath = "/v1/uploads/audio/voice"
+	opts.CloneMethod = "POST"
+	opts.CloneRequestTemplate = customhttp.DefaultCloneTemplate
+	opts.CloneFileField = "file"
+	opts.CloneResponsePath = "uri"
+	return &opts
+}
 
 func newVoiceCloneTestStore(t *testing.T) app.VoiceCloneStore {
 	t.Helper()
@@ -96,11 +107,11 @@ func TestVoiceCloneCapabilityModes(t *testing.T) {
 	}
 
 	store.cfgs = map[gateway.Kind]*gateway.Config{
-		gateway.KindTTS: {Provider: "openai_compatible", BaseURL: "https://api.siliconflow.cn", APIKey: "k", Model: "FunAudioLLM/CosyVoice2-0.5B"},
+		gateway.KindTTS: {Provider: gateway.ProviderCustomHTTP, BaseURL: "https://tts.example", APIKey: "k", Model: "FunAudioLLM/CosyVoice2-0.5B", Options: testCloneTTSOptions()},
 	}
 	c := deps.cloneCapability(context.Background(), "tenant-1")
-	if !c.Supported || c.Provider != gateway.ProviderSiliconFlow || c.Mode != "remote" {
-		t.Fatalf("legacy siliconflow row capability = %+v", c)
+	if !c.Supported || c.Provider != gateway.ProviderCustomHTTP || c.Mode != "remote" {
+		t.Fatalf("custom_http with clonePath capability = %+v", c)
 	}
 
 	store.cfgs[gateway.KindTTS] = &gateway.Config{Provider: gateway.ProviderCosyVoice, BaseURL: "http://127.0.0.1:50000"}
@@ -109,10 +120,10 @@ func TestVoiceCloneCapabilityModes(t *testing.T) {
 		t.Fatalf("cosyvoice capability = %+v", c)
 	}
 
-	store.cfgs[gateway.KindTTS] = &gateway.Config{Provider: "openai_compatible", BaseURL: "https://api.example.com", APIKey: "k"}
+	store.cfgs[gateway.KindTTS] = &gateway.Config{Provider: gateway.ProviderCustomHTTP, BaseURL: "https://api.example.com", APIKey: "k"}
 	c = deps.cloneCapability(context.Background(), "tenant-1")
-	if c.Supported || c.Provider != gateway.ProviderOpenAICompatible {
-		t.Fatalf("generic gateway capability = %+v", c)
+	if c.Supported || c.Provider != gateway.ProviderCustomHTTP {
+		t.Fatalf("generic custom_http gateway capability = %+v", c)
 	}
 }
 
@@ -165,8 +176,8 @@ func TestVoiceCloneRemoteCreateAndPreview(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	provider := tts.NewSiliconFlowProvider(tts.SiliconFlowConfig{
-		BaseURL: srv.URL, APIKey: "sk-test", Model: "FunAudioLLM/CosyVoice2-0.5B", VoiceClone: true,
+	provider := tts.NewCustomHTTPProvider(tts.CustomHTTPConfig{
+		BaseURL: srv.URL, APIKey: "sk-test", Model: "FunAudioLLM/CosyVoice2-0.5B", Options: testCloneTTSOptions(),
 	})
 	store := newVoiceCloneTestStore(t)
 	objects := objectstore.NewLocal(t.TempDir(), make([]byte, 32))
@@ -252,27 +263,27 @@ func TestVoiceCloneCapabilityListsSelectableGateways(t *testing.T) {
 	gws := newFakeGatewayStore()
 	gws.rows[gwKey("tenant-1", "default-generic", "tts")] = &gateway.Gateway{
 		TenantID: "tenant-1", Name: "default-generic", Kind: gateway.KindTTS,
-		Provider: gateway.ProviderOpenAICompatible, BaseURL: "https://api.example.com",
+		Provider: gateway.ProviderCustomHTTP, BaseURL: "https://api.example.com",
 		Model: "tts-default", Enabled: true, IsDefault: true,
 	}
 	gws.rows[gwKey("tenant-1", "sf-clone", "tts")] = &gateway.Gateway{
 		TenantID: "tenant-1", Name: "sf-clone", Kind: gateway.KindTTS,
-		Provider: gateway.ProviderSiliconFlow, BaseURL: "https://api.siliconflow.cn",
-		Model: "FunAudioLLM/CosyVoice2-0.5B", Enabled: true,
+		Provider: gateway.ProviderCustomHTTP, BaseURL: "https://api.siliconflow.cn",
+		Options: testCloneTTSOptions(), Model: "FunAudioLLM/CosyVoice2-0.5B", Enabled: true,
 	}
 	// 被租户同名行遮挡的平台克隆网关不能出现在可选列表里。
 	gws.rows[gwKey(gateway.PlatformTenantID, "shadowed", "tts")] = &gateway.Gateway{
 		TenantID: gateway.PlatformTenantID, Name: "shadowed", Kind: gateway.KindTTS,
-		Provider: gateway.ProviderSiliconFlow, BaseURL: "https://api.siliconflow.cn", Enabled: true,
+		Provider: gateway.ProviderCustomHTTP, BaseURL: "https://api.siliconflow.cn", Options: testCloneTTSOptions(), Enabled: true,
 	}
 	gws.rows[gwKey("tenant-1", "shadowed", "tts")] = &gateway.Gateway{
 		TenantID: "tenant-1", Name: "shadowed", Kind: gateway.KindTTS,
-		Provider: gateway.ProviderOpenAICompatible, BaseURL: "https://api.example.com", Enabled: true,
+		Provider: gateway.ProviderCustomHTTP, BaseURL: "https://api.example.com", Enabled: true,
 	}
 	store := &cloneCapabilityGatewayStore{
 		fakeGatewayStore: gws,
 		defaults: map[gateway.Kind]*gateway.Config{
-			gateway.KindTTS: {Name: "default-generic", Provider: gateway.ProviderOpenAICompatible, BaseURL: "https://api.example.com", Model: "tts-default", APIKey: "k"},
+			gateway.KindTTS: {Name: "default-generic", Provider: gateway.ProviderCustomHTTP, BaseURL: "https://api.example.com", Model: "tts-default", APIKey: "k"},
 		},
 	}
 	capView := voiceCloneDeps{gateways: store}.cloneCapability(context.Background(), "tenant-1")
@@ -316,12 +327,12 @@ func TestVoiceCloneCreateAndPreviewUseBoundGateway(t *testing.T) {
 	gws := newFakeGatewayStore()
 	gws.rows[gwKey("tenant-1", "clone-gw", "tts")] = &gateway.Gateway{
 		TenantID: "tenant-1", Name: "clone-gw", Kind: gateway.KindTTS,
-		Provider: gateway.ProviderSiliconFlow, BaseURL: srv.URL, Model: "FunAudioLLM/CosyVoice2-0.5B",
-		Enabled: true, IsDefault: true,
+		Provider: gateway.ProviderCustomHTTP, BaseURL: srv.URL, Model: "FunAudioLLM/CosyVoice2-0.5B",
+		Options: testCloneTTSOptions(), Enabled: true, IsDefault: true,
 	}
 	gws.rows[gwKey("tenant-1", "other-gw", "tts")] = &gateway.Gateway{
 		TenantID: "tenant-1", Name: "other-gw", Kind: gateway.KindTTS,
-		Provider: gateway.ProviderOpenAICompatible, BaseURL: srv.URL, Model: "other-model", Enabled: true,
+		Provider: gateway.ProviderCustomHTTP, BaseURL: srv.URL, Model: "other-model", Enabled: true,
 	}
 
 	store := newVoiceCloneTestStore(t)
@@ -342,8 +353,8 @@ func TestVoiceCloneCreateAndPreviewUseBoundGateway(t *testing.T) {
 	if err := json.Unmarshal(rr.Body.Bytes(), &out); err != nil {
 		t.Fatal(err)
 	}
-	if out.Clone.GatewayName != "clone-gw" || out.Clone.Protocol != gateway.ProviderSiliconFlow {
-		t.Fatalf("clone binding = %q/%q, want clone-gw/siliconflow", out.Clone.GatewayName, out.Clone.Protocol)
+	if out.Clone.GatewayName != "clone-gw" || out.Clone.Protocol != gateway.ProviderCustomHTTP {
+		t.Fatalf("clone binding = %q/%q, want clone-gw/custom_http", out.Clone.GatewayName, out.Clone.Protocol)
 	}
 	if out.Clone.RemoteVoiceID != remoteURI || uploads != 1 {
 		t.Fatalf("remote=%q uploads=%d", out.Clone.RemoteVoiceID, uploads)

@@ -1,6 +1,10 @@
 package gateway
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/F31/ppts/internal/integrations/customhttp"
+)
 
 func TestMaskKey(t *testing.T) {
 	cases := []struct {
@@ -34,32 +38,34 @@ func TestDefaultIfEmpty(t *testing.T) {
 	}
 }
 
-func TestEffectiveProviderAndVoiceCloneCapability(t *testing.T) {
-	if got := EffectiveProvider("", "https://api.siliconflow.cn"); got != ProviderSiliconFlow {
-		t.Fatalf("empty provider on siliconflow host = %q", got)
+func TestEffectiveProtocolAndVoiceCloneCapability(t *testing.T) {
+	if got := EffectiveProtocol(KindTTS, "", "https://api.siliconflow.cn"); got != ProviderCustomHTTP {
+		t.Fatalf("empty tts provider should normalize to custom_http, got %q", got)
 	}
-	if got := EffectiveProvider("openai_compatible", "https://api.siliconflow.cn/"); got != ProviderSiliconFlow {
-		t.Fatalf("legacy openai_compatible on siliconflow host = %q", got)
+	if got := EffectiveProtocol(KindTTS, "openai_compatible", "https://api.example.com"); got != ProviderCustomHTTP {
+		t.Fatalf("legacy tts provider = %q", got)
 	}
-	if got := EffectiveProvider("openai_compatible", "https://api.example.com"); got != ProviderOpenAICompatible {
-		t.Fatalf("other host provider = %q", got)
-	}
-	if got := EffectiveProvider("cosyvoice", "http://127.0.0.1:50000"); got != ProviderCosyVoice {
+	if got := EffectiveProtocol(KindTTS, ProviderCosyVoice, "http://127.0.0.1:50000"); got != ProviderCosyVoice {
 		t.Fatalf("cosyvoice provider = %q", got)
 	}
-	if !SupportsVoiceClone("siliconflow", "https://api.example.com") {
-		t.Fatal("siliconflow provider should support clone")
+	if got := EffectiveProtocol(KindASR, "siliconflow", "https://api.siliconflow.cn"); got != ProviderCustomHTTP {
+		t.Fatalf("legacy asr provider = %q", got)
 	}
-	if !SupportsVoiceClone("cosyvoice", "http://127.0.0.1:50000") {
-		t.Fatal("cosyvoice should support clone")
+	if got := EffectiveProtocol(KindLLM, "siliconflow", "https://api.siliconflow.cn"); got != ProviderOpenAICompatible {
+		t.Fatalf("llm provider = %q", got)
 	}
-	if SupportsVoiceClone("openai_compatible", "https://api.example.com") {
-		t.Fatal("generic openai_compatible must not claim clone support")
+	if CloneModeForConfig(KindTTS, ProviderCosyVoice, "http://127.0.0.1:50000", nil) != "zero_shot" {
+		t.Fatal("cosyvoice should support zero-shot reference")
 	}
-	if !SupportsRemoteVoiceClone("openai_compatible", "https://api.siliconflow.cn") {
-		t.Fatal("legacy siliconflow row should be treated as remote clone capable")
+	cloneOpts := customhttp.DefaultTTS()
+	cloneOpts.ClonePath = "/v1/uploads/audio/voice"
+	if CloneModeForConfig(KindTTS, ProviderCustomHTTP, "https://api.example.com", &cloneOpts) != "remote" {
+		t.Fatal("custom_http with clonePath should support remote clone")
 	}
-	if SupportsRemoteVoiceClone("cosyvoice", "http://127.0.0.1:50000") {
-		t.Fatal("cosyvoice is local zero-shot, not remote upload")
+	if CloneModeFor(KindTTS, ProviderCustomHTTP, "https://api.example.com") != "" {
+		t.Fatal("custom_http without clonePath must not claim clone support")
+	}
+	if CloneModeFor(KindASR, ProviderCustomHTTP, "https://api.example.com") != "" {
+		t.Fatal("asr must not claim clone support")
 	}
 }

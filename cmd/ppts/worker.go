@@ -681,11 +681,19 @@ func ttsProviderFromEnv(logger *slog.Logger) (tts.TTSProvider, error) {
 	case "":
 		return nil, nil
 	case "siliconflow":
-		return tts.NewSiliconFlowProvider(tts.SiliconFlowConfig{
+		model := config.String("PPTS_TTS_MODEL", "")
+		if strings.TrimSpace(model) == "" {
+			model = "FunAudioLLM/CosyVoice2-0.5B"
+		}
+		voice := config.String("PPTS_TTS_VOICE", "")
+		if strings.TrimSpace(voice) == "" {
+			voice = tts.DefaultVoice(model)
+		}
+		return tts.NewCustomHTTPProvider(tts.CustomHTTPConfig{
 			BaseURL: config.String("PPTS_TTS_BASE_URL", ""),
 			APIKey:  config.String("PPTS_TTS_API_KEY", ""),
-			Model:   config.String("PPTS_TTS_MODEL", ""),
-			Voice:   config.String("PPTS_TTS_VOICE", ""),
+			Model:   model,
+			Voice:   voice,
 		}), nil
 	case "fake":
 		// 这条日志说的是「env 回退供应商已就绪」，不是「本次任务会用 fake」。

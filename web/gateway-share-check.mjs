@@ -139,18 +139,22 @@ test('管理面真的区分「本机免鉴权」与「未配置 key」', () => {
   assert.match(src, /hasUsableCredential\(gw\)/, '未检测提示要覆盖免鉴权网关');
 });
 
-// 声音克隆能力判定：与后端 EffectiveProvider 对齐，旧的 openai_compatible + 硅基流动地址按 siliconflow 处理。
+// 协议归一与能力判定：与后端 EffectiveProtocol 对齐（TTS 非 CosyVoice 统一 custom_http，ASR 统一 custom_http）。
 test('TTS 协议归一与声音克隆能力判定', () => {
-  assert.equal(m.effectiveGatewayProvider({ provider: '', baseUrl: 'https://api.siliconflow.cn' }), 'siliconflow');
-  assert.equal(m.effectiveGatewayProvider({ provider: 'openai_compatible', baseUrl: 'https://api.siliconflow.cn/' }), 'siliconflow');
-  assert.equal(m.effectiveGatewayProvider({ provider: 'openai_compatible', baseUrl: 'https://api.example.com' }), 'openai_compatible');
-  assert.equal(m.effectiveGatewayProvider({ provider: 'cosyvoice', baseUrl: 'http://127.0.0.1:50000' }), 'cosyvoice');
+  assert.equal(m.effectiveGatewayProtocol({ kind: 'tts', provider: '' }), 'custom_http');
+  assert.equal(m.effectiveGatewayProtocol({ kind: 'tts', provider: 'openai_compatible' }), 'custom_http');
+  assert.equal(m.effectiveGatewayProtocol({ kind: 'tts', provider: 'siliconflow' }), 'custom_http');
+  assert.equal(m.effectiveGatewayProtocol({ kind: 'tts', provider: 'cosyvoice', baseUrl: 'http://127.0.0.1:50000' }), 'cosyvoice');
+  assert.equal(m.effectiveGatewayProtocol({ kind: 'asr', provider: 'siliconflow' }), 'custom_http');
+  assert.equal(m.effectiveGatewayProtocol({ kind: 'llm', provider: 'siliconflow' }), 'openai_compatible');
 
-  assert.equal(m.gatewaySupportsVoiceClone(tts({ kind: 'tts', provider: 'siliconflow' })), true);
   assert.equal(m.gatewaySupportsVoiceClone(tts({ kind: 'tts', provider: 'cosyvoice' })), true);
-  assert.equal(m.gatewaySupportsVoiceClone(tts({ kind: 'tts', provider: 'openai_compatible', baseUrl: 'https://api.siliconflow.cn' })), true);
-  assert.equal(m.gatewaySupportsVoiceClone(tts({ kind: 'tts', provider: 'openai_compatible', baseUrl: 'https://api.example.com' })), false);
-  assert.equal(m.gatewaySupportsVoiceClone(tts({ kind: 'llm', provider: 'siliconflow' })), false);
+  assert.equal(m.gatewaySupportsVoiceClone(tts({ kind: 'tts', provider: 'custom_http' })), false);
+  assert.equal(
+    m.gatewaySupportsVoiceClone(tts({ kind: 'tts', provider: 'custom_http', capabilities: ['tts.synthesize', 'voice_clone.remote'] })),
+    true
+  );
+  assert.equal(m.gatewaySupportsVoiceClone(tts({ kind: 'llm', provider: 'cosyvoice' })), false);
 });
 
 test('协议能力由后端目录下发，能力标签优先于本地旧规则', () => {
@@ -166,7 +170,7 @@ test('协议能力由后端目录下发，能力标签优先于本地旧规则',
   );
   assert.equal(m.gatewaySupportsVoiceClone({ kind: 'asr', provider: 'siliconflow', capabilities: ['asr.transcribe'] }), false);
   assert.equal(m.effectiveGatewayProtocol({ kind: 'tts', protocol: 'cosyvoice', provider: 'openai_compatible' }), 'cosyvoice');
-  assert.equal(m.effectiveGatewayProtocol({ kind: 'asr', provider: 'siliconflow', baseUrl: 'https://api.siliconflow.cn' }), 'siliconflow');
+  assert.equal(m.effectiveGatewayProtocol({ kind: 'asr', provider: 'siliconflow', baseUrl: 'https://api.siliconflow.cn' }), 'custom_http');
   assert.equal(m.effectiveGatewayProtocol({ kind: 'llm', provider: 'siliconflow' }), 'openai_compatible');
 });
 
@@ -175,9 +179,7 @@ test('模型服务页提供克隆协议下拉、能力标签与联动词案接�
   assert.match(src, /listGatewayCatalog\(identity\)/, '协议目录必须从管理面接口加载');
   assert.match(src, /protocolsFor\(form\.kind\)/, '协议下拉必须按类别读取下发的协议目录');
   assert.match(src, /gateway\.kindAsrFull/, '类型下拉必须包含 ASR 语音识别');
-  assert.match(src, /gateway\.providerSiliconFlow/, 'TTS Provider 必须提供硅基流动选项');
   assert.match(src, /gateway\.providerCosyVoice/, 'TTS Provider 必须提供自建 CosyVoice 选项');
-  assert.match(src, /gateway\.providerOpenAI/, 'TTS Provider 必须提供 OpenAI 兼容选项');
   assert.match(src, /gatewaySupportsVoiceClone\(gw\)/, '列表必须显式展示克隆能力');
   assert.match(src, /gateway\.cloneSupported/, '克隆能力标签必须本地化');
   assert.match(src, /protocolHintOf\(form\.kind, form\.provider\)/, '切换协议后必须显示能力说明');
@@ -187,6 +189,9 @@ test('模型服务页提供克隆协议下拉、能力标签与联动词案接�
   assert.match(src, /gateway\.protocolAsrCustomHttp/, 'ASR 必须提供自定义 HTTP 转写协议入口');
   assert.match(src, /gateway\.customTemplateLabel/, '自定义 HTTP 表单必须提供请求模板字段');
   assert.match(src, /gateway\.customResponseTypeLabel/, '自定义 HTTP 表单必须提供响应提取方式');
+  assert.match(src, /gateway\.customClonePathLabel/, '自定义 HTTP 表单必须提供远端克隆路径字段');
+  assert.match(src, /gateway\.customCloneTemplateLabel/, '自定义 HTTP 表单必须提供克隆表单模板字段');
+  assert.match(src, /gateway\.customCloneResponsePathLabel/, '自定义 HTTP 表单必须提供克隆响应字段路径');
   assert.match(src, /isCustomHttp/, '自定义 HTTP 高级字段必须按选定协议条件渲染');
   assert.match(src, /form\.provider === 'custom_http' \? form\.options : undefined/, '提交时必须只在 custom_http 协议下携带 options');
   assert.equal(

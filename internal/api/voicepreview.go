@@ -151,7 +151,7 @@ func voicePreview(w http.ResponseWriter, r *http.Request, deps voicePreviewDeps)
 					observability.VoicePreview("tts_failed")
 					writeJSON(w, http.StatusBadGateway, map[string]any{
 						"code":    "tts_failed",
-						"message": "configured TTS gateway does not support cloned voices (select SiliconFlow or CosyVoice)",
+						"message": "configured TTS gateway does not support cloned voices (select a CosyVoice gateway or configure clone upload on a custom_http gateway)",
 					})
 					return
 				}
@@ -246,12 +246,13 @@ func voicePreviewProvider(ctx context.Context, tenantID, model string, deps voic
 	if err != nil {
 		return nil, "", http.StatusInternalServerError, "internal", "resolve tts gateway failed"
 	}
-	if strings.TrimSpace(cfg.APIKey) == "" && !tts.IsLoopbackBaseURL(cfg.BaseURL) &&
-		gateway.NormalizeProviderForKind(gateway.KindTTS, cfg.Provider, cfg.BaseURL) != gateway.ProviderCustomHTTP {
-		// 网关存在但没配密钥：这是配置缺项，不是供应商故障。
-		// 本机回环语音模型（Qwen3-TTS 等）本来就免鉴权，不能一律判成没配；
-		// custom_http 自定义接口也可能免鉴权，由用户模板/地址自行决定。
-		return nil, "", http.StatusServiceUnavailable, "tts_not_configured", "TTS gateway has no API key"
+	if strings.TrimSpace(cfg.APIKey) == "" && !tts.IsLoopbackBaseURL(cfg.BaseURL) {
+		protocol := gateway.NormalizeProviderForKind(gateway.KindTTS, cfg.Provider, cfg.BaseURL)
+		// custom_http 允许无鉴权接口，但必须是显式保存过 options 模板的配置；
+		// 裸配置（无 provider 也无 options）仍视为缺少凭据，提示去配置而非报供应商故障。
+		if protocol != gateway.ProviderCustomHTTP || cfg.Options == nil {
+			return nil, "", http.StatusServiceUnavailable, "tts_not_configured", "TTS gateway has no API key"
+		}
 	}
 	return deps.buildProvider(cfg), cfg.Model, http.StatusOK, "", ""
 }

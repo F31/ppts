@@ -53,24 +53,11 @@ type ProtocolDescriptor struct {
 // protocolCatalog 是内置协议目录。新增协议时在此追加一项并实现对应客户端即可。
 var protocolCatalog = []ProtocolDescriptor{
 	{
-		ID: ProviderSiliconFlow, Kind: KindTTS,
-		LabelKey:     "gateway.providerSiliconFlow",
-		HintKey:      "gateway.providerSiliconFlowHint",
-		Capabilities: []Capability{CapabilitySpeech, CapabilityCloneRemote},
-		Defaults:     ProtocolDefaults{BaseURL: "https://api.siliconflow.cn", Model: "FunAudioLLM/CosyVoice2-0.5B"},
-	},
-	{
 		ID: ProviderCosyVoice, Kind: KindTTS,
 		LabelKey:     "gateway.providerCosyVoice",
 		HintKey:      "gateway.providerCosyVoiceHint",
 		Capabilities: []Capability{CapabilitySpeech, CapabilityCloneReference},
 		Defaults:     ProtocolDefaults{BaseURL: "http://127.0.0.1:50000", Model: "Fun-CosyVoice3-0.5B"},
-	},
-	{
-		ID: ProviderOpenAICompatible, Kind: KindTTS,
-		LabelKey:     "gateway.providerOpenAI",
-		HintKey:      "gateway.providerOpenAIHint",
-		Capabilities: []Capability{CapabilitySpeech},
 	},
 	{
 		ID: ProviderCustomHTTP, Kind: KindTTS,
@@ -85,19 +72,6 @@ var protocolCatalog = []ProtocolDescriptor{
 		HintKey:      "gateway.protocolLlmOpenAIHint",
 		Capabilities: []Capability{CapabilityLLM, CapabilityVision},
 		Defaults:     ProtocolDefaults{Model: "Qwen/Qwen2.5-7B-Instruct"},
-	},
-	{
-		ID: ProviderSiliconFlow, Kind: KindASR,
-		LabelKey:     "gateway.protocolAsrSiliconFlow",
-		HintKey:      "gateway.protocolAsrSiliconFlowHint",
-		Capabilities: []Capability{CapabilityTranscribe},
-		Defaults:     ProtocolDefaults{BaseURL: "https://api.siliconflow.cn", Model: asr.DefaultModel},
-	},
-	{
-		ID: ProviderOpenAICompatible, Kind: KindASR,
-		LabelKey:     "gateway.protocolAsrOpenAI",
-		HintKey:      "gateway.protocolAsrOpenAIHint",
-		Capabilities: []Capability{CapabilityTranscribe},
 	},
 	{
 		ID: ProviderCustomHTTP, Kind: KindASR,
@@ -171,29 +145,49 @@ func ProtocolsForKind(kind Kind) []ProtocolDescriptor {
 	return out
 }
 
-// EffectiveProtocol 把库里的 provider + baseUrl 归一为实际协议标识。
-//   - TTS：复用原有 EffectiveProvider 规则（openai_compatible + 硅基流动域名视为 siliconflow）；
-//   - ASR：同样识别硅基流动域名；空值按 openai_compatible；
-//   - LLM：所有 OpenAI 兼容网关都按 openai_compatible 协议处理。
-func EffectiveProtocol(kind Kind, provider, baseURL string) string {
+// ValidateProtocolInput 校验管理面提交的协议标识（兼容历史别名，落库前归一）。
+func ValidateProtocolInput(kind Kind, provider string) error {
 	p := strings.ToLower(strings.TrimSpace(provider))
-	if p == "" {
-		p = ProviderOpenAICompatible
-	}
 	switch kind {
 	case KindTTS:
-		return EffectiveProvider(p, baseURL)
-	case KindASR:
-		if p == ProviderOpenAICompatible && IsSiliconFlowBaseURL(baseURL) {
-			return ProviderSiliconFlow
+		switch p {
+		case "", ProviderCustomHTTP, ProviderCosyVoice, "siliconflow", ProviderOpenAICompatible:
+			return nil
 		}
-		return p
+	case KindASR:
+		switch p {
+		case "", ProviderCustomHTTP, "siliconflow", ProviderOpenAICompatible:
+			return nil
+		}
 	case KindLLM:
-		if p == ProviderSiliconFlow {
+		switch p {
+		case "", ProviderOpenAICompatible, "siliconflow":
+			return nil
+		}
+	}
+	return fmt.Errorf("不支持的协议 %q（%s）", provider, kind)
+}
+
+// EffectiveProtocol 把库里的 provider 归一为实际协议标识：
+//   - TTS：cosyvoice 保留内置零样本协议；其余（含历史 siliconflow / openai_compatible）统一为 custom_http；
+//   - ASR：统一为 custom_http（历史硅基流动/OpenAI 兼容行迁移为默认转写模板）；
+//   - LLM：OpenAI 兼容网关统一按 openai_compatible 处理。
+func EffectiveProtocol(kind Kind, provider, baseURL string) string {
+	p := strings.ToLower(strings.TrimSpace(provider))
+	switch kind {
+	case KindTTS:
+		if p == ProviderCosyVoice {
+			return ProviderCosyVoice
+		}
+		return ProviderCustomHTTP
+	case KindASR:
+		return ProviderCustomHTTP
+	case KindLLM:
+		return ProviderOpenAICompatible
+	default:
+		if p == "" {
 			return ProviderOpenAICompatible
 		}
-		return p
-	default:
 		return p
 	}
 }
@@ -214,18 +208,27 @@ func LookupProtocol(kind Kind, protocol string) (ProtocolDescriptor, bool) {
 	return ProtocolDescriptor{}, false
 }
 
-// CapabilitiesFor 返回网关实际具备的能力清单。
-// 未登记的协议回落到 openai_compatible 的基础能力（仍可合成/对话/转写，但不具备克隆等增强能力），
-// 与运行时「其他值一律走 OpenAI 兼容适配器」的行为一致。
+// CapabilitiesFor 返回网关实际具备的能力清单（忽略 options，供不携带配置的调用方使用）。
 func CapabilitiesFor(kind Kind, provider, baseURL string) []Capability {
+	return CapabilitiesForConfig(kind, provider, baseURL, nil)
+}
+
+// CapabilitiesForConfig 返回网关在给定 options 下实际具备的能力清单。
+// TTS custom_http 配置了 ClonePath 时额外声明远端音色克隆能力。
+func CapabilitiesForConfig(kind Kind, provider, baseURL string, options *customhttp.Config) []Capability {
 	protocol := EffectiveProtocol(kind, provider, baseURL)
+	var caps []Capability
 	if desc, ok := LookupProtocol(kind, protocol); ok {
-		return append([]Capability(nil), desc.Capabilities...)
+		caps = append([]Capability(nil), desc.Capabilities...)
+	} else if desc, ok := LookupProtocol(kind, ProviderOpenAICompatible); ok {
+		caps = append([]Capability(nil), desc.Capabilities...)
 	}
-	if desc, ok := LookupProtocol(kind, ProviderOpenAICompatible); ok {
-		return append([]Capability(nil), desc.Capabilities...)
+	if kind == KindTTS && protocol == ProviderCustomHTTP && options != nil && strings.TrimSpace(options.ClonePath) != "" {
+		if !HasCapability(caps, CapabilityCloneRemote) {
+			caps = append(caps, CapabilityCloneRemote)
+		}
 	}
-	return []Capability{}
+	return caps
 }
 
 // HasCapability 判断能力清单是否包含指定能力。
@@ -238,13 +241,18 @@ func HasCapability(caps []Capability, want Capability) bool {
 	return false
 }
 
-// CloneModeFor 返回 TTS 网关的声音克隆方式：remote（远端注册音色）/ zero_shot（本地零样本参考）；
-// 不支持克隆返回空串。
+// CloneModeFor 返回 TTS 网关的声音克隆方式（忽略 options）。
 func CloneModeFor(kind Kind, provider, baseURL string) string {
+	return CloneModeForConfig(kind, provider, baseURL, nil)
+}
+
+// CloneModeForConfig 返回 TTS 网关的声音克隆方式：remote（远端注册音色）/ zero_shot（本地零样本参考）；
+// 不支持克隆返回空串。TTS custom_http 需配置 ClonePath 才具备远端克隆能力。
+func CloneModeForConfig(kind Kind, provider, baseURL string, options *customhttp.Config) string {
 	if kind != KindTTS {
 		return ""
 	}
-	caps := CapabilitiesFor(kind, provider, baseURL)
+	caps := CapabilitiesForConfig(kind, provider, baseURL, options)
 	switch {
 	case HasCapability(caps, CapabilityCloneRemote):
 		return "remote"
@@ -260,6 +268,9 @@ func CloneModeFor(kind Kind, provider, baseURL string) string {
 //   - custom_http 按网关类别补齐默认值，并校验占位符、响应类型与字段路径。
 func PrepareProtocolOptions(kind Kind, provider, baseURL string, opts *customhttp.Config) (*customhttp.Config, error) {
 	protocol := NormalizeProviderForKind(kind, provider, baseURL)
+	if _, ok := LookupProtocol(kind, protocol); !ok {
+		return nil, fmt.Errorf("不支持的协议 %q（%s）", provider, kind)
+	}
 	if protocol != ProviderCustomHTTP {
 		if opts != nil && !opts.IsZero() {
 			return nil, errors.New("options 仅支持 custom_http 协议")
@@ -297,6 +308,14 @@ func PrepareProtocolOptions(kind Kind, provider, baseURL string, opts *customhtt
 		if err := customhttp.ValidateTemplate(merged.RequestTemplate, "model", "text", "voice", "language", "sampleRate", "speed"); err != nil {
 			return nil, err
 		}
+		if strings.TrimSpace(merged.ClonePath) != "" {
+			merged = merged.WithCloneDefaults()
+			if merged.CloneRequestTemplate != "" {
+				if err := customhttp.ValidateTemplate(merged.CloneRequestTemplate, "model", "name", "text", "filename"); err != nil {
+					return nil, fmt.Errorf("克隆请求模板: %w", err)
+				}
+			}
+		}
 	case KindASR:
 		merged = merged.WithDefaults(customhttp.DefaultASR())
 		if merged.RequestFormat != customhttp.FormatJSON && merged.RequestFormat != customhttp.FormatMultipart {
@@ -325,8 +344,8 @@ func PrepareProtocolOptions(kind Kind, provider, baseURL string, opts *customhtt
 	return &merged, nil
 }
 
-// NewASRProvider 从运行时配置构建语音识别客户端：
-// 默认 OpenAI 兼容协议；协议为 custom_http 时按 Options 的请求/响应映射执行。
+// NewASRProvider 从运行时配置构建语音识别客户端。
+// 所有 ASR 网关统一使用 custom_http 适配器；未配置 options 时使用 OpenAI 兼容默认转写模板。
 func NewASRProvider(cfg *Config) (*asr.Provider, error) {
 	if cfg == nil {
 		return nil, errors.New("gateway: nil config")
@@ -336,12 +355,11 @@ func NewASRProvider(cfg *Config) (*asr.Provider, error) {
 		model = asr.DefaultModel
 	}
 	out := asr.Config{BaseURL: cfg.BaseURL, APIKey: cfg.APIKey, Model: model}
-	if NormalizeProviderForKind(KindASR, cfg.Provider, cfg.BaseURL) == ProviderCustomHTTP {
-		if cfg.Options != nil {
-			out.Options = cloneOptions(cfg.Options)
-		} else {
-			out.Options = optionsPtr(customhttp.DefaultASR())
-		}
+	if cfg.Options != nil {
+		out.Options = cloneOptions(cfg.Options)
+	} else {
+		d := customhttp.DefaultASR()
+		out.Options = &d
 	}
 	return asr.NewOpenAICompatible(out)
 }

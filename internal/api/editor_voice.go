@@ -162,7 +162,7 @@ func configuredTTSVoices(gw *gateway.Gateway) []string {
 		add(raw)
 	}
 	if len(voices) == 0 && strings.TrimSpace(gw.Model) != "" {
-		add(tts.DefaultSiliconFlowVoice(gw.Model))
+		add(tts.DefaultVoice(gw.Model))
 	}
 	return voices
 }

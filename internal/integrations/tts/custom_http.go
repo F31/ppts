@@ -7,7 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
+	"mime/multipart"
 	"net/http"
+	"net/textproto"
 	"strings"
 	"time"
 
@@ -31,9 +34,12 @@ type CustomHTTPConfig struct {
 
 // CustomHTTPProvider 用可配置的 HTTP 模板调用任意 TTS 接口，返回 PCM16 WAV 音频。
 //
-// 声明能力仅为基础合成（不声称克隆），请求与响应映射由 Options 决定：
+// 基础能力为合成；配置了 ClonePath 时声明支持远端音色克隆上传。
+// 请求与响应映射由 Options 决定：
 //   - 请求体模板支持 model / text / voice / language / sampleRate / speed 占位符；
 //   - 响应支持二进制 WAV、JSON Base64 音频或 JSON 音频 URL；
+//   - 本机回环地址自动按 100 字分块合成，避免慢速本地模型单请求超时；
+//   - 克隆上传按 CloneRequestTemplate 渲染表单字段并上传参考音频，按 CloneResponsePath 提取音色 ID；
 //   - 响应统一规范化为标准 PCM16 WAV 并估算对齐，满足上层时间轴与校验约束。
 type CustomHTTPProvider struct {
 	baseURL    string
@@ -51,6 +57,7 @@ func NewCustomHTTPProvider(cfg CustomHTTPConfig) *CustomHTTPProvider {
 	if cfg.Options != nil {
 		opts = cfg.Options.WithDefaults(opts)
 	}
+	opts = opts.WithCloneDefaults()
 	client := cfg.HTTPClient
 	if client == nil {
 		timeout := 60 * time.Second
@@ -106,48 +113,29 @@ func (p *CustomHTTPProvider) Synthesize(ctx context.Context, req SynthesisReques
 	if language == "" {
 		language = "zh-CN"
 	}
-	body, err := customhttp.Render(p.opts.RequestTemplate, map[string]any{
-		"model":      p.model,
-		"text":       text,
-		"voice":      voice,
-		"language":   language,
-		"sampleRate": sampleRate,
-		"speed":      float64(rate) / 100.0,
-	})
-	if err != nil {
-		return SynthesisResult{}, fmt.Errorf("tts: custom_http render request: %w", err)
+	chunks := []string{text}
+	// 本机回环语音模型（如 Qwen3-TTS）推理慢且单请求有上限：自动分块后拼接，
+	// 避免长文本撑爆单次 HTTP 超时并把本地推理服务拖垮。远程接口保持单次请求。
+	if IsLoopbackBaseURL(p.baseURL) && (p.opts.ResponseType == "" || p.opts.ResponseType == customhttp.ResponseBinary) {
+		chunks = splitTTSChunks(text, localTTSChunkRunes)
 	}
-	endpoint, err := customhttp.ResolveURL(p.baseURL, p.opts.Path)
-	if err != nil {
-		return SynthesisResult{}, fmt.Errorf("tts: custom_http %w", err)
+	parts := make([][]byte, 0, len(chunks))
+	for _, chunk := range chunks {
+		part, err := p.synthesizeOnce(ctx, chunk, voice, language, sampleRate, rate)
+		if err != nil {
+			return SynthesisResult{}, err
+		}
+		parts = append(parts, part)
 	}
-	httpReq, err := http.NewRequestWithContext(ctx, p.opts.Method, endpoint, bytes.NewReader(body))
-	if err != nil {
-		return SynthesisResult{}, fmt.Errorf("tts: custom_http build request: %w", err)
-	}
-	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("Accept", "audio/wav, application/json")
-	customhttp.ApplyHeaders(httpReq, p.opts, p.apiKey)
-
-	resp, err := p.client.Do(httpReq)
-	if err != nil {
-		return SynthesisResult{}, &RetryableError{Err: err}
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-		return SynthesisResult{}, customHTTPError(resp.StatusCode, msg)
-	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxCustomAudioBytes+1))
-	if err != nil {
-		return SynthesisResult{}, &RetryableError{Err: err}
-	}
-	if len(raw) > maxCustomAudioBytes {
-		return SynthesisResult{}, errors.New("tts: custom_http response exceeds 64 MiB")
-	}
-	audio, err := p.resolveAudio(ctx, raw)
-	if err != nil {
-		return SynthesisResult{}, err
+	var audio []byte
+	var err error
+	if len(parts) == 1 {
+		audio = parts[0]
+	} else {
+		audio, err = concatWAV16(parts)
+		if err != nil {
+			return SynthesisResult{}, fmt.Errorf("tts: custom_http concat chunks: %w", err)
+		}
 	}
 	if len(audio) == 0 {
 		return SynthesisResult{}, errors.New("tts: custom_http returned empty audio")
@@ -169,6 +157,218 @@ func (p *CustomHTTPProvider) Synthesize(ctx context.Context, req SynthesisReques
 		BillingUnit:     "char",
 		BillingQuantity: int64(len([]rune(req.Text))),
 	}, nil
+}
+
+// synthesizeOnce 按模板发一次合成请求并解析出 WAV 音频字节。
+func (p *CustomHTTPProvider) synthesizeOnce(ctx context.Context, text, voice, language string, sampleRate, rate int) ([]byte, error) {
+	body, err := customhttp.Render(p.opts.RequestTemplate, map[string]any{
+		"model":      p.model,
+		"text":       text,
+		"voice":      voice,
+		"language":   language,
+		"sampleRate": sampleRate,
+		"speed":      float64(rate) / 100.0,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("tts: custom_http render request: %w", err)
+	}
+	endpoint, err := customhttp.ResolveURL(p.baseURL, p.opts.Path)
+	if err != nil {
+		return nil, fmt.Errorf("tts: custom_http %w", err)
+	}
+	method := p.opts.Method
+	if strings.TrimSpace(method) == "" {
+		method = http.MethodPost
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, method, endpoint, bytes.NewReader(body))
+	if err != nil {
+		return nil, fmt.Errorf("tts: custom_http build request: %w", err)
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	httpReq.Header.Set("Accept", "audio/wav, application/json")
+	customhttp.ApplyHeaders(httpReq, p.opts, p.apiKey)
+
+	resp, err := p.client.Do(httpReq)
+	if err != nil {
+		return nil, &RetryableError{Err: err}
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		return nil, customHTTPError(resp.StatusCode, msg)
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxCustomAudioBytes+1))
+	if err != nil {
+		return nil, &RetryableError{Err: err}
+	}
+	if len(raw) > maxCustomAudioBytes {
+		return nil, errors.New("tts: custom_http response exceeds 64 MiB")
+	}
+	audio, err := p.resolveAudio(ctx, raw)
+	if err != nil {
+		return nil, err
+	}
+	if len(audio) == 0 {
+		return nil, errors.New("tts: custom_http returned empty audio")
+	}
+	return audio, nil
+}
+
+// SupportsVoiceClone 报告当前配置是否支持远端音色克隆上传（配置了 ClonePath）。
+func (p *CustomHTTPProvider) SupportsVoiceClone() bool {
+	return strings.TrimSpace(p.opts.ClonePath) != ""
+}
+
+// CloneVoice 按配置上传参考音频注册远端克隆音色，返回后续合成可用的音色 ID。
+func (p *CustomHTTPProvider) CloneVoice(ctx context.Context, req VoiceCloneRequest) (string, error) {
+	if !p.SupportsVoiceClone() {
+		return "", errors.New("tts: custom_http gateway does not support voice cloning")
+	}
+	text := strings.TrimSpace(req.Text)
+	if text == "" {
+		return "", errors.New("tts: clone voice reference text is required")
+	}
+	if len(req.Audio) == 0 {
+		return "", errors.New("tts: clone voice sample audio is required")
+	}
+	model := strings.TrimSpace(req.Model)
+	if model == "" {
+		model = p.model
+	}
+	name := strings.TrimSpace(req.Name)
+	if name == "" {
+		name = "ppts-voice"
+	}
+	filename := strings.TrimSpace(req.Filename)
+	if filename == "" {
+		filename = "sample.wav"
+	}
+	filename = sanitizeFilename(filename)
+	contentType := strings.TrimSpace(req.ContentType)
+	if contentType == "" {
+		contentType = "audio/wav"
+	}
+	endpoint, err := customhttp.ResolveURL(p.baseURL, p.opts.ClonePath)
+	if err != nil {
+		return "", fmt.Errorf("tts: custom_http clone %w", err)
+	}
+	fields, err := customhttp.RenderFields(p.opts.CloneRequestTemplate, map[string]any{
+		"model":    model,
+		"name":     name,
+		"text":     text,
+		"filename": filename,
+	})
+	if err != nil {
+		return "", fmt.Errorf("tts: custom_http render clone request: %w", err)
+	}
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	for _, field := range fields {
+		if err := mw.WriteField(field.Key, field.Value); err != nil {
+			return "", fmt.Errorf("tts: custom_http clone form: %w", err)
+		}
+	}
+	fileField := strings.TrimSpace(p.opts.CloneFileField)
+	if fileField == "" {
+		fileField = "file"
+	}
+	disposition := mime.FormatMediaType("form-data", map[string]string{
+		"name":     fileField,
+		"filename": filename,
+	})
+	if disposition == "" {
+		disposition = fmt.Sprintf(`form-data; name="%s"; filename="%s"`,
+			strings.ReplaceAll(fileField, `"`, ""), strings.ReplaceAll(filename, `"`, ""))
+	}
+	header := make(textproto.MIMEHeader)
+	header.Set("Content-Disposition", disposition)
+	header.Set("Content-Type", contentType)
+	part, err := mw.CreatePart(header)
+	if err != nil {
+		return "", fmt.Errorf("tts: custom_http clone upload: %w", err)
+	}
+	if _, err := part.Write(req.Audio); err != nil {
+		return "", fmt.Errorf("tts: custom_http clone upload: %w", err)
+	}
+	if err := mw.Close(); err != nil {
+		return "", fmt.Errorf("tts: custom_http clone upload: %w", err)
+	}
+	method := strings.TrimSpace(p.opts.CloneMethod)
+	if method == "" {
+		method = http.MethodPost
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, method, endpoint, &buf)
+	if err != nil {
+		return "", fmt.Errorf("tts: custom_http clone request: %w", err)
+	}
+	httpReq.Header.Set("Content-Type", mw.FormDataContentType())
+	httpReq.Header.Set("Accept", "application/json")
+	customhttp.ApplyHeaders(httpReq, p.opts, p.apiKey)
+	resp, err := p.client.Do(httpReq)
+	if err != nil {
+		return "", &RetryableError{Err: err}
+	}
+	defer resp.Body.Close()
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return "", &RetryableError{Err: err}
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", customHTTPCloneError(resp.StatusCode, respBody)
+	}
+	voiceID, err := extractCloneVoiceID(respBody, p.opts.CloneResponsePath)
+	if err != nil {
+		return "", err
+	}
+	return voiceID, nil
+}
+
+func sanitizeFilename(name string) string {
+	name = strings.TrimSpace(name)
+	name = strings.ReplaceAll(name, `"`, "")
+	name = strings.ReplaceAll(name, "\\", "")
+	name = strings.ReplaceAll(name, "/", "_")
+	if idx := strings.LastIndexAny(name, ":/\\"); idx >= 0 && idx < len(name)-1 {
+		name = name[idx+1:]
+	}
+	if name == "" || name == "." {
+		return "sample.wav"
+	}
+	return name
+}
+
+// extractCloneVoiceID 从克隆响应中提取音色 ID；未显式配置路径时按常见字段依次尝试。
+func extractCloneVoiceID(body []byte, path string) (string, error) {
+	if p := strings.TrimSpace(path); p != "" {
+		id, err := customhttp.StringAt(body, p)
+		if err != nil {
+			return "", fmt.Errorf("tts: custom_http clone response: %w", err)
+		}
+		if strings.TrimSpace(id) == "" {
+			return "", fmt.Errorf("tts: custom_http clone response field %q is empty", p)
+		}
+		return strings.TrimSpace(id), nil
+	}
+	for _, cand := range []string{"uri", "id", "data.uri", "data.id", "voice", "voice_id", "data.voice_id"} {
+		v, err := customhttp.Lookup(body, cand)
+		if err != nil {
+			continue
+		}
+		if s, ok := v.(string); ok && strings.TrimSpace(s) != "" {
+			return strings.TrimSpace(s), nil
+		}
+	}
+	return "", fmt.Errorf("tts: custom_http clone response missing voice id: %s", truncateCustomRunes(strings.TrimSpace(string(body)), 200))
+}
+
+// customHTTPCloneError 包装克隆上传错误（保持 tts: 前缀）。
+func customHTTPCloneError(status int, body []byte) error {
+	err := customHTTPError(status, body)
+	var retry *RetryableError
+	if errors.As(err, &retry) {
+		return &RetryableError{Err: fmt.Errorf("tts: custom_http clone failed: %w", retry.Err)}
+	}
+	return fmt.Errorf("tts: custom_http clone failed: %w", err)
 }
 
 // resolveAudio 按响应类型从 HTTP 响应体提取 WAV 音频字节。

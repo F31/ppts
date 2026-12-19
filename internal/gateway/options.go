@@ -24,6 +24,22 @@ func decodeGatewayOptions(raw string) (*customhttp.Config, error) {
 	return &opt, nil
 }
 
+// defaultTTSOptions 返回 TTS 默认请求映射（OpenAI 语音风格，WAV 响应）。
+func defaultTTSOptions() customhttp.Config {
+	return customhttp.DefaultTTS()
+}
+
+// defaultTTSCloneOptions 返回带远端克隆上传的 TTS 默认映射（SiliconFlow 兼容接口）。
+func defaultTTSCloneOptions() customhttp.Config {
+	c := customhttp.DefaultTTS()
+	c.ClonePath = "/v1/uploads/audio/voice"
+	c.CloneMethod = "POST"
+	c.CloneRequestTemplate = customhttp.DefaultCloneTemplate
+	c.CloneFileField = "file"
+	c.CloneResponsePath = "uri"
+	return c
+}
+
 // encodeGatewayOptions 把配置编码为 JSON 文本（nil/空配置落库为 "{}"）。
 func encodeGatewayOptions(opt *customhttp.Config) (string, error) {
 	if opt == nil || opt.IsZero() {

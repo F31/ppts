@@ -12,9 +12,8 @@ import (
 	"time"
 )
 
-// DefaultSiliconFlowVoice 返回给定模型对应的系统预置音色。
-// SiliconFlow 的系统预置音色需带模型前缀（如 FunAudioLLM/CosyVoice2-0.5B:alex）。
-func DefaultSiliconFlowVoice(model string) string {
+// DefaultVoice 返回给定模型对应的系统预置音色（带模型前缀，如 FunAudioLLM/CosyVoice2-0.5B:alex）。
+func DefaultVoice(model string) string {
 	model = strings.TrimSpace(model)
 	if model == "" {
 		model = "FunAudioLLM/CosyVoice2-0.5B"
@@ -46,7 +45,7 @@ func SupportsReferenceOf(p TTSProvider) bool {
 }
 
 // VoiceCloneRequest 是把参考音频注册为供应商侧自定义音色的请求。
-// 注册成功后返回可用于后续合成的 voice ID（如 SiliconFlow 的 speech:... uri）。
+// 注册成功后返回可用于后续合成的 voice ID。
 type VoiceCloneRequest struct {
 	Name        string
 	Model       string

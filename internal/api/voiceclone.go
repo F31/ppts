@@ -204,7 +204,7 @@ func voiceCloneCreate(w http.ResponseWriter, r *http.Request, deps voiceCloneDep
 	if target.Mode == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]any{
 			"code":    "clone_unsupported",
-			"message": "configured TTS gateway does not support voice cloning; choose SiliconFlow or CosyVoice in Model services",
+			"message": "configured TTS gateway does not support voice cloning; choose a CosyVoice gateway or configure the clone upload path on a custom_http TTS gateway in Model services",
 		})
 		return
 	}
@@ -222,8 +222,8 @@ func voiceCloneCreate(w http.ResponseWriter, r *http.Request, deps voiceCloneDep
 		return
 	}
 
-	// 硅基流动：把样本 + 参考文本注册成远端自定义音色，保存返回的 speech:... uri；
-	// 本地 CosyVoice：不注册远端音色，合成时按 zero-shot 注入样本，remoteVoiceID 留空。
+	// 远端克隆：按 custom_http 网关的克隆上传模板把样本 + 参考文本注册成远端自定义音色，
+	// 保存返回的音色 ID；本地 CosyVoice：不注册远端音色，合成时按 zero-shot 注入样本，remoteVoiceID 留空。
 	var remoteVoiceID string
 	if remoteClone {
 		// customName 必须上游唯一且字符安全：用本地 clone ID 后缀，名称展示仍用用户填写值。
@@ -369,7 +369,7 @@ func voiceClonePreview(w http.ResponseWriter, r *http.Request, deps voiceCloneDe
 		if target.Mode != "remote" {
 			writeJSON(w, http.StatusBadGateway, map[string]any{
 				"code":    "clone_unsupported",
-				"message": "bound TTS gateway does not support remote cloned voices; select a SiliconFlow gateway",
+				"message": "bound TTS gateway does not support remote cloned voices; configure the clone upload path on its custom_http protocol or select a gateway that has one",
 			})
 			return
 		}
@@ -467,7 +467,7 @@ func (d voiceCloneDeps) cloneCapability(ctx context.Context, tenantID string) cl
 	if cfg, err := d.gateways.Resolve(ctx, tenantID, gateway.KindTTS); err == nil && cfg != nil {
 		defaultName = cfg.Name
 		proto := gateway.EffectiveProtocol(gateway.KindTTS, cfg.Provider, cfg.BaseURL)
-		mode := gateway.CloneModeFor(gateway.KindTTS, cfg.Provider, cfg.BaseURL)
+		mode := gateway.CloneModeForConfig(gateway.KindTTS, cfg.Provider, cfg.BaseURL, cfg.Options)
 		view.Provider = proto
 		if mode != "" {
 			view.Mode = mode
@@ -502,7 +502,7 @@ func (d voiceCloneDeps) cloneCapability(ctx context.Context, tenantID string) cl
 			if !gw.Enabled || seen[name] {
 				continue
 			}
-			mode := gateway.CloneModeFor(gateway.KindTTS, gw.Provider, gw.BaseURL)
+			mode := gateway.CloneModeForConfig(gateway.KindTTS, gw.Provider, gw.BaseURL, gw.Options)
 			if mode == "" {
 				continue
 			}
@@ -565,7 +565,7 @@ func (d voiceCloneDeps) resolveCloneTarget(ctx context.Context, tenantID, model,
 		proto := ""
 		switch mode {
 		case "remote":
-			proto = gateway.ProviderSiliconFlow
+			proto = gateway.ProviderCustomHTTP
 		case "zero_shot":
 			proto = gateway.ProviderCosyVoice
 		}
@@ -644,7 +644,7 @@ func voiceCloneTranscribe(w http.ResponseWriter, r *http.Request, deps voiceClon
 }
 
 const (
-	// 语音识别候选超时：主候选（TTS 网关，通常就是 SiliconFlow）给足真实录音的识别时间；
+	// 语音识别候选超时：主候选给足真实录音的识别时间；
 	// 兜底候选（LLM 网关）只做快速尝试，避免上游不响应时把总等待拖长。
 	asrPrimaryTimeout  = 12 * time.Second
 	asrFallbackTimeout = 5 * time.Second
@@ -708,86 +708,48 @@ func (d voiceCloneDeps) transcribeSample(ctx context.Context, tenantID string, a
 	return "", errors.New("asr: no OpenAI-compatible gateway configured")
 }
 
-// asrCandidateConfigs 按优先级收集可用的 OpenAI 兼容语音识别配置，不引入任何本地模型：
-//  1. 租户/平台的 OpenAI 兼容 TTS 网关（如 SiliconFlow，同一把 key 可直接调 /v1/audio/transcriptions）；
-//  2. LLM 网关兜底（部分部署只把 SiliconFlow/OpenAI 配在 LLM 网关）。
-//
-// 本地 CosyVoice 网关协议不同，不参与转写候选；都不可用时由前端回退为手动填写参考文本。
+// asrCandidateConfigs 只使用独立的 kind=asr 网关做参考文本转写。
+// 旧版「TTS → LLM 网关借用凭据」的兜底路径已删除：识别与合成/对话是独立能力，
+// 各自有独立配置与计费，避免拿 TTS 的密钥意外产生转写费用或把自定义 TTS 当识别接口。
+// 未配置 ASR 网关时返回空，由前端回退为手动填写参考文本。
 func asrCandidateConfigs(ctx context.Context, store gateway.StoreResolver, tenantID string) []asr.Config {
 	if store == nil {
 		return nil
 	}
-	// 1) 独立 ASR 网关优先：配置了 kind=asr 的网关就只使用它（模型可配，
-	// 不再写死 SenseVoiceSmall，也不会拿 TTS/LLM 的密钥意外计费）。
-	if cfg, err := store.Resolve(ctx, tenantID, gateway.KindASR); err == nil {
-		if c, ok := asrConfigFromGateway(cfg, true); ok {
-			return []asr.Config{c}
-		}
-		return nil
-	} else if !errors.Is(err, gateway.ErrNotFound) {
-		// 解密失败/数据库故障等错误不能悄悄退回其它网关的凭据。
+	cfg, err := store.Resolve(ctx, tenantID, gateway.KindASR)
+	if err != nil {
+		// 未配置（ErrNotFound）与解密/数据库故障都不回退到其它类别网关。
 		return nil
 	}
-	// 2) 兼容旧部署：尚未配置独立 ASR 网关时，沿用原候选顺序：
-	//    非 CosyVoice 的 TTS 网关（如 SiliconFlow，同 Key 可调 /audio/transcriptions）→ LLM 网关兜底。
-	var cfgs []asr.Config
-	seen := map[string]bool{}
-	add := func(cfg *gateway.Config) {
-		if cfg == nil {
-			return
-		}
-		key := strings.TrimSpace(cfg.BaseURL) + "\x00" + strings.TrimSpace(cfg.APIKey)
-		if seen[key] {
-			return
-		}
-		c, ok := asrConfigFromGateway(cfg, false)
-		if !ok {
-			return
-		}
-		seen[key] = true
-		cfgs = append(cfgs, c)
+	c, ok := asrConfigFromGateway(cfg)
+	if !ok {
+		return nil
 	}
-	if cfg, err := store.Resolve(ctx, tenantID, gateway.KindTTS); err == nil &&
-		!strings.EqualFold(strings.TrimSpace(cfg.Provider), gateway.ProviderCosyVoice) {
-		add(cfg)
-	}
-	if cfg, err := store.Resolve(ctx, tenantID, gateway.KindLLM); err == nil {
-		add(cfg)
-	}
-	return cfgs
+	return []asr.Config{c}
 }
 
-// asrConfigFromGateway 把网关配置转成 ASR 客户端配置。
-// includeModel=true 用于独立 ASR 网关（尊重其配置模型，空则客户端用默认模型）；
-// 兼容回退路径 includeModel=false，避免把 TTS/LLM 的模型名误传给转写接口。
-func asrConfigFromGateway(cfg *gateway.Config, includeModel bool) (asr.Config, bool) {
+// asrConfigFromGateway 把独立 ASR 网关配置转成 ASR 客户端配置（含自定义协议选项）。
+func asrConfigFromGateway(cfg *gateway.Config) (asr.Config, bool) {
 	if cfg == nil {
 		return asr.Config{}, false
 	}
 	baseURL := strings.TrimSpace(cfg.BaseURL)
 	apiKey := strings.TrimSpace(cfg.APIKey)
-	isCustom := strings.EqualFold(strings.TrimSpace(cfg.Provider), gateway.ProviderCustomHTTP)
-	if isCustom && !includeModel {
-		// 自定义 HTTP TTS/LLM 网关的地址与模板只服务于其自身能力，
-		// 不能当作 ASR 兜底候选；只有独立 ASR 网关（includeModel=true）才可用。
+	if baseURL == "" {
 		return asr.Config{}, false
 	}
-	if baseURL == "" || (apiKey == "" && !isCustom) {
+	// API Key 为空只允许已显式配置自定义映射的免鉴权 ASR 网关；
+	// 未配置任何映射又没密钥的行不能成为候选。
+	if apiKey == "" && cfg.Options == nil {
 		return asr.Config{}, false
 	}
-	out := asr.Config{BaseURL: baseURL, APIKey: apiKey}
-	if includeModel {
-		out.Model = strings.TrimSpace(cfg.Model)
-	}
-	if isCustom {
-		out.Options = cfg.Options
-		if out.Options == nil {
-			d := customhttp.DefaultASR()
-			out.Options = &d
-		} else {
-			cp := *out.Options
-			out.Options = &cp
-		}
+	out := asr.Config{BaseURL: baseURL, APIKey: apiKey, Model: strings.TrimSpace(cfg.Model)}
+	if cfg.Options != nil {
+		cp := *cfg.Options
+		out.Options = &cp
+	} else {
+		d := customhttp.DefaultASR()
+		out.Options = &d
 	}
 	return out, true
 }

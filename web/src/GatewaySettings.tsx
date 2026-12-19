@@ -38,18 +38,9 @@ type FormState = {
 // 用于目录接口请求失败（旧后端/网络异常）时页面仍可操作，不让用户卡在空下拉。
 const fallbackProtocols: GatewayProtocol[] = [
   {
-    id: 'siliconflow', kind: 'tts', labelKey: 'gateway.providerSiliconFlow', hintKey: 'gateway.providerSiliconFlowHint',
-    capabilities: ['tts.synthesize', 'voice_clone.remote'],
-    defaults: { baseUrl: 'https://api.siliconflow.cn', model: 'FunAudioLLM/CosyVoice2-0.5B', voice: '' }
-  },
-  {
     id: 'cosyvoice', kind: 'tts', labelKey: 'gateway.providerCosyVoice', hintKey: 'gateway.providerCosyVoiceHint',
     capabilities: ['tts.synthesize', 'voice_clone.reference'],
     defaults: { baseUrl: 'http://127.0.0.1:50000', model: 'Fun-CosyVoice3-0.5B', voice: '' }
-  },
-  {
-    id: 'openai_compatible', kind: 'tts', labelKey: 'gateway.providerOpenAI', hintKey: 'gateway.providerOpenAIHint',
-    capabilities: ['tts.synthesize'], defaults: { baseUrl: '', model: '', voice: '' }
   },
   {
     id: 'custom_http', kind: 'tts', labelKey: 'gateway.providerCustomHttp', hintKey: 'gateway.providerCustomHttpHint',
@@ -58,7 +49,7 @@ const fallbackProtocols: GatewayProtocol[] = [
       baseUrl: '', model: '', voice: '',
       options: {
         path: '/v1/audio/speech', method: 'POST', requestFormat: 'json',
-        requestTemplate: '{"model":"{{model}}","input":"{{text}}","voice":"{{voice}}","response_format":"wav"}',
+        requestTemplate: '{"model":"{{model}}","input":"{{text}}","voice":"{{voice}}","response_format":"wav","speed":"{{speed}}"}',
         responseType: 'binary', responsePath: ''
       }
     }
@@ -66,14 +57,6 @@ const fallbackProtocols: GatewayProtocol[] = [
   {
     id: 'openai_compatible', kind: 'llm', labelKey: 'gateway.protocolLlmOpenAI', hintKey: 'gateway.protocolLlmOpenAIHint',
     capabilities: ['llm.generate', 'llm.vision'], defaults: { baseUrl: '', model: 'Qwen/Qwen2.5-7B-Instruct', voice: '' }
-  },
-  {
-    id: 'siliconflow', kind: 'asr', labelKey: 'gateway.protocolAsrSiliconFlow', hintKey: 'gateway.protocolAsrSiliconFlowHint',
-    capabilities: ['asr.transcribe'], defaults: { baseUrl: 'https://api.siliconflow.cn', model: 'FunAudioLLM/SenseVoiceSmall', voice: '' }
-  },
-  {
-    id: 'openai_compatible', kind: 'asr', labelKey: 'gateway.protocolAsrOpenAI', hintKey: 'gateway.protocolAsrOpenAIHint',
-    capabilities: ['asr.transcribe'], defaults: { baseUrl: '', model: '', voice: '' }
   },
   {
     id: 'custom_http', kind: 'asr', labelKey: 'gateway.protocolAsrCustomHttp', hintKey: 'gateway.protocolAsrCustomHttpHint',
@@ -98,8 +81,9 @@ const defaultModelByKind: Record<GatewayKind, string> = {
 const kindTagKey = (kind: GatewayKind): string => (kind === 'tts' ? 'gateway.kindTts' : kind === 'llm' ? 'gateway.kindLlm' : 'gateway.kindAsr');
 
 function findProtocol(protocols: GatewayProtocol[], kind: GatewayKind, id: string): GatewayProtocol | undefined {
+  const fallbackId = kind === 'llm' ? 'openai_compatible' : 'custom_http';
   return protocols.find((p) => p.kind === kind && p.id === id)
-    ?? protocols.find((p) => p.kind === kind && p.id === 'openai_compatible')
+    ?? protocols.find((p) => p.kind === kind && p.id === fallbackId)
     ?? protocols.find((p) => p.kind === kind);
 }
 
@@ -108,8 +92,8 @@ function protocolDefaults(protocols: GatewayProtocol[], kind: GatewayKind, id: s
 }
 
 function emptyFormFor(kind: GatewayKind, protocols: GatewayProtocol[]): FormState {
-  const desired = kind === 'llm' ? 'openai_compatible' : 'siliconflow';
-  const proto = findProtocol(protocols, kind, desired) ?? { id: 'openai_compatible', defaults: { baseUrl: '', model: '', voice: '', options: undefined } };
+  const desired = kind === 'llm' ? 'openai_compatible' : 'custom_http';
+  const proto = findProtocol(protocols, kind, desired) ?? { id: kind === 'llm' ? 'openai_compatible' : 'custom_http', defaults: { baseUrl: '', model: '', voice: '', options: undefined } };
   const defaults = proto.defaults;
   return {
     kind, name: '', provider: proto.id,
@@ -527,6 +511,60 @@ function ScopedGatewaySettings({
                 {form.kind === 'tts' ? t('gateway.customTemplateHintTts') : t('gateway.customTemplateHintAsr')}
               </span>
             </label>
+            {form.kind === 'tts' && (
+              <div className="custom-http-section">
+                <p className="form-hint">{t('gateway.customCloneTitle')}</p>
+                <div className="form-row">
+                  <label>
+                    {t('gateway.customClonePathLabel')}
+                    <input
+                      value={form.options.clonePath ?? ''}
+                      placeholder={t('gateway.customClonePathPlaceholder')}
+                      onChange={(e) => setOption({ clonePath: e.target.value || undefined })}
+                    />
+                  </label>
+                  <label>
+                    {t('gateway.customCloneMethodLabel')}
+                    <select value={form.options.cloneMethod ?? 'POST'} onChange={(e) => setOption({ cloneMethod: e.target.value })}>
+                      <option value="POST">POST</option>
+                      <option value="PUT">PUT</option>
+                      <option value="PATCH">PATCH</option>
+                    </select>
+                  </label>
+                </div>
+                <div className="form-row">
+                  <label>
+                    {t('gateway.customCloneResponsePathLabel')}
+                    <input
+                      value={form.options.cloneResponsePath ?? ''}
+                      placeholder={t('gateway.customCloneResponsePathPlaceholder')}
+                      onChange={(e) => setOption({ cloneResponsePath: e.target.value || undefined })}
+                    />
+                  </label>
+                  <label>
+                    {t('gateway.customCloneFileFieldLabel')}
+                    <input
+                      value={form.options.cloneFileField ?? 'file'}
+                      placeholder="file"
+                      onChange={(e) => setOption({ cloneFileField: e.target.value || undefined })}
+                    />
+                  </label>
+                </div>
+                {form.options.clonePath && (
+                  <label className="field-label">
+                    {t('gateway.customCloneTemplateLabel')}
+                    <textarea
+                      rows={2}
+                      spellCheck={false}
+                      value={form.options.cloneRequestTemplate ?? ''}
+                      placeholder='{"model":"{{model}}","customName":"{{name}}","text":"{{text}}"}'
+                      onChange={(e) => setOption({ cloneRequestTemplate: e.target.value })}
+                    />
+                    <span className="form-hint">{t('gateway.customCloneTemplateHint')}</span>
+                  </label>
+                )}
+              </div>
+            )}
             <div className="form-row">
               <label>
                 {t('gateway.customAuthHeaderLabel')}

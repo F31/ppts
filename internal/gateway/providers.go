@@ -26,70 +26,21 @@ import (
 //
 // 它的接口形态与 OpenAI 兼容通道不同（表单接口 + 裸 PCM16 + 零样本参考音频），
 // 不能只靠 base_url 猜：同一个 50000 端口换一个镜像就可能变成别的协议。
+// 零样本克隆语义特殊，明确保留内置适配器。
 const ProviderCosyVoice = "cosyvoice"
 
-// ProviderSiliconFlow 是硅基流动官方网关（支持上传自定义克隆音色）。
-const ProviderSiliconFlow = "siliconflow"
-
-// ProviderOpenAICompatible 是通用 OpenAI 兼容通道（仅预置音色）。
+// ProviderOpenAICompatible 是通用 OpenAI 兼容通道（当前用于 LLM 网关）。
 const ProviderOpenAICompatible = "openai_compatible"
 
-// ProviderCustomHTTP 是用户自定义 HTTP 协议（请求模板 + 响应字段提取，无需改代码接入任意接口）。
+// ProviderCustomHTTP 是自定义 HTTP 协议（请求模板 + 响应字段提取，无需改代码接入任意接口）。
+// TTS 与 ASR 均统一走该协议；TTS 配置 ClonePath 后同时支持远端音色克隆上传。
 const ProviderCustomHTTP = "custom_http"
 
-// IsSiliconFlowBaseURL 判断网关地址是否指向硅基流动官方域名。
-func IsSiliconFlowBaseURL(baseURL string) bool {
-	u, err := url.Parse(strings.TrimSpace(baseURL))
-	if err != nil {
-		return false
-	}
-	host := strings.ToLower(u.Hostname())
-	return host == "api.siliconflow.cn" || strings.HasSuffix(host, ".siliconflow.cn")
-}
-
-// EffectiveProvider 归一协议标识：空值按 OpenAI 兼容处理；
-// 旧配置 provider=openai_compatible + 硅基流动地址视为 siliconflow（兼容历史行）。
-func EffectiveProvider(provider, baseURL string) string {
-	p := strings.ToLower(strings.TrimSpace(provider))
-	if p == "" {
-		p = ProviderOpenAICompatible
-	}
-	if p == ProviderOpenAICompatible && IsSiliconFlowBaseURL(baseURL) {
-		return ProviderSiliconFlow
-	}
-	return p
-}
-
-// NormalizeProvider 是写入管理面时的规整：TTS 的硅基流动旧行落库为 siliconflow。
-func NormalizeProvider(provider, baseURL string) string {
-	return EffectiveProvider(provider, baseURL)
-}
-
-// SupportsRemoteVoiceClone 判断协议是否支持把参考音频注册成远端克隆音色。
-func SupportsRemoteVoiceClone(provider, baseURL string) bool {
-	return HasCapability(CapabilitiesFor(KindTTS, provider, baseURL), CapabilityCloneRemote)
-}
-
-// SupportsVoiceClone 判断网关是否支持声音克隆：
-// 硅基流动（远端自定义音色）与本地 CosyVoice（zero-shot 参考音频）支持；
-// 其他 OpenAI 兼容网关仅能使用预置音色。
-func SupportsVoiceClone(provider, baseURL string) bool {
-	return CloneModeFor(KindTTS, provider, baseURL) != ""
-}
-
 // NewTTSProvider 从运行时配置构建 TTS 供应商。
+// 除零样本克隆（CosyVoice）外，所有 TTS 网关统一使用 custom_http 适配器；
+// 未配置 options 时按 OpenAI 语音风格默认模板（/v1/audio/speech，WAV 响应）执行。
 func NewTTSProvider(cfg *Config) tts.TTSProvider {
-	provider := EffectiveProvider(cfg.Provider, cfg.BaseURL)
-	if provider == ProviderCustomHTTP {
-		return tts.NewCustomHTTPProvider(tts.CustomHTTPConfig{
-			BaseURL:    cfg.BaseURL,
-			APIKey:     cfg.APIKey,
-			Model:      cfg.Model,
-			Voice:      cfg.Voice,
-			SampleRate: cfg.SampleRate,
-			Options:    cfg.Options,
-		})
-	}
+	provider := EffectiveProtocol(KindTTS, cfg.Provider, cfg.BaseURL)
 	if provider == ProviderCosyVoice {
 		return tts.NewCosyVoiceProvider(tts.CosyVoiceConfig{
 			BaseURL:    cfg.BaseURL,
@@ -98,15 +49,18 @@ func NewTTSProvider(cfg *Config) tts.TTSProvider {
 			SampleRate: cfg.SampleRate,
 		})
 	}
-	return tts.NewSiliconFlowProvider(tts.SiliconFlowConfig{
+	opts := cfg.Options
+	if opts == nil {
+		d := defaultTTSOptions()
+		opts = &d
+	}
+	return tts.NewCustomHTTPProvider(tts.CustomHTTPConfig{
 		BaseURL:    cfg.BaseURL,
 		APIKey:     cfg.APIKey,
 		Model:      cfg.Model,
 		Voice:      cfg.Voice,
 		SampleRate: cfg.SampleRate,
-		// 只有硅基流动官方协议支持 /v1/uploads/audio/voice；其他 OpenAI 兼容网关
-		// 仍走同一合成适配器，但不声称具备克隆能力，避免创建音色时误发上传请求。
-		VoiceClone: provider == ProviderSiliconFlow,
+		Options:    opts,
 	})
 }
 

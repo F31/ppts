@@ -8,6 +8,7 @@ import (
 
 	"github.com/F31/ppts/internal/config"
 	"github.com/F31/ppts/internal/integrations/asr"
+	"github.com/F31/ppts/internal/integrations/customhttp"
 	"github.com/F31/ppts/internal/tenant"
 )
 
@@ -69,13 +70,19 @@ func EnvFromEnv() Env {
 // SeedFromEnv 把环境变量配置幂等写入平台默认行：
 // 仅当平台租户在该 kind 下尚无任何网关时写入（名为 "env"，is_default=true）。
 // 已存在 DB 配置时以 DB 为准，env 不再覆盖。错误由调用方记录（不阻断启动）。
+// TTS/ASR 统一以 custom_http 协议落库（带默认请求映射），LLM 保持 openai_compatible。
 func SeedFromEnv(ctx context.Context, store Store, env Env) error {
 	if env.TTSProvider == "siliconflow" && env.TTSAPIKey != "" {
+		voice := strings.TrimSpace(env.TTSVoice)
+		if voice == "" {
+			voice = "FunAudioLLM/CosyVoice2-0.5B:alex"
+		}
+		opts := defaultTTSCloneOptions()
 		if err := seedKind(ctx, store, KindTTS, env.TTSAPIKey, &Gateway{
 			TenantID: PlatformTenantID, Name: "env", Kind: KindTTS,
-			Provider: ProviderSiliconFlow, BaseURL: defaultIfEmpty(env.TTSBaseURL, "https://api.siliconflow.cn"),
+			Provider: ProviderCustomHTTP, BaseURL: defaultIfEmpty(env.TTSBaseURL, "https://api.siliconflow.cn"),
 			Model: defaultIfEmpty(env.TTSModel, "FunAudioLLM/CosyVoice2-0.5B"),
-			Voice: env.TTSVoice, IsDefault: true, Enabled: true,
+			Voice: voice, Options: &opts, IsDefault: true, Enabled: true,
 		}); err != nil {
 			return err
 		}
@@ -99,7 +106,7 @@ func SeedFromEnv(ctx context.Context, store Store, env Env) error {
 	if asrKey == "" && env.TTSProvider == "siliconflow" && env.TTSAPIKey != "" {
 		asrKey = env.TTSAPIKey
 		if asrProvider == "" {
-			asrProvider = ProviderSiliconFlow
+			asrProvider = "siliconflow"
 		}
 		if asrBase == "" {
 			asrBase = env.TTSBaseURL
@@ -109,15 +116,17 @@ func SeedFromEnv(ctx context.Context, store Store, env Env) error {
 		if asrProvider == "" {
 			asrProvider = ProviderOpenAICompatible
 		}
-		if asrBase == "" && asrProvider == ProviderSiliconFlow {
+		if asrBase == "" && asrProvider == "siliconflow" {
 			asrBase = "https://api.siliconflow.cn"
 		}
 		if asrBase != "" {
+			opts := customhttp.DefaultASR()
 			if err := seedKind(ctx, store, KindASR, asrKey, &Gateway{
 				TenantID: PlatformTenantID, Name: "env", Kind: KindASR,
 				Provider:  NormalizeProviderForKind(KindASR, asrProvider, asrBase),
 				BaseURL:   strings.TrimRight(asrBase, "/"),
 				Model:     defaultIfEmpty(asrModel, asr.DefaultModel),
+				Options:   &opts,
 				IsDefault: true, Enabled: true,
 			}); err != nil {
 				return err

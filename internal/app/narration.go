@@ -745,7 +745,7 @@ func (h *NarrationHandler) synthesizeSegment(ctx context.Context, job *pipeline.
 			switch {
 			case target.RemoteVoiceID != "":
 				if !tts.SupportsRemoteVoiceCloneOf(provider) {
-					return failStep(errors.New("narration: configured TTS gateway does not support cloned voices (select a SiliconFlow or CosyVoice gateway)"))
+					return failStep(errors.New("narration: configured TTS gateway does not support cloned voices (select a CosyVoice gateway or configure clone upload on a custom_http gateway)"))
 				}
 				request.VoiceID = target.RemoteVoiceID
 			case target.Reference != nil:

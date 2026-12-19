@@ -11,7 +11,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/F31/ppts/internal/gateway"
 	"github.com/F31/ppts/internal/integrations/customhttp"
@@ -114,61 +113,47 @@ func TestVoiceCloneTranscribeRejectsEmptySample(t *testing.T) {
 	}
 }
 
-func TestTranscribeSampleReturnsFastFallbackWhilePrimaryHangs(t *testing.T) {
-	primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.Copy(io.Discard, r.Body)
-		select {
-		case <-r.Context().Done():
-		case <-time.After(3 * time.Second):
-		}
-	}))
-	defer primary.Close()
-	fallback := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+func TestTranscribeSampleUsesIndependentASRGateway(t *testing.T) {
+	var calls int
+	asrSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"text":"来自兜底网关"}`))
+		_, _ = w.Write([]byte(`{"text":"来自独立识别网关"}`))
 	}))
-	defer fallback.Close()
+	defer asrSrv.Close()
+	ttsSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("TTS gateway must never be called for transcription")
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer ttsSrv.Close()
 	store := &transcribeGatewayStore{
 		fakeGatewayStore: newFakeGatewayStore(),
 		cfgs: map[gateway.Kind]*gateway.Config{
-			gateway.KindTTS: {Provider: "siliconflow", BaseURL: primary.URL, APIKey: "k-primary"},
-			gateway.KindLLM: {BaseURL: fallback.URL, APIKey: "k-fallback"},
+			gateway.KindASR: {Name: "asr", Provider: gateway.ProviderCustomHTTP, BaseURL: asrSrv.URL, APIKey: "k-asr", Model: "asr-model"},
+			gateway.KindTTS: {Name: "tts", Provider: gateway.ProviderCustomHTTP, BaseURL: ttsSrv.URL, APIKey: "k-tts"},
 		},
 	}
 	deps := voiceCloneDeps{gateways: store}
-	start := time.Now()
 	text, err := deps.transcribeSample(context.Background(), "t1", []byte("audio"), "sample.wav", "audio/wav")
 	if err != nil {
 		t.Fatalf("transcribeSample err = %v", err)
 	}
-	if text != "来自兜底网关" {
-		t.Fatalf("text = %q", text)
-	}
-	if elapsed := time.Since(start); elapsed > 2*time.Second {
-		t.Fatalf("fallback success should not wait for hanging primary, elapsed=%v", elapsed)
+	if text != "来自独立识别网关" || calls != 1 {
+		t.Fatalf("text=%q calls=%d", text, calls)
 	}
 }
 
-func TestTranscribeSamplePrefersPrimaryError(t *testing.T) {
-	primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Error(w, "primary boom", http.StatusInternalServerError)
-	}))
-	defer primary.Close()
-	fallback := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Error(w, "fallback boom", http.StatusInternalServerError)
-	}))
-	defer fallback.Close()
+func TestTranscribeSampleDoesNotBorrowTTSOrLLMGateway(t *testing.T) {
 	store := &transcribeGatewayStore{
 		fakeGatewayStore: newFakeGatewayStore(),
 		cfgs: map[gateway.Kind]*gateway.Config{
-			gateway.KindTTS: {Provider: "siliconflow", BaseURL: primary.URL, APIKey: "k-primary"},
-			gateway.KindLLM: {BaseURL: fallback.URL, APIKey: "k-fallback"},
+			gateway.KindTTS: {Provider: gateway.ProviderCustomHTTP, BaseURL: "https://tts.example", APIKey: "k-tts"},
+			gateway.KindLLM: {BaseURL: "https://llm.example", APIKey: "k-llm"},
 		},
 	}
 	deps := voiceCloneDeps{gateways: store}
-	_, err := deps.transcribeSample(context.Background(), "t1", []byte("audio"), "sample.wav", "audio/wav")
-	if err == nil || !strings.Contains(err.Error(), "primary boom") {
-		t.Fatalf("want primary error, got %v", err)
+	if _, err := deps.transcribeSample(context.Background(), "t1", []byte("audio"), "sample.wav", "audio/wav"); err == nil {
+		t.Fatal("no ASR gateway must fail instead of borrowing TTS/LLM credentials")
 	}
 }
 
@@ -176,36 +161,33 @@ func TestASRCandidateConfigs(t *testing.T) {
 	store := &transcribeGatewayStore{
 		fakeGatewayStore: newFakeGatewayStore(),
 		cfgs: map[gateway.Kind]*gateway.Config{
-			// 本地 CosyVoice 协议不支持 OpenAI 转写接口，应跳过。
+			// 只有 TTS / LLM 时不再借用其凭据做转写。
 			gateway.KindTTS: {Provider: gateway.ProviderCosyVoice, BaseURL: "http://127.0.0.1:50000", APIKey: "x"},
 			gateway.KindLLM: {BaseURL: "https://llm.example.com", APIKey: "k-llm"},
 		},
 	}
+	if got := asrCandidateConfigs(context.Background(), store, "t1"); len(got) != 0 {
+		t.Fatalf("TTS/LLM must not become ASR candidates, got %+v", got)
+	}
+
+	// 独立 ASR 网关存在时只返回它，并尊重其模型与自定义模板。
+	store.cfgs[gateway.KindASR] = &gateway.Config{
+		Name: "asr", Provider: gateway.ProviderCustomHTTP, BaseURL: "https://asr.example.com",
+		APIKey: "k-asr", Model: "custom/asr",
+	}
 	got := asrCandidateConfigs(context.Background(), store, "t1")
-	if len(got) != 1 || got[0].BaseURL != "https://llm.example.com" || got[0].APIKey != "k-llm" {
-		t.Fatalf("cosyvoice tts should be skipped, got %+v", got)
+	if len(got) != 1 || got[0].BaseURL != "https://asr.example.com" || got[0].APIKey != "k-asr" || got[0].Model != "custom/asr" {
+		t.Fatalf("ASR candidates = %+v", got)
 	}
-
-	// OpenAI 兼容 TTS 与 LLM 同源同 key 时去重，只保留 TTS 一个候选。
-	store.cfgs[gateway.KindTTS] = &gateway.Config{Provider: "openai_compatible", BaseURL: "https://api.siliconflow.cn", APIKey: "k-sf"}
-	store.cfgs[gateway.KindLLM] = &gateway.Config{BaseURL: "https://api.siliconflow.cn", APIKey: "k-sf"}
-	got = asrCandidateConfigs(context.Background(), store, "t1")
-	if len(got) != 1 || got[0].APIKey != "k-sf" {
-		t.Fatalf("same base+key should dedupe, got %+v", got)
-	}
-
-	// 不同 key 时 TTS 优先、LLM 兜底。
-	store.cfgs[gateway.KindLLM] = &gateway.Config{BaseURL: "https://api.siliconflow.cn", APIKey: "k-other"}
-	got = asrCandidateConfigs(context.Background(), store, "t1")
-	if len(got) != 2 || got[0].APIKey != "k-sf" || got[1].APIKey != "k-other" {
-		t.Fatalf("expected TTS then LLM, got %+v", got)
+	if got[0].Options == nil || got[0].Options.Path != "/v1/audio/transcriptions" {
+		t.Fatalf("ASR default options not applied: %+v", got[0].Options)
 	}
 }
 
 func TestASRCandidatePrefersIndependentASRGateway(t *testing.T) {
 	store := &transcribeGatewayStore{fakeGatewayStore: newFakeGatewayStore(), cfgs: map[gateway.Kind]*gateway.Config{
-		gateway.KindASR: {Name: "asr", Provider: gateway.ProviderSiliconFlow, BaseURL: "https://asr.example.com", APIKey: "sk-asr", Model: "custom/asr-model"},
-		gateway.KindTTS: {Name: "tts", Provider: gateway.ProviderSiliconFlow, BaseURL: "https://tts.example.com", APIKey: "sk-tts", Model: "tts-model"},
+		gateway.KindASR: {Name: "asr", Provider: gateway.ProviderCustomHTTP, BaseURL: "https://asr.example.com", APIKey: "sk-asr", Model: "custom/asr-model", Options: &customhttp.Config{Path: "/v1/audio/transcriptions", RequestTemplate: `{"model":"{{model}}"}`, ResponsePath: "text"}},
+		gateway.KindTTS: {Name: "tts", Provider: gateway.ProviderCustomHTTP, BaseURL: "https://tts.example.com", APIKey: "sk-tts", Model: "tts-model"},
 		gateway.KindLLM: {Name: "llm", Provider: gateway.ProviderOpenAICompatible, BaseURL: "https://llm.example.com", APIKey: "sk-llm", Model: "llm-model"},
 	}}
 	cfgs := asrCandidateConfigs(context.Background(), store, "tenant-1")
@@ -274,7 +256,7 @@ func TestASRCandidateCustomHTTPGateway(t *testing.T) {
 		t.Fatalf("request path=%q auth=%q model=%q field=%q file=%q", gotPath, gotAuth, gotModel, gotFileField, gotFile)
 	}
 
-	// 旧回退路径也必须跳过 custom_http TTS（不会把自定义合成接口当转写接口调用）。
+	// 只有自定义 TTS 时不会把合成接口当转写接口调用。
 	fallbackOnly := &transcribeGatewayStore{
 		fakeGatewayStore: newFakeGatewayStore(),
 		cfgs: map[gateway.Kind]*gateway.Config{

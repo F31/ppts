@@ -35,41 +35,24 @@ export function isLoopbackBaseURL(baseUrl: string): boolean {
 }
 
 /**
- * 归一 TTS 网关的协议标识：空值按 openai_compatible；旧行
- * provider=openai_compatible 且地址是硅基流动官方域名视为 siliconflow。
- * 与后端 gateway.EffectiveProvider 保持一致。
- */
-export function effectiveGatewayProvider(gw: { provider?: string; baseUrl?: string }): string {
-  const provider = String(gw.provider ?? '').trim().toLowerCase() || 'openai_compatible';
-  if (provider === 'openai_compatible') {
-    try {
-      const host = new URL(String(gw.baseUrl ?? '').trim()).hostname.toLowerCase();
-      if (host === 'api.siliconflow.cn' || host.endsWith('.siliconflow.cn')) return 'siliconflow';
-    } catch {
-      // 非法 URL 按原 provider 处理，由后端校验拒绝。
-    }
-  }
-  return provider;
-}
-
-/**
  * 该 TTS 网关是否支持声音克隆。
- * 优先采用后端协议注册表下发的 capabilities（voice_clone.remote / voice_clone.reference），
- * 旧后端缺省时回退到 provider 归一规则：硅基流动（远端自定义音色）或自建 CosyVoice（零样本）。
+ * 优先采用后端协议注册表下发的 capabilities（custom_http 配置 ClonePath 时后端会下发
+ * voice_clone.remote；CosyVoice 下发 voice_clone.reference）。旧后端缺省 capabilities 时
+ * 仅 CosyVoice 视为零样本克隆。
  */
 export function gatewaySupportsVoiceClone(gw: { kind?: string; provider?: string; baseUrl?: string; capabilities?: string[] }): boolean {
-  if (gw.kind !== 'tts') return false;
+  if (gw.kind && gw.kind !== 'tts') return false;
   if (Array.isArray(gw.capabilities) && gw.capabilities.length > 0) {
     return gw.capabilities.includes('voice_clone.remote') || gw.capabilities.includes('voice_clone.reference');
   }
-  const provider = effectiveGatewayProvider(gw);
-  return provider === 'siliconflow' || provider === 'cosyvoice';
+  return String(gw.provider ?? '').trim().toLowerCase() === 'cosyvoice';
 }
 
-/** 统一取展示用协议标识：后端已下发 protocol 时直接使用，否则按类别归一。 */
+/** 统一取展示用协议标识：后端已下发 protocol 时直接使用，否则按类别归一（与后端 EffectiveProtocol 一致）。 */
 export function effectiveGatewayProtocol(gw: { kind?: string; provider?: string; baseUrl?: string; protocol?: string }): string {
   if (gw.protocol) return gw.protocol;
-  if (gw.kind === 'tts' || gw.kind === 'asr') return effectiveGatewayProvider(gw);
+  if (gw.kind === 'tts') return String(gw.provider ?? '').trim().toLowerCase() === 'cosyvoice' ? 'cosyvoice' : 'custom_http';
+  if (gw.kind === 'asr') return 'custom_http';
   return 'openai_compatible';
 }
 

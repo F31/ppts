@@ -15,8 +15,8 @@ import (
 
 func TestProtocolCatalogAndCapabilities(t *testing.T) {
 	catalog := ProtocolCatalog()
-	if len(catalog) < 6 {
-		t.Fatalf("catalog entries = %d, want >= 6", len(catalog))
+	if len(catalog) < 4 {
+		t.Fatalf("catalog entries = %d, want >= 4", len(catalog))
 	}
 	kinds := map[Kind]int{}
 	for _, p := range catalog {
@@ -31,36 +31,41 @@ func TestProtocolCatalogAndCapabilities(t *testing.T) {
 		}
 	}
 
-	// TTS：旧 openai_compatible + 硅基流动地址必须归一到 siliconflow（兼容历史行）。
-	if got := EffectiveProtocol(KindTTS, "", "https://api.siliconflow.cn"); got != ProviderSiliconFlow {
+	// TTS：除 CosyVoice 零样本外的网关统一为 custom_http；配置 ClonePath 才具备远端克隆能力。
+	if got := EffectiveProtocol(KindTTS, "", "https://api.siliconflow.cn"); got != ProviderCustomHTTP {
+		t.Fatalf("empty tts protocol = %q", got)
+	}
+	if got := EffectiveProtocol(KindTTS, "openai_compatible", "https://api.example.com"); got != ProviderCustomHTTP {
 		t.Fatalf("legacy tts protocol = %q", got)
 	}
-	if CloneModeFor(KindTTS, ProviderSiliconFlow, "https://api.siliconflow.cn") != "remote" {
-		t.Fatal("siliconflow should support remote clone")
+	if CloneModeFor(KindTTS, ProviderCustomHTTP, "https://api.siliconflow.cn") != "" {
+		t.Fatal("custom_http without ClonePath must not claim clone")
+	}
+	cloneOpts := customhttp.DefaultTTS()
+	cloneOpts.ClonePath = "/v1/uploads/audio/voice"
+	if CloneModeForConfig(KindTTS, ProviderCustomHTTP, "https://api.siliconflow.cn", &cloneOpts) != "remote" {
+		t.Fatal("custom_http with ClonePath should support remote clone")
 	}
 	if CloneModeFor(KindTTS, ProviderCosyVoice, "http://127.0.0.1:50000") != "zero_shot" {
 		t.Fatal("cosyvoice should support zero-shot reference")
 	}
-	if CloneModeFor(KindTTS, ProviderOpenAICompatible, "https://api.example.com") != "" {
-		t.Fatal("generic openai compatible must not claim clone")
-	}
 	if HasCapability(CapabilitiesFor(KindTTS, ProviderOpenAICompatible, "https://api.example.com"), CapabilityCloneRemote) {
-		t.Fatal("generic openai compatible must not expose clone capability")
+		t.Fatal("generic tts gateway must not expose clone capability without ClonePath")
 	}
 
-	// ASR：独立类别，硅基流动域名归一到 siliconflow，带模型默认模板。
-	if got := EffectiveProtocol(KindASR, "", "https://api.siliconflow.cn"); got != ProviderSiliconFlow {
+	// ASR：统一 custom_http，带默认转写模板与转写能力。
+	if got := EffectiveProtocol(KindASR, "", "https://api.siliconflow.cn"); got != ProviderCustomHTTP {
 		t.Fatalf("asr protocol = %q", got)
 	}
-	if CloneModeFor(KindASR, ProviderSiliconFlow, "https://api.siliconflow.cn") != "" {
+	if CloneModeFor(KindASR, ProviderCustomHTTP, "https://api.siliconflow.cn") != "" {
 		t.Fatal("asr must not claim tts clone capability")
 	}
-	if !HasCapability(CapabilitiesFor(KindASR, ProviderSiliconFlow, "https://api.siliconflow.cn"), CapabilityTranscribe) {
+	if !HasCapability(CapabilitiesFor(KindASR, ProviderCustomHTTP, "https://api.siliconflow.cn"), CapabilityTranscribe) {
 		t.Fatal("asr gateway must declare transcription capability")
 	}
-	desc, ok := LookupProtocol(KindASR, ProviderSiliconFlow)
-	if !ok || desc.Defaults.Model == "" || desc.Defaults.BaseURL == "" {
-		t.Fatalf("asr siliconflow descriptor = %+v ok=%v", desc, ok)
+	desc, ok := LookupProtocol(KindASR, ProviderCustomHTTP)
+	if !ok || desc.Defaults.Options == nil || desc.Defaults.Options.Path == "" {
+		t.Fatalf("asr custom_http descriptor = %+v ok=%v", desc, ok)
 	}
 
 	// LLM：OpenAI 兼容协议，声明的能力应包含视觉。
@@ -103,7 +108,7 @@ func TestProbeASRClassifiesSuccessAndCredentials(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	cfg := &Config{Kind: KindASR, Provider: ProviderSiliconFlow, BaseURL: srv.URL, APIKey: "sk-asr", Model: "FunAudioLLM/SenseVoiceSmall"}
+	cfg := &Config{Kind: KindASR, Provider: ProviderCustomHTTP, BaseURL: srv.URL, APIKey: "sk-asr", Model: "FunAudioLLM/SenseVoiceSmall"}
 	if _, err := Probe(context.Background(), cfg); err != nil {
 		t.Fatalf("probe asr failed: %v", err)
 	}
@@ -172,12 +177,12 @@ func TestCustomHTTPProtocolAndOptions(t *testing.T) {
 		t.Fatal("custom asr must declare transcribe capability")
 	}
 
-	// 非 custom_http 协议不接受非空 options。
+	// 非 custom_http 协议不接受非空 options（CosyVoice 为内置零样本协议）。
 	bad := &customhttp.Config{Path: "/x"}
-	if opts, err := PrepareProtocolOptions(KindTTS, ProviderSiliconFlow, "https://api.siliconflow.cn", bad); err == nil || opts != nil {
+	if opts, err := PrepareProtocolOptions(KindTTS, ProviderCosyVoice, "http://127.0.0.1:50000", bad); err == nil || opts != nil {
 		t.Fatalf("non-custom options should be rejected: opts=%+v err=%v", opts, err)
 	}
-	if opts, err := PrepareProtocolOptions(KindTTS, ProviderSiliconFlow, "https://api.siliconflow.cn", nil); err != nil || opts != nil {
+	if opts, err := PrepareProtocolOptions(KindTTS, ProviderCosyVoice, "http://127.0.0.1:50000", nil); err != nil || opts != nil {
 		t.Fatalf("nil options for builtin protocol should be fine: opts=%+v err=%v", opts, err)
 	}
 
@@ -236,6 +241,31 @@ func TestCustomHTTPProtocolAndOptions(t *testing.T) {
 	asrProvider, err := NewASRProvider(&Config{Kind: KindASR, Provider: ProviderCustomHTTP, BaseURL: "https://asr.example", Model: "m", Options: asrOpts})
 	if err != nil || asrProvider == nil {
 		t.Fatalf("custom asr provider = %v err=%v", asrProvider, err)
+	}
+}
+
+func TestPrepareProtocolOptionsCloneMapping(t *testing.T) {
+	opts, err := PrepareProtocolOptions(KindTTS, ProviderCustomHTTP, "https://sf.example", &customhttp.Config{
+		ClonePath: "/v1/uploads/audio/voice",
+	})
+	if err != nil {
+		t.Fatalf("prepare clone options: %v", err)
+	}
+	if opts.CloneRequestTemplate == "" || opts.CloneFileField != "file" || opts.CloneMethod != "POST" {
+		t.Fatalf("clone defaults missing: %+v", opts)
+	}
+	if got := CloneModeForConfig(KindTTS, ProviderCustomHTTP, "https://sf.example", opts); got != "remote" {
+		t.Fatalf("clone mode = %q, want remote", got)
+	}
+	if _, err := PrepareProtocolOptions(KindTTS, ProviderCustomHTTP, "https://sf.example", &customhttp.Config{
+		ClonePath: "/v1/uploads/audio/voice", CloneRequestTemplate: `{"x":"{{bogus}}"}`,
+	}); err == nil || !strings.Contains(err.Error(), "bogus") {
+		t.Fatalf("clone template bad placeholder err = %v", err)
+	}
+	if _, err := PrepareProtocolOptions(KindTTS, ProviderCustomHTTP, "https://sf.example", &customhttp.Config{
+		CloneRequestTemplate: `{"model":"{{model}}"}`,
+	}); err == nil {
+		t.Fatal("clone fields without clonePath should be rejected")
 	}
 }
 

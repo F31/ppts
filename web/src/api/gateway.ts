@@ -22,6 +22,12 @@ export type GatewayOptions = {
   responseType?: string;
   responsePath?: string;
   timeoutSeconds?: number;
+  // 远端音色克隆上传配置（TTS 配置 clonePath 后支持克隆）
+  clonePath?: string;
+  cloneMethod?: string;
+  cloneRequestTemplate?: string;
+  cloneFileField?: string;
+  cloneResponsePath?: string;
 };
 
 export type ModelGateway = {

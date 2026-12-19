@@ -136,7 +136,7 @@ func newGatewayView(gw *gateway.Gateway, source string) *gatewayView {
 		Gateway:      gw,
 		Source:       source,
 		Protocol:     gateway.EffectiveProtocol(gw.Kind, gw.Provider, gw.BaseURL),
-		Capabilities: gateway.CapabilitiesFor(gw.Kind, gw.Provider, gw.BaseURL),
+		Capabilities: gateway.CapabilitiesForConfig(gw.Kind, gw.Provider, gw.BaseURL, gw.Options),
 	}
 }
 
@@ -276,12 +276,22 @@ func (h *GatewayHandler) update(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"code":"internal","message":"failed to load gateway"}`, http.StatusInternalServerError)
 		return
 	}
-	nextProvider := gateway.NormalizeProviderForKind(kind, valueOr(req.Provider, cur.Provider), valueOr(req.BaseURL, cur.BaseURL))
+	// 切换类别（tts<->llm）且未显式提交 provider 时，旧类别的协议标识（如 tts 的
+	// custom_http / cosyvoice）不能直接套到新类别上：回落到目标类别的默认协议。
+	nextProviderInput := valueOr(req.Provider, cur.Provider)
+	if strings.TrimSpace(req.Provider) == "" && oldKind != kind && gateway.ValidateProtocolInput(kind, nextProviderInput) != nil {
+		nextProviderInput = ""
+	}
+	if err := gateway.ValidateProtocolInput(kind, nextProviderInput); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"code": "invalid", "message": err.Error()})
+		return
+	}
+	nextProvider := gateway.NormalizeProviderForKind(kind, nextProviderInput, valueOr(req.BaseURL, cur.BaseURL))
 	var reqOptions *customhttp.Config
 	if req.Options != nil {
 		reqOptions = req.Options
-	} else if nextProvider == gateway.ProviderCustomHTTP {
-		// 未提交 options 时保留原配置（custom_http 网关只改名称/超时等不会丢映射）。
+	} else if oldKind == kind && nextProvider == gateway.ProviderCustomHTTP {
+		// 同类更新且未提交 options 时保留原配置（custom_http 网关只改名称/超时等不会丢映射）。
 		reqOptions = cur.Options
 	}
 	opts, err := gateway.PrepareProtocolOptions(kind, nextProvider, valueOr(req.BaseURL, cur.BaseURL), reqOptions)
@@ -507,11 +517,9 @@ func buildGateway(tenantID string, req *gatewayRequest) (*gateway.Gateway, error
 		return nil, errors.New("model is required")
 	}
 	provider := strings.TrimSpace(req.Provider)
-	if provider == "" {
-		provider = gateway.ProviderOpenAICompatible
+	if err := gateway.ValidateProtocolInput(kind, provider); err != nil {
+		return nil, err
 	}
-	// 按类别与协议归一：TTS/ASR 的硅基流动官方地址归一为 siliconflow，
-	// 使运行时按协议目录启用对应能力（克隆上传 / 独立识别模型）。
 	provider = gateway.NormalizeProviderForKind(kind, provider, strings.TrimRight(baseURL, "/"))
 	opts, err := gateway.PrepareProtocolOptions(kind, provider, strings.TrimRight(baseURL, "/"), req.Options)
 	if err != nil {

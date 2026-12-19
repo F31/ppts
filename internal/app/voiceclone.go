@@ -41,13 +41,13 @@ type VoiceClone struct {
 	Model       string `json:"model"`
 	RefText     string `json:"refText"`
 	SampleKey   string `json:"sampleKey"`
-	// RemoteVoiceID 是供应商侧已注册的克隆音色 ID（如 SiliconFlow 的 speech:... uri）；
+	// RemoteVoiceID 是供应商侧已注册的克隆音色 ID（远端克隆协议返回的 voice id）；
 	// 为空表示本地 CosyVoice 零样本模式（每次合成注入参考音频）。
 	RemoteVoiceID string `json:"remoteVoiceId,omitempty"`
 	// GatewayName 是创建/试听该克隆音色绑定的 TTS 网关名（为空表示历史数据或测试替身，
 	// 按 Model / 默认 TTS 网关解析）；切换默认网关不影响已绑定音色。
 	GatewayName string `json:"gatewayName,omitempty"`
-	// Protocol 是创建时的协议快照（如 siliconflow / cosyvoice），用于校验绑定网关仍兼容该克隆方式。
+	// Protocol 是创建时的协议快照（custom_http / cosyvoice），用于校验绑定网关仍兼容该克隆方式。
 	Protocol   string           `json:"protocol,omitempty"`
 	Status     VoiceCloneStatus `json:"status"`
 	UsageCount int              `json:"usageCount"`

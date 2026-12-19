@@ -52,6 +52,7 @@ func (f *fakeGatewayStore) ResolveNamed(_ context.Context, tenantID, name string
 	return &gateway.Config{
 		Name: g.Name, Kind: g.Kind, Provider: g.Provider, BaseURL: g.BaseURL, APIKey: "secret",
 		Model: g.Model, VisionModel: g.VisionModel, Voice: g.Voice, SampleRate: g.SampleRate, Version: g.Version,
+		Options: g.Options,
 	}, nil
 }
 
@@ -471,24 +472,24 @@ func TestGatewayCatalogAndASRGateway(t *testing.T) {
 	}
 	foundASR := false
 	for _, p := range cat.Protocols {
-		if p.Kind == gateway.KindASR && p.ID == gateway.ProviderSiliconFlow {
+		if p.Kind == gateway.KindASR && p.ID == gateway.ProviderCustomHTTP {
 			foundASR = true
 			if len(p.Capabilities) != 1 || p.Capabilities[0] != gateway.CapabilityTranscribe {
 				t.Fatalf("asr capabilities = %+v", p.Capabilities)
 			}
-			if p.Defaults.Model == "" || p.Defaults.BaseURL == "" {
+			if p.Defaults.Options == nil || p.Defaults.Options.Path == "" {
 				t.Fatalf("asr defaults empty: %+v", p.Defaults)
 			}
 		}
 	}
 	if !foundASR {
-		t.Fatalf("catalog missing asr siliconflow protocol: %+v", cat.Protocols)
+		t.Fatalf("catalog missing asr custom_http protocol: %+v", cat.Protocols)
 	}
 	if len(cat.Kinds) != 3 {
 		t.Fatalf("catalog kinds = %+v", cat.Kinds)
 	}
 
-	// 类型校验接受 asr，且硅基流动地址归一为 siliconflow、下发能力清单。
+	// 类型校验接受 asr：历史未指定协议/地址统一归一为 custom_http 并下发默认转写模板与能力清单。
 	rec = gwDo(t, h, "POST", "/api/model-gateways", `{"kind":"asr","name":"asr1","baseUrl":"https://api.siliconflow.cn","apiKey":"sk-asr","model":"FunAudioLLM/SenseVoiceSmall","isDefault":true}`)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("create asr status = %d body=%s", rec.Code, rec.Body.String())
@@ -504,8 +505,8 @@ func TestGatewayCatalogAndASRGateway(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
 		t.Fatal(err)
 	}
-	if created.Gateway.Kind != "asr" || created.Gateway.Provider != gateway.ProviderSiliconFlow ||
-		created.Gateway.Protocol != gateway.ProviderSiliconFlow {
+	if created.Gateway.Kind != "asr" || created.Gateway.Provider != gateway.ProviderCustomHTTP ||
+		created.Gateway.Protocol != gateway.ProviderCustomHTTP {
 		t.Fatalf("created asr gateway = %+v", created.Gateway)
 	}
 	if len(created.Gateway.Capabilities) != 1 || created.Gateway.Capabilities[0] != gateway.CapabilityTranscribe {
@@ -527,7 +528,7 @@ func TestGatewayCatalogAndASRGateway(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(listed.Gateways) != 1 || listed.Gateways[0].Name != "asr1" ||
-		listed.Gateways[0].Protocol != gateway.ProviderSiliconFlow ||
+		listed.Gateways[0].Protocol != gateway.ProviderCustomHTTP ||
 		len(listed.Gateways[0].Capabilities) != 1 {
 		t.Fatalf("listed asr gateways = %+v", listed.Gateways)
 	}
@@ -568,6 +569,25 @@ func TestGatewayCustomHTTPProtocolOptions(t *testing.T) {
 		t.Fatalf("created custom tts = %+v options=%+v", created.Gateway, created.Gateway.Options)
 	}
 
+	// 配置克隆路径后，响应能力清单动态包含 voice_clone.remote。
+	rec = gwDo(t, h, "POST", "/api/model-gateways", `{"kind":"tts","name":"clone-tts","provider":"custom_http","baseUrl":"https://sf.example","apiKey":"sk-c","model":"m","options":{"clonePath":"/v1/uploads/audio/voice"}}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create clone tts = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var cloneCreated customView
+	if err := json.Unmarshal(rec.Body.Bytes(), &cloneCreated); err != nil {
+		t.Fatal(err)
+	}
+	hasRemote := false
+	for _, cp := range cloneCreated.Gateway.Capabilities {
+		if cp == string(gateway.CapabilityCloneRemote) {
+			hasRemote = true
+		}
+	}
+	if !hasRemote || cloneCreated.Gateway.Options == nil || cloneCreated.Gateway.Options.ClonePath == "" {
+		t.Fatalf("clone tts capabilities/options = %+v / %+v", cloneCreated.Gateway.Capabilities, cloneCreated.Gateway.Options)
+	}
+
 	// 模板占位符非法必须 400（且 JSON 错误体不会被引号破坏）。
 	rec = gwDo(t, h, "POST", "/api/model-gateways", `{"kind":"tts","name":"bad","provider":"custom_http","baseUrl":"https://tts.example","model":"m","options":{"requestTemplate":"{\"input\":\"{{bogus}}\"}"}}`)
 	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "bogus") {
@@ -578,8 +598,8 @@ func TestGatewayCustomHTTPProtocolOptions(t *testing.T) {
 		t.Fatalf("error body invalid JSON: %v body=%s", err, rec.Body.String())
 	}
 
-	// 非 custom_http 协议携带 options 必须拒绝，避免配置被静默忽略。
-	rec = gwDo(t, h, "POST", "/api/model-gateways", `{"kind":"tts","name":"bad2","provider":"siliconflow","baseUrl":"https://api.siliconflow.cn","apiKey":"sk-x","model":"m","options":{"path":"/x"}}`)
+	// 非 custom_http 协议携带 options 必须拒绝，避免配置被静默忽略（CosyVoice 为零样本内置协议）。
+	rec = gwDo(t, h, "POST", "/api/model-gateways", `{"kind":"tts","name":"bad2","provider":"cosyvoice","baseUrl":"http://127.0.0.1:50000","apiKey":"sk-x","model":"m","options":{"path":"/x"}}`)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("options on builtin protocol = %d body=%s", rec.Code, rec.Body.String())
 	}

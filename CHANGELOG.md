@@ -1,5 +1,21 @@
 # 变更说明
 
+## v0.6.18
+
+协议收敛与声音克隆通用化：TTS / ASR 全部统一到 `custom_http` 协议，补齐远端克隆上传与分块，删除旧 SiliconFlow 适配器与全部旧兜底路径。
+
+### 新增与变化
+
+- `customhttp.Config` 扩展远端克隆上传配置：`clonePath` / `cloneMethod`（POST/PUT/PATCH）/ `cloneRequestTemplate` / `cloneFileField` / `cloneResponsePath`，新增 `RenderFields`（有序表单字段）与 `WithCloneDefaults`；模板与路径校验同步收紧。
+- TTS `custom_http` 适配器支持远端音色克隆（`CloneVoice` 按模板渲染 multipart 表单并上传参考音频、按响应路径提取音色 ID）与本机回环地址自动分块（100 字/块，WAV 拼接）；默认请求模板包含 `speed` 占位符，试听语速透传上游。
+- 协议目录收敛为 4 项：TTS `cosyvoice` / `custom_http`、ASR `custom_http`、LLM `openai_compatible`；`EffectiveProtocol` 不再按域名判定，删除 `ProviderSiliconFlow` / `IsSiliconFlowBaseURL` / `EffectiveProvider` / `NormalizeProvider` / `SupportsVoiceClone` 等旧兼容层；新增 `ValidateProtocolInput` 校验管理面输入。
+- 能力判定改为 `CapabilitiesForConfig` / `CloneModeForConfig`：TTS `custom_http` 配置 `clonePath` 才声明 `voice_clone.remote`，API 按实际 options 下发能力与克隆模式。
+- 删除旧 TTS SiliconFlow 适配器（`siliconflow.go` 及测试，WAV 工具抽到 `wav.go`）与 ASR 旧 OpenAI 兼容分支；ASR 统一走 `custom_http` 模板。
+- 删除参考文本转写的 TTS → LLM 借用凭据兜底与历史网关归一；ASR 候选只解析独立 `kind=asr` 网关，空密钥仅允许显式配置 `options` 的网关。
+- 迁移 `0062_unify_custom_http_gateways.sql` / SQLite `0028_unify_custom_http_gateways.sql`：旧 `siliconflow` / `openai_compatible` 的 TTS、ASR 行改为 `custom_http` 并写入默认请求映射（TTS siliconflow 行带远端克隆配置并补默认音色）；回填 `voice_clones` 空绑定并归一协议快照。
+- 模型服务页移除旧协议选项，TTS `custom_http` 表单新增「远端音色克隆（可选）」配置区（上传路径、方法、音色 ID 字段路径、文件字段名、克隆表单模板）；更新中英文文案（1827 键对等）。
+- 克隆/试听未支持提示改为通用描述（CosyVoice 或配置了克隆上传路径的 `custom_http` 网关）。
+
 ## v0.6.17
 
 通用化再进一步：新增 `custom_http` 自定义 HTTP 协议适配器，零代码接入任意 TTS / ASR HTTP 接口。

@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -24,6 +25,21 @@ const (
 	FormatJSON      = "json"
 	FormatMultipart = "multipart"
 )
+
+// DefaultCloneTemplate 是远端音色克隆上传的默认表单字段模板。
+// 占位符：model / name / text / filename；文件本身通过 CloneFileField 单独上传。
+const DefaultCloneTemplate = `{"model":"{{model}}","customName":"{{name}}","text":"{{text}}"}`
+
+// 环境变量/模板占位符限制。
+const (
+	maxTemplateBytes = 64 << 10
+)
+
+// Field 是渲染后表单的一个有序字段（multipart 表单字段或查询参数）。
+type Field struct {
+	Key   string
+	Value string
+}
 
 // 响应提取方式。
 const (
@@ -64,6 +80,19 @@ type Config struct {
 	ResponsePath string `json:"responsePath,omitempty"`
 	// TimeoutSeconds 是单次请求超时（1-300 秒；0 使用适配器默认）。
 	TimeoutSeconds int `json:"timeoutSeconds,omitempty"`
+
+	// 以下为远端音色克隆上传配置（仅 TTS 使用）：配置了 ClonePath 表示支持声音克隆。
+	// ClonePath 是克隆上传接口路径（相对 BaseURL 或完整 URL）。
+	ClonePath string `json:"clonePath,omitempty"`
+	// CloneMethod 默认 POST；支持 POST / PUT / PATCH。
+	CloneMethod string `json:"cloneMethod,omitempty"`
+	// CloneRequestTemplate 是克隆请求的字段模板（multipart 表单字段），
+	// 支持 model / name / text / filename 占位符；响应中的音色 ID 由 CloneResponsePath 提取。
+	CloneRequestTemplate string `json:"cloneRequestTemplate,omitempty"`
+	// CloneFileField 是克隆上传文件的表单字段名（默认 file）。
+	CloneFileField string `json:"cloneFileField,omitempty"`
+	// CloneResponsePath 是克隆响应中音色 ID 的字段路径；为空时自动尝试 uri / id / data.uri / data.id。
+	CloneResponsePath string `json:"cloneResponsePath,omitempty"`
 }
 
 // DefaultTTS 返回 TTS 自定义 HTTP 的默认配置（OpenAI 语音风格，WAV 响应）。
@@ -72,7 +101,7 @@ func DefaultTTS() Config {
 		Path:            "/v1/audio/speech",
 		Method:          http.MethodPost,
 		RequestFormat:   FormatJSON,
-		RequestTemplate: `{"model":"{{model}}","input":"{{text}}","voice":"{{voice}}","response_format":"wav"}`,
+		RequestTemplate: `{"model":"{{model}}","input":"{{text}}","voice":"{{voice}}","response_format":"wav","speed":"{{speed}}"}`,
 		ResponseType:    ResponseBinary,
 	}
 }
@@ -134,11 +163,33 @@ func (c Config) WithDefaults(d Config) Config {
 	return out
 }
 
+// WithCloneDefaults 在启用了克隆（ClonePath 非空）时补齐克隆请求默认值。
+func (c Config) WithCloneDefaults() Config {
+	out := c
+	if strings.TrimSpace(out.ClonePath) == "" {
+		return out
+	}
+	if strings.TrimSpace(out.CloneMethod) == "" {
+		out.CloneMethod = http.MethodPost
+	} else {
+		out.CloneMethod = strings.ToUpper(strings.TrimSpace(out.CloneMethod))
+	}
+	if strings.TrimSpace(out.CloneRequestTemplate) == "" {
+		out.CloneRequestTemplate = DefaultCloneTemplate
+	}
+	if strings.TrimSpace(out.CloneFileField) == "" {
+		out.CloneFileField = "file"
+	}
+	return out
+}
+
 // IsZero 判断配置是否完全为空（用于区分「未配置 options」与「显式配置」）。
 func (c Config) IsZero() bool {
 	return c.Path == "" && c.Method == "" && c.AuthHeader == "" && c.AuthPrefix == "" &&
 		len(c.Headers) == 0 && c.RequestFormat == "" && c.RequestTemplate == "" &&
-		c.FileField == "" && c.ResponseType == "" && c.ResponsePath == "" && c.TimeoutSeconds == 0
+		c.FileField == "" && c.ResponseType == "" && c.ResponsePath == "" && c.TimeoutSeconds == 0 &&
+		c.ClonePath == "" && c.CloneMethod == "" && c.CloneRequestTemplate == "" &&
+		c.CloneFileField == "" && c.CloneResponsePath == ""
 }
 
 // AuthHeaderAndPrefix 返回实际发送鉴权所用的请求头名称与前缀。
@@ -241,6 +292,9 @@ func (c *Config) Validate() error {
 		}
 	}
 	if tpl := strings.TrimSpace(c.RequestTemplate); tpl != "" {
+		if len(tpl) > maxTemplateBytes {
+			return errors.New("请求体模板过大（超过 64 KiB）")
+		}
 		if _, err := parseTemplateObject(tpl); err != nil {
 			return err
 		}
@@ -250,6 +304,53 @@ func (c *Config) Validate() error {
 	}
 	if strings.ContainsAny(c.AuthPrefix, "\r\n") {
 		return errors.New("authPrefix 不能包含换行")
+	}
+	if err := c.validateClone(); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (c *Config) validateClone() error {
+	hasAnyClone := c.ClonePath != "" || c.CloneMethod != "" || c.CloneRequestTemplate != "" ||
+		c.CloneFileField != "" || c.CloneResponsePath != ""
+	if !hasAnyClone {
+		return nil
+	}
+	if strings.TrimSpace(c.ClonePath) == "" {
+		return errors.New("填写克隆相关字段时必须同时填写 clonePath")
+	}
+	if p := strings.TrimSpace(c.ClonePath); p != "" {
+		if strings.ContainsAny(p, " \t\r\n") {
+			return errors.New("克隆请求路径不能包含空白或换行")
+		}
+		if strings.Contains(p, "://") || strings.HasPrefix(p, "//") {
+			u, err := url.Parse(p)
+			if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+				return errors.New("克隆请求路径的完整 URL 必须是 http(s)://host/...")
+			}
+		}
+	}
+	switch strings.ToUpper(strings.TrimSpace(c.CloneMethod)) {
+	case "", http.MethodPost, http.MethodPut, http.MethodPatch:
+	default:
+		return errors.New("cloneMethod 仅支持 POST / PUT / PATCH")
+	}
+	if f := strings.TrimSpace(c.CloneFileField); f != "" && !fieldNameRe.MatchString(f) {
+		return fmt.Errorf("cloneFileField %q 只能包含字母、数字、下划线、点和连字符", f)
+	}
+	if tpl := strings.TrimSpace(c.CloneRequestTemplate); tpl != "" {
+		if len(tpl) > maxTemplateBytes {
+			return errors.New("克隆请求模板过大（超过 64 KiB）")
+		}
+		if _, err := parseTemplateObject(tpl); err != nil {
+			return err
+		}
+	}
+	if p := strings.TrimSpace(c.CloneResponsePath); p != "" {
+		if _, err := splitJSONPath(p); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -291,6 +392,46 @@ func Render(template string, vars map[string]any) ([]byte, error) {
 		return nil, err
 	}
 	return json.Marshal(rendered)
+}
+
+// RenderFields 把模板渲染为有序表单字段（multipart 上传等场景使用）。
+// 返回字段按名称排序，值为原始字符串；占位符整段替换时数字/布尔按字面量输出。
+func RenderFields(template string, vars map[string]any) ([]Field, error) {
+	raw, err := Render(template, vars)
+	if err != nil {
+		return nil, err
+	}
+	dec := json.NewDecoder(strings.NewReader(string(raw)))
+	dec.UseNumber()
+	var obj map[string]any
+	if err := dec.Decode(&obj); err != nil {
+		return nil, fmt.Errorf("custom_http form template decode: %w", err)
+	}
+	keys := make([]string, 0, len(obj))
+	for k := range obj {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	out := make([]Field, 0, len(keys))
+	for _, k := range keys {
+		switch v := obj[k].(type) {
+		case nil:
+			continue
+		case string:
+			out = append(out, Field{Key: k, Value: v})
+		case json.Number:
+			out = append(out, Field{Key: k, Value: v.String()})
+		case bool:
+			out = append(out, Field{Key: k, Value: strconv.FormatBool(v)})
+		default:
+			b, err := json.Marshal(v)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, Field{Key: k, Value: string(b)})
+		}
+	}
+	return out, nil
 }
 
 func parseTemplateObject(tpl string) (map[string]any, error) {
@@ -423,6 +564,11 @@ func ResolveURL(baseURL, path string) (string, error) {
 	}
 	if !strings.HasPrefix(path, "/") {
 		path = "/" + path
+	}
+	// 用户常把 BaseURL 写成 https://host/v1；此时模板路径仍以 /v1/ 开头，
+	// 直接相拼会得到 /v1/v1/...。只在两边都带 /v1 时去掉重复前缀。
+	if strings.HasSuffix(base, "/v1") && strings.HasPrefix(path, "/v1/") {
+		path = strings.TrimPrefix(path, "/v1")
 	}
 	return base + path, nil
 }

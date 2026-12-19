@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/F31/ppts/internal/integrations/customhttp"
@@ -156,5 +157,108 @@ func TestCustomHTTPProviderAllowsEmptyKeyAndClassifiesErrors(t *testing.T) {
 	pBad := NewCustomHTTPProvider(CustomHTTPConfig{BaseURL: bad.URL, Model: "m", Options: &customhttp.Config{Path: "/tts"}})
 	if _, err := pBad.Synthesize(context.Background(), SynthesisRequest{Text: "测试"}); err == nil || !strings.Contains(err.Error(), "WAV") {
 		t.Fatalf("non-wav response err = %v", err)
+	}
+}
+
+func TestCustomHTTPProviderCloneVoice(t *testing.T) {
+	var gotPath, gotAuth, gotModel, gotName, gotText, gotFile, gotContentType string
+	var gotAudio []byte
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		gotAuth = r.Header.Get("Authorization")
+		if err := r.ParseMultipartForm(4 << 20); err != nil {
+			t.Errorf("parse multipart: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		gotModel = r.FormValue("model")
+		gotName = r.FormValue("customName")
+		gotText = r.FormValue("text")
+		file, header, err := r.FormFile("file")
+		if err != nil {
+			t.Errorf("file field: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		defer file.Close()
+		gotFile = header.Filename
+		gotContentType = header.Header.Get("Content-Type")
+		gotAudio, _ = io.ReadAll(file)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"uri":"speech:ppts-test:abc"}`)
+	}))
+	defer srv.Close()
+
+	opts := &customhttp.Config{
+		Path:              "/v1/audio/speech",
+		ResponseType:      customhttp.ResponseBinary,
+		ClonePath:         "/v1/uploads/audio/voice",
+		CloneResponsePath: "uri",
+	}
+	p := NewCustomHTTPProvider(CustomHTTPConfig{BaseURL: srv.URL, APIKey: "sk-clone", Model: "FunAudioLLM/CosyVoice2-0.5B", Options: opts})
+	if !p.SupportsVoiceClone() {
+		t.Fatal("配置了 ClonePath 应声明支持远端克隆")
+	}
+	id, err := p.CloneVoice(context.Background(), VoiceCloneRequest{
+		Name: "我的声音", Text: "参考文本", Audio: []byte("RIFF-sample"), Filename: "sample.wav", ContentType: "audio/wav",
+	})
+	if err != nil {
+		t.Fatalf("CloneVoice: %v", err)
+	}
+	if id != "speech:ppts-test:abc" {
+		t.Fatalf("voice id = %q", id)
+	}
+	if gotPath != "/v1/uploads/audio/voice" || gotAuth != "Bearer sk-clone" {
+		t.Fatalf("clone request path=%q auth=%q", gotPath, gotAuth)
+	}
+	if gotModel != "FunAudioLLM/CosyVoice2-0.5B" || gotName != "我的声音" || gotText != "参考文本" {
+		t.Fatalf("clone fields model=%q name=%q text=%q", gotModel, gotName, gotText)
+	}
+	if gotFile != "sample.wav" || gotContentType != "audio/wav" || string(gotAudio) != "RIFF-sample" {
+		t.Fatalf("clone file name=%q ct=%q bytes=%q", gotFile, gotContentType, string(gotAudio))
+	}
+
+	noClone := NewCustomHTTPProvider(CustomHTTPConfig{BaseURL: srv.URL, Model: "m", Options: &customhttp.Config{Path: "/tts"}})
+	if noClone.SupportsVoiceClone() {
+		t.Fatal("未配置 ClonePath 不应声明支持克隆")
+	}
+	if _, err := noClone.CloneVoice(context.Background(), VoiceCloneRequest{Text: "x", Audio: []byte("a")}); err == nil {
+		t.Fatal("未配置克隆应报错")
+	}
+}
+
+func TestCustomHTTPProviderChunksOnLoopback(t *testing.T) {
+	var mu sync.Mutex
+	var inputs []string
+	wav := smallWAV(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Input string `json:"input"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		mu.Lock()
+		inputs = append(inputs, body.Input)
+		mu.Unlock()
+		_, _ = w.Write(wav)
+	}))
+	defer srv.Close()
+	p := NewCustomHTTPProvider(CustomHTTPConfig{BaseURL: srv.URL, Model: "local", Options: &customhttp.Config{Path: "/tts"}})
+	long := strings.Repeat("这一页介绍本地语音模型的接入方式与注意事项，讲稿需要被稳定合成。", 6)
+	res, err := p.Synthesize(context.Background(), SynthesisRequest{Text: long})
+	if err != nil {
+		t.Fatalf("synthesize: %v", err)
+	}
+	if len(inputs) < 2 {
+		t.Fatalf("本机回环长文本应分块合成，实际 %d 次请求", len(inputs))
+	}
+	if res.RealDurationMS < int64(len(inputs))*900 {
+		t.Fatalf("拼接后时长应随块数增长，duration=%d chunks=%d", res.RealDurationMS, len(inputs))
+	}
+	var joined strings.Builder
+	for _, in := range inputs {
+		joined.WriteString(in)
+	}
+	if joined.String() != long {
+		t.Fatal("分块合成文本拼接后与原文不一致")
 	}
 }

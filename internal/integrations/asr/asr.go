@@ -9,7 +9,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -20,8 +19,6 @@ import (
 	"net/textproto"
 	"path/filepath"
 	"regexp"
-	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -56,20 +53,21 @@ type Provider struct {
 }
 
 // NewOpenAICompatible 构造语音识别供应商。
-// 未配置 Options 时按 OpenAI 兼容协议要求 BaseURL 与 APIKey 必填；
-// 配置 Options 时按自定义 HTTP 模板执行，APIKey 可为空。
+// 协议统一为 custom_http：未配置 Options 时使用 OpenAI 兼容默认转写模板（要求 APIKey 必填）；
+// 显式配置 Options 时按自定义模板执行，APIKey 可为空（允许免鉴权的本机/内网服务）。
 func NewOpenAICompatible(cfg Config) (*Provider, error) {
 	base := strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
 	if base == "" {
 		return nil, errors.New("asr: base url is required")
 	}
-	var opts *customhttp.Config
+	explicit := cfg.Options != nil
+	merged := customhttp.DefaultASR()
 	if cfg.Options != nil {
-		merged := cfg.Options.WithDefaults(customhttp.DefaultASR())
-		opts = &merged
+		merged = cfg.Options.WithDefaults(merged)
 	}
+	opts := &merged
 	key := strings.TrimSpace(cfg.APIKey)
-	if key == "" && opts == nil {
+	if key == "" && !explicit {
 		return nil, errors.New("asr: api key is required")
 	}
 	model := strings.TrimSpace(cfg.Model)
@@ -79,7 +77,7 @@ func NewOpenAICompatible(cfg Config) (*Provider, error) {
 	client := cfg.Client
 	if client == nil {
 		timeout := cfg.Timeout
-		if timeout <= 0 && opts != nil && opts.TimeoutSeconds > 0 {
+		if timeout <= 0 && opts.TimeoutSeconds > 0 {
 			timeout = time.Duration(opts.TimeoutSeconds) * time.Second
 		}
 		if timeout <= 0 {
@@ -103,82 +101,13 @@ func NewOpenAICompatible(cfg Config) (*Provider, error) {
 	return &Provider{baseURL: base, apiKey: key, model: model, client: client, options: opts}, nil
 }
 
-// endpoint 拼 audio/transcriptions；base 末尾已带 /v1 时不再重复拼接。
-func (p *Provider) endpoint() string {
-	if strings.HasSuffix(p.baseURL, "/v1") {
-		return p.baseURL + "/audio/transcriptions"
-	}
-	return p.baseURL + "/v1/audio/transcriptions"
-}
-
 // Transcribe 上传音频并返回识别文本。filename/contentType 用于让上游判断容器格式。
 func (p *Provider) Transcribe(ctx context.Context, audio []byte, filename, contentType string) (string, error) {
 	if len(audio) == 0 {
 		return "", errors.New("asr: empty audio")
 	}
 	filename, contentType = normalizeUploadMeta(filename, contentType)
-	if p.options != nil {
-		return p.transcribeCustom(ctx, audio, filename, contentType)
-	}
-
-	// mime.FormatMediaType 会正确转义 filename 里的引号与反斜杠。
-	disposition := mime.FormatMediaType("form-data", map[string]string{
-		"name":     "file",
-		"filename": filename,
-	})
-	if disposition == "" {
-		disposition = `form-data; name="file"; filename="sample.webm"`
-	}
-
-	var buf bytes.Buffer
-	mw := multipart.NewWriter(&buf)
-	if err := mw.WriteField("model", p.model); err != nil {
-		return "", err
-	}
-	header := make(map[string][]string)
-	header["Content-Disposition"] = []string{disposition}
-	header["Content-Type"] = []string{contentType}
-	part, err := mw.CreatePart(header)
-	if err != nil {
-		return "", err
-	}
-	if _, err := part.Write(audio); err != nil {
-		return "", err
-	}
-	if err := mw.Close(); err != nil {
-		return "", err
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.endpoint(), &buf)
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("Authorization", "Bearer "+p.apiKey)
-	req.Header.Set("Content-Type", mw.FormDataContentType())
-	req.Header.Set("Accept", "application/json")
-	resp, err := p.client.Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		return "", err
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", fmt.Errorf("asr: upstream status %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
-	}
-	var out struct {
-		Text string `json:"text"`
-	}
-	if err := json.Unmarshal(body, &out); err != nil {
-		return "", fmt.Errorf("asr: decode response: %w", err)
-	}
-	text := cleanTranscript(out.Text)
-	if text == "" {
-		return "", errors.New("asr: empty transcript")
-	}
-	return text, nil
+	return p.transcribeCustom(ctx, audio, filename, contentType)
 }
 
 // transcribeCustom 按配置的自定义 HTTP 协议发起识别请求并提取文本。
@@ -202,12 +131,12 @@ func (p *Provider) transcribeCustom(ctx context.Context, audio []byte, filename,
 	case customhttp.FormatMultipart:
 		var buf bytes.Buffer
 		mw := multipart.NewWriter(&buf)
-		fields, err := renderFormFields(opts.RequestTemplate, vars)
+		fields, err := customhttp.RenderFields(opts.RequestTemplate, vars)
 		if err != nil {
 			return "", fmt.Errorf("asr: %w", err)
 		}
 		for _, field := range fields {
-			if err := mw.WriteField(field.key, field.value); err != nil {
+			if err := mw.WriteField(field.Key, field.Value); err != nil {
 				return "", err
 			}
 		}
@@ -277,50 +206,6 @@ func (p *Provider) transcribeCustom(ctx context.Context, audio []byte, filename,
 		return "", errors.New("asr: empty transcript")
 	}
 	return text, nil
-}
-
-type formField struct {
-	key   string
-	value string
-}
-
-// renderFormFields 把请求模板渲染为有序的 multipart 表单字段。
-func renderFormFields(template string, vars map[string]any) ([]formField, error) {
-	raw, err := customhttp.Render(template, vars)
-	if err != nil {
-		return nil, err
-	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.UseNumber()
-	var obj map[string]any
-	if err := dec.Decode(&obj); err != nil {
-		return nil, fmt.Errorf("custom_http form template decode: %w", err)
-	}
-	keys := make([]string, 0, len(obj))
-	for k := range obj {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	out := make([]formField, 0, len(keys))
-	for _, k := range keys {
-		switch v := obj[k].(type) {
-		case nil:
-			continue
-		case string:
-			out = append(out, formField{key: k, value: v})
-		case json.Number:
-			out = append(out, formField{key: k, value: v.String()})
-		case bool:
-			out = append(out, formField{key: k, value: strconv.FormatBool(v)})
-		default:
-			b, err := json.Marshal(v)
-			if err != nil {
-				return nil, err
-			}
-			out = append(out, formField{key: k, value: string(b)})
-		}
-	}
-	return out, nil
 }
 
 func normalizeUploadMeta(filename, contentType string) (string, string) {
