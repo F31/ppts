@@ -9,6 +9,7 @@ import {
   type ClientIdentity,
   type VoiceClone
 } from '../api';
+import { ConnectError } from '../api';
 import { describeApiError } from '../apiError';
 import { useDialogA11y } from '../a11y';
 import { useConfirmDialog } from '../components/ConfirmDialog';
@@ -244,7 +245,8 @@ function CloneWizard({ identity, t, lang, quota, onClose, onCreated }: WizardPro
   const [asrError, setAsrError] = useState('');
   const [asrDone, setAsrDone] = useState(false);
   const asrSeqRef = useRef(0);
-  const [refText, setRefText] = useState(lang === 'zh' ? '你好，这是我录制的一段声音样本，希望它能准确还原我的发音和语气。' : 'Hello, this is a voice sample I recorded to capture my pronunciation and tone.');
+  // 参考文本只由语音识别结果或用户手动输入填充，不再预置示例句，避免被误认为识别结果。
+  const [refText, setRefText] = useState('');
   const [name, setName] = useState(t('voiceclone.defaultName'));
   const [note, setNote] = useState('');
   const [consent1, setConsent1] = useState(false);
@@ -386,6 +388,7 @@ function CloneWizard({ identity, t, lang, quota, onClose, onCreated }: WizardPro
     setTranscribing(false);
     setAsrError('');
     setAsrDone(false);
+    setRefText('');
   };
 
   // runTranscribe 调后端自动语音识别填参考文本；seq 防止旧请求覆盖新样本的结果。
@@ -405,7 +408,9 @@ function CloneWizard({ identity, t, lang, quota, onClose, onCreated }: WizardPro
       }
     } catch (err) {
       if (seq !== asrSeqRef.current) return;
-      setAsrError(describeApiError(err, t('voiceclone.asrFailed'), t));
+      // asr_failed 是上游不可用/识别为空的统一错误码，对用户只呈现可操作的提示，不暴露技术码。
+      const code = err instanceof ConnectError ? err.code : '';
+      setAsrError(code === 'asr_failed' ? t('voiceclone.asrFailed') : describeApiError(err, t('voiceclone.asrFailed'), t));
     } finally {
       if (seq === asrSeqRef.current) setTranscribing(false);
     }
@@ -431,6 +436,7 @@ function CloneWizard({ identity, t, lang, quota, onClose, onCreated }: WizardPro
     setSample(file);
     setSamplePreview(file);
     setSampleSec(seconds ?? 0);
+    setRefText('');
     void runTranscribe(file);
   };
 

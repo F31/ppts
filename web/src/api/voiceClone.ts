@@ -73,7 +73,7 @@ export async function deleteVoiceClone(identity: ClientIdentity, id: string): Pr
 export async function transcribeVoiceSample(identity: ClientIdentity, sample: File): Promise<string> {
   const form = new FormData();
   form.append('sample', sample, sample.name || 'sample.wav');
-  const data = await requestJSONForm<{ text: string }>(identity, '/api/voice-clones/transcribe', form, 45_000);
+  const data = await requestJSONForm<{ text: string }>(identity, '/api/voice-clones/transcribe', form, 20_000);
   return (data.text ?? '').trim();
 }
 

@@ -383,7 +383,9 @@ func voiceCloneTranscribe(w http.ResponseWriter, r *http.Request, deps voiceClon
 		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"code": "sample_too_large", "message": "sample exceeds 10 MB"})
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
+	// 语音识别只是自动填写参考文本的辅助能力：单候选 8 秒、整体 20 秒内返回，
+	// 失败时前端立即回退为手动填写，避免长时间停在「正在识别」。
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
 	text, err := deps.transcribeSample(ctx, principal.TenantID, raw, header.Filename, header.Header.Get("Content-Type"))
 	if err != nil {
@@ -399,6 +401,7 @@ func (d voiceCloneDeps) transcribeSample(ctx context.Context, tenantID string, a
 	}
 	var lastErr error
 	for _, cfg := range asrCandidateConfigs(ctx, d.gateways, tenantID) {
+		cfg.Timeout = 8 * time.Second
 		provider, err := asr.NewOpenAICompatible(cfg)
 		if err != nil {
 			lastErr = err
