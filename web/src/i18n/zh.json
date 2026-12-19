@@ -1725,6 +1725,8 @@
   "voiceclone.usage": "被 {count} 个项目使用",
   "voiceclone.preview": "试听",
   "voiceclone.previewing": "生成试听中…",
+  "voiceclone.playing": "播放中",
+  "voiceclone.stopPreview": "停止试听",
   "voiceclone.previewFailed": "试听失败",
   "voiceclone.previewPlayBlocked": "样音已生成，但浏览器阻止了自动播放，请再点一次试听。",
   "voiceclone.deleteTitle": "删除音色",

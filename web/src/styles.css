@@ -1738,6 +1738,11 @@ html[data-theme="light"] .user-menu-note { color: #64748b; }
 .clone-status.failed { color: var(--danger); background: var(--danger-bg-soft); }
 .vcard-meta-row { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin: 14px 0 10px; font-size: 11.5px; color: var(--text-dim); }
 .vcard .row-actions { gap: 6px; flex-wrap: wrap; }
+.voiceclone-preview { display: inline-flex; align-items: center; gap: 5px; }
+.voiceclone-preview svg { flex: none; }
+.voiceclone-preview.playing { color: var(--accent); background: var(--accent-tint); box-shadow: inset 0 0 0 1px var(--accent-border); }
+.voiceclone-preview-spinner { width: 12px; height: 12px; flex: none; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: voiceclone-spin .7s linear infinite; }
+@keyframes voiceclone-spin { to { transform: rotate(360deg); } }
 
 /* 克隆向导 */
 .clone-wizard { width: min(620px, 100%); padding: 20px; }

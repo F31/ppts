@@ -57,6 +57,22 @@ test('mixToMonoResampled 拒绝空通道与非法采样率', () => {
   assert.throws(() => m.mixToMonoResampled([new Float32Array(4)], 0));
 });
 
+test('试听按钮播放时显示播放状态图标，播放结束后恢复初始状态', () => {
+  const src = readFileSync(new URL('./src/pages/SettingsVoiceClones.tsx', import.meta.url), 'utf8');
+  assert.match(src, /const \[playingId, setPlayingId\] = useState\(''\)/, '需要独立的播放中状态');
+  assert.match(src, /const \[previewLoadingId, setPreviewLoadingId\] = useState\(''\)/, '生成试听与正在播放必须分开');
+  assert.match(src, /audio\.onended = finish/, '播放结束必须监听 ended 恢复按钮');
+  assert.match(src, /audio\.onerror = finish/, '播放出错也必须恢复按钮');
+  assert.match(src, /if \(previewAudioRef\.current === audio\) \{[\s\S]*?setPlayingId\(''\)/, '结束回调必须清除播放状态');
+  assert.match(src, /playing \? ' playing' : ''/, '播放中按钮必须切到 playing 样式');
+  assert.match(src, /voiceclone-preview-spinner/, '生成试听中必须显示等待状态');
+  assert.match(src, /playing \? t\('voiceclone\.playing'\)/, '播放中必须显示对应文案');
+  assert.match(src, /voiceclone\.stopPreview/, '播放中再次点击必须能停止试听');
+  const css = readFileSync(new URL('./src/styles.css', import.meta.url), 'utf8');
+  assert.match(css, /\.voiceclone-preview\.playing/, '播放中按钮必须有高亮样式');
+  assert.match(css, /\.voiceclone-preview-spinner/, '生成中必须有无障碍加载指示样式');
+});
+
 test('克隆提交前转换样本格式并处理转换失败', () => {
   const src = readFileSync(new URL('./src/pages/SettingsVoiceClones.tsx', import.meta.url), 'utf8');
   assert.match(src, /prepareCloneSample/, '创建音色前必须调用样本格式归一');

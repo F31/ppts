@@ -1725,6 +1725,8 @@
   "voiceclone.usage": "Used by {count} projects",
   "voiceclone.preview": "Preview",
   "voiceclone.previewing": "Generating preview…",
+  "voiceclone.playing": "Playing",
+  "voiceclone.stopPreview": "Stop preview",
   "voiceclone.previewFailed": "Preview failed",
   "voiceclone.previewPlayBlocked": "Sample generated, but the browser blocked autoplay. Click preview again.",
   "voiceclone.deleteTitle": "Delete voice",

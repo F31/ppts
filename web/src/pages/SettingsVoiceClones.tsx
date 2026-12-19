@@ -48,8 +48,11 @@ export function SettingsVoiceClones({ identity }: { identity: ClientIdentity }) 
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [wizardOpen, setWizardOpen] = useState(false);
-  const [previewId, setPreviewId] = useState('');
+  const [previewLoadingId, setPreviewLoadingId] = useState('');
+  const [playingId, setPlayingId] = useState('');
   const previewURLs = useRef<string[]>([]);
+  const previewAudioRef = useRef<HTMLAudioElement | null>(null);
+  const previewSeqRef = useRef(0);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -70,32 +73,78 @@ export function SettingsVoiceClones({ identity }: { identity: ClientIdentity }) 
     void load();
   }, [load]);
 
-  // 组件卸载时释放所有试听 Blob URL，避免内存泄漏。
+  const stopPreviewAudio = useCallback(() => {
+    const audio = previewAudioRef.current;
+    if (audio) {
+      audio.onended = null;
+      audio.onerror = null;
+      audio.pause();
+      try {
+        audio.currentTime = 0;
+      } catch {
+        // 某些浏览器在音频未就绪时设置 currentTime 会抛错，忽略即可。
+      }
+      previewAudioRef.current = null;
+    }
+    setPlayingId('');
+  }, []);
+
+  // 组件卸载时停掉试听并释放所有 Blob URL，避免音频继续播放或内存泄漏。
   useEffect(() => {
     return () => {
+      previewSeqRef.current += 1;
+      stopPreviewAudio();
       previewURLs.current.forEach((url) => URL.revokeObjectURL(url));
       previewURLs.current = [];
     };
-  }, []);
+  }, [stopPreviewAudio]);
 
+  // playPreview 生成试听样音并播放：播放期间卡片按钮显示「播放中」状态图标，
+  // 播放结束（onended / 出错）或再次点击时恢复初始状态。
   const playPreview = async (clone: VoiceClone) => {
-    setPreviewId(clone.id);
+    if (playingId === clone.id) {
+      previewSeqRef.current += 1;
+      stopPreviewAudio();
+      return;
+    }
+    stopPreviewAudio();
+    const seq = ++previewSeqRef.current;
+    setPreviewLoadingId(clone.id);
     setError('');
     try {
       const result = await previewVoiceClone(identity, clone.id, {
         text: lang === 'zh' ? PREVIEW_TEXT_ZH : PREVIEW_TEXT_EN,
         language: lang === 'zh' ? 'zh-CN' : 'en-US'
       });
+      if (seq !== previewSeqRef.current) return;
       const url = URL.createObjectURL(result.blob);
       previewURLs.current.push(url);
       const audio = new Audio(url);
-      void audio.play().catch(() => {
-        setNotice(t('voiceclone.previewPlayBlocked'));
-      });
+      previewAudioRef.current = audio;
+      const finish = () => {
+        if (previewAudioRef.current === audio) {
+          previewAudioRef.current = null;
+          setPlayingId('');
+        }
+      };
+      audio.onended = finish;
+      audio.onerror = finish;
+      setPlayingId(clone.id);
+      try {
+        await audio.play();
+      } catch {
+        if (previewAudioRef.current === audio) {
+          previewAudioRef.current = null;
+          setPlayingId('');
+          setNotice(t('voiceclone.previewPlayBlocked'));
+        }
+      }
     } catch (err) {
-      setError(describeApiError(err, t('voiceclone.previewFailed'), t));
+      if (seq === previewSeqRef.current) {
+        setError(describeApiError(err, t('voiceclone.previewFailed'), t));
+      }
     } finally {
-      setPreviewId('');
+      if (seq === previewSeqRef.current) setPreviewLoadingId('');
     }
   };
 
@@ -185,7 +234,10 @@ export function SettingsVoiceClones({ identity }: { identity: ClientIdentity }) 
         </section>
       ) : (
         <div className="voiceclone-grid">
-          {clones.map((clone) => (
+          {clones.map((clone) => {
+            const previewing = previewLoadingId === clone.id;
+            const playing = playingId === clone.id;
+            return (
             <article key={clone.id} className="vcard">
               <div className="vcard-top">
                 <div className="vcard-avatar"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round"><rect x="9" y="2" width="6" height="12" rx="3" /><path d="M5 10a7 7 0 0 0 14 0M12 17v5M8 22h8" /></svg></div>
@@ -200,14 +252,30 @@ export function SettingsVoiceClones({ identity }: { identity: ClientIdentity }) 
                 <span>{t('voiceclone.usage', { count: clone.usageCount })}</span>
               </div>
               <div className="row-actions">
-                <button type="button" disabled={previewId === clone.id} onClick={() => void playPreview(clone)}>
-                  {previewId === clone.id ? t('voiceclone.previewing') : t('voiceclone.preview')}
+                <button
+                  type="button"
+                  className={`voiceclone-preview${playing ? ' playing' : ''}${previewing ? ' loading' : ''}`}
+                  disabled={previewing}
+                  aria-busy={previewing}
+                  aria-label={previewing ? t('voiceclone.previewing') : playing ? t('voiceclone.stopPreview') : t('voiceclone.preview')}
+                  title={playing ? t('voiceclone.stopPreview') : t('voiceclone.preview')}
+                  onClick={() => void playPreview(clone)}
+                >
+                  {previewing ? (
+                    <span className="voiceclone-preview-spinner" aria-hidden="true" />
+                  ) : playing ? (
+                    <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true"><rect x="6" y="5" width="4" height="14" rx="1.2" /><rect x="14" y="5" width="4" height="14" rx="1.2" /></svg>
+                  ) : (
+                    <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true"><path d="M8 5.5v13a.8.8 0 0 0 1.22.68l10.4-6.5a.8.8 0 0 0 0-1.36L9.22 4.82A.8.8 0 0 0 8 5.5Z" /></svg>
+                  )}
+                  <span>{previewing ? t('voiceclone.previewing') : playing ? t('voiceclone.playing') : t('voiceclone.preview')}</span>
                 </button>
                 <button type="button" onClick={() => void onRename(clone)}>{t('common.edit')}</button>
                 <button type="button" className="danger" onClick={() => void onDelete(clone)}>{t('common.delete')}</button>
               </div>
             </article>
-          ))}
+            );
+          })}
         </div>
       )}
 
