@@ -2,23 +2,26 @@ import { useCallback, useEffect, useState } from 'react';
 import {
   createGateway,
   deleteGateway,
+  listGatewayCatalog,
   listGateways,
   setDefaultGateway,
   testGateway,
   updateGateway,
   type ClientIdentity,
+  type GatewayKind,
+  type GatewayProtocol,
   type GatewayScope,
   type GatewayTestResult,
   type ModelGateway
 } from './api';
 import { useDialogA11y } from './a11y';
 import { useConfirmDialog } from './components/ConfirmDialog';
-import { effectiveGatewayProvider, gatewayHealth, gatewayKey, gatewaySupportsVoiceClone, hasUsableCredential, healthKeySuffix, inheritedOnly, isLoopbackBaseURL, isPlatformShared, serviceKeySuffix, serviceState } from './gatewayState';
+import { effectiveGatewayProtocol, gatewayHealth, gatewayKey, gatewaySupportsVoiceClone, hasUsableCredential, healthKeySuffix, inheritedOnly, isLoopbackBaseURL, isPlatformShared, serviceKeySuffix, serviceState } from './gatewayState';
 import { probeHasSpecificAdvice, probeResultText } from './gatewayProbeError';
 import { useI18n } from './i18n';
 
 type FormState = {
-  kind: 'tts' | 'llm';
+  kind: GatewayKind;
   name: string;
   provider: string;
   baseUrl: string;
@@ -29,25 +32,67 @@ type FormState = {
   isDefault: boolean;
 };
 
-const defaultProvider = 'openai_compatible';
-const defaultTtsProvider = 'siliconflow';
+// 协议目录由后端 /api/model-gateways/catalog 下发；这里只保留一份与后端一致的兜底副本，
+// 用于目录接口请求失败（旧后端/网络异常）时页面仍可操作，不让用户卡在空下拉。
+const fallbackProtocols: GatewayProtocol[] = [
+  {
+    id: 'siliconflow', kind: 'tts', labelKey: 'gateway.providerSiliconFlow', hintKey: 'gateway.providerSiliconFlowHint',
+    capabilities: ['tts.synthesize', 'voice_clone.remote'],
+    defaults: { baseUrl: 'https://api.siliconflow.cn', model: 'FunAudioLLM/CosyVoice2-0.5B', voice: '' }
+  },
+  {
+    id: 'cosyvoice', kind: 'tts', labelKey: 'gateway.providerCosyVoice', hintKey: 'gateway.providerCosyVoiceHint',
+    capabilities: ['tts.synthesize', 'voice_clone.reference'],
+    defaults: { baseUrl: 'http://127.0.0.1:50000', model: 'Fun-CosyVoice3-0.5B', voice: '' }
+  },
+  {
+    id: 'openai_compatible', kind: 'tts', labelKey: 'gateway.providerOpenAI', hintKey: 'gateway.providerOpenAIHint',
+    capabilities: ['tts.synthesize'], defaults: { baseUrl: '', model: '', voice: '' }
+  },
+  {
+    id: 'openai_compatible', kind: 'llm', labelKey: 'gateway.protocolLlmOpenAI', hintKey: 'gateway.protocolLlmOpenAIHint',
+    capabilities: ['llm.generate', 'llm.vision'], defaults: { baseUrl: '', model: 'Qwen/Qwen2.5-7B-Instruct', voice: '' }
+  },
+  {
+    id: 'siliconflow', kind: 'asr', labelKey: 'gateway.protocolAsrSiliconFlow', hintKey: 'gateway.protocolAsrSiliconFlowHint',
+    capabilities: ['asr.transcribe'], defaults: { baseUrl: 'https://api.siliconflow.cn', model: 'FunAudioLLM/SenseVoiceSmall', voice: '' }
+  },
+  {
+    id: 'openai_compatible', kind: 'asr', labelKey: 'gateway.protocolAsrOpenAI', hintKey: 'gateway.protocolAsrOpenAIHint',
+    capabilities: ['asr.transcribe'], defaults: { baseUrl: '', model: '', voice: '' }
+  }
+];
 
-const defaultTtsBaseUrl = 'https://api.siliconflow.cn';
-const defaultTtsModel = 'FunAudioLLM/CosyVoice2-0.5B';
-const cosyVoiceBaseUrl = 'http://127.0.0.1:50000';
-const cosyVoiceModel = 'Fun-CosyVoice3-0.5B';
-
-const emptyForm: FormState = {
-  kind: 'tts',
-  name: '',
-  provider: defaultTtsProvider,
-  baseUrl: 'https://api.siliconflow.cn',
-  apiKey: '',
-  model: 'FunAudioLLM/CosyVoice2-0.5B',
-  visionModel: '',
-  voice: '',
-  isDefault: true
+const defaultModelByKind: Record<GatewayKind, string> = {
+  tts: 'FunAudioLLM/CosyVoice2-0.5B',
+  llm: 'Qwen/Qwen2.5-7B-Instruct',
+  asr: 'FunAudioLLM/SenseVoiceSmall'
 };
+
+const kindTagKey = (kind: GatewayKind): string => (kind === 'tts' ? 'gateway.kindTts' : kind === 'llm' ? 'gateway.kindLlm' : 'gateway.kindAsr');
+
+function findProtocol(protocols: GatewayProtocol[], kind: GatewayKind, id: string): GatewayProtocol | undefined {
+  return protocols.find((p) => p.kind === kind && p.id === id)
+    ?? protocols.find((p) => p.kind === kind && p.id === 'openai_compatible')
+    ?? protocols.find((p) => p.kind === kind);
+}
+
+function protocolDefaults(protocols: GatewayProtocol[], kind: GatewayKind, id: string): GatewayProtocol['defaults'] {
+  return findProtocol(protocols, kind, id)?.defaults ?? { baseUrl: '', model: defaultModelByKind[kind], voice: '' };
+}
+
+function emptyFormFor(kind: GatewayKind, protocols: GatewayProtocol[]): FormState {
+  const desired = kind === 'llm' ? 'openai_compatible' : 'siliconflow';
+  const proto = findProtocol(protocols, kind, desired) ?? { id: 'openai_compatible', defaults: { baseUrl: '', model: '', voice: '' } };
+  const defaults = proto.defaults;
+  return {
+    kind, name: '', provider: proto.id,
+    baseUrl: defaults.baseUrl,
+    apiKey: '',
+    model: defaults.model || defaultModelByKind[kind],
+    visionModel: '', voice: '', isDefault: true
+  };
+}
 
 type GatewaySettingsProps = {
   identity: ClientIdentity;
@@ -73,13 +118,14 @@ function ScopedGatewaySettings({
 }: GatewaySettingsProps & { scope: GatewayScope; onScopeChange: (scope: GatewayScope) => void }) {
   const { t } = useI18n();
   const [gateways, setGateways] = useState<ModelGateway[]>([]);
+  const [protocols, setProtocols] = useState<GatewayProtocol[]>(fallbackProtocols);
   const [loading, setLoading] = useState(true);
   const dialogRef = useDialogA11y<HTMLDivElement>(() => onClose?.());
   const confirmDialog = useConfirmDialog();
   const { ask: confirmAsk, dialog: confirmDialogEl } = confirmDialog;
   const [error, setError] = useState('');
   const [form, setForm] = useState<FormState | null>(null);
-  const [editing, setEditing] = useState<{ kind: 'tts' | 'llm'; name: string; version: number } | null>(null);
+  const [editing, setEditing] = useState<{ kind: GatewayKind; name: string; version: number } | null>(null);
   const [testing, setTesting] = useState<string | null>(null);
   const [testResult, setTestResult] = useState<Record<string, GatewayTestResult>>({});
 
@@ -87,7 +133,13 @@ function ScopedGatewaySettings({
     setLoading(true);
     setError('');
     try {
-      setGateways(await listGateways(identity, undefined, scope));
+      // 协议目录与网关列表并行加载：目录失败时保留内置兜底副本，不阻断网关列表展示。
+      const [gws, catalog] = await Promise.all([
+        listGateways(identity, undefined, scope),
+        listGatewayCatalog(identity).catch(() => [] as GatewayProtocol[])
+      ]);
+      setGateways(gws);
+      if (catalog.length > 0) setProtocols(catalog);
     } catch (err) {
       const msg = err instanceof Error ? err.message : '';
       // 网关功能在后端未启用（缺 AES 密钥）时返回 503 feature_disabled，给出友好提示而非原始报错。
@@ -104,6 +156,34 @@ function ScopedGatewaySettings({
   useEffect(() => {
     void load();
   }, [load]);
+
+  const protocolsFor = (kind: GatewayKind): GatewayProtocol[] => protocols.filter((p) => p.kind === kind);
+
+  const protocolLabelOf = (kind: GatewayKind, id: string): string => {
+    const desc = protocols.find((p) => p.kind === kind && p.id === id);
+    return desc ? t(desc.labelKey) : id;
+  };
+
+  const protocolHintOf = (kind: GatewayKind, id: string): string => {
+    const desc = protocols.find((p) => p.kind === kind && p.id === id) ?? findProtocol(protocols, kind, id);
+    return desc?.hintKey ? t(desc.hintKey) : '';
+  };
+
+  // 切换协议时联动预填默认地址与模型；用户自定义过的地址/模型不覆盖。
+  const selectProtocol = (kind: GatewayKind, protocolId: string) => {
+    setForm((f) => {
+      if (!f) return f;
+      const currentBase = f.baseUrl.trim().replace(/\/+$/, '');
+      const currentModel = f.model.trim();
+      const knownBases = new Set(['', ...protocolsFor(kind).map((p) => p.defaults.baseUrl.trim().replace(/\/+$/, '')).filter(Boolean)]);
+      const knownModels = new Set(['', ...protocolsFor(kind).map((p) => p.defaults.model.trim()).filter(Boolean), defaultModelByKind[kind]]);
+      const next = { ...f, provider: protocolId };
+      const def = protocolDefaults(protocols, kind, protocolId);
+      if (def.baseUrl && knownBases.has(currentBase)) next.baseUrl = def.baseUrl;
+      if (def.model && knownModels.has(currentModel)) next.model = def.model;
+      return next;
+    });
+  };
 
   const submit = async () => {
     if (!form) return;
@@ -144,44 +224,12 @@ function ScopedGatewaySettings({
     }
   };
 
-  const providerLabelOf = (provider: string): string => {
-    if (provider === 'siliconflow') return t('gateway.providerSiliconFlow');
-    if (provider === 'cosyvoice') return t('gateway.providerCosyVoice');
-    return t('gateway.providerOpenAI');
-  };
-
-  const providerHintOf = (provider: string): string => {
-    if (provider === 'siliconflow') return t('gateway.providerSiliconFlowHint');
-    if (provider === 'cosyvoice') return t('gateway.providerCosyVoiceHint');
-    return t('gateway.providerOpenAIHint');
-  };
-
-  // 切换 TTS 协议时联动预填默认地址与模型；用户自定义过的地址/模型不覆盖。
-  const selectTtsProvider = (provider: string) => {
-    setForm((f) => {
-      if (!f) return f;
-      const currentBase = f.baseUrl.trim().replace(/\/+$/, '');
-      const knownBases = ['', defaultTtsBaseUrl, cosyVoiceBaseUrl, 'http://localhost:50000'];
-      const currentModel = f.model.trim();
-      const knownModels = ['', defaultTtsModel, cosyVoiceModel];
-      const next = { ...f, provider };
-      if (provider === 'siliconflow') {
-        if (knownBases.includes(currentBase)) next.baseUrl = defaultTtsBaseUrl;
-        if (knownModels.includes(currentModel)) next.model = defaultTtsModel;
-      } else if (provider === 'cosyvoice') {
-        if (knownBases.includes(currentBase)) next.baseUrl = cosyVoiceBaseUrl;
-        if (knownModels.includes(currentModel)) next.model = cosyVoiceModel;
-      }
-      return next;
-    });
-  };
-
   const startEdit = (gw: ModelGateway) => {
     setEditing({ kind: gw.kind, name: gw.name, version: gw.version });
     setForm({
       kind: gw.kind,
       name: gw.name,
-      provider: gw.kind === 'tts' ? effectiveGatewayProvider(gw) : (gw.provider || defaultProvider),
+      provider: effectiveGatewayProtocol(gw),
       baseUrl: gw.baseUrl,
       apiKey: '',
       model: gw.model,
@@ -232,6 +280,9 @@ function ScopedGatewaySettings({
   // 编辑/新增表单。编辑时内联渲染在被编辑的那一项原位（见下方 list），新增时渲染在列表下方。
   const renderForm = () => {
     if (!form) return null;
+    const options = protocolsFor(form.kind);
+    const selectedKnown = options.some((p) => p.id === form.provider);
+    const defaults = protocolDefaults(protocols, form.kind, form.provider);
     return (
       <form
         className="gateway-form"
@@ -246,16 +297,16 @@ function ScopedGatewaySettings({
             <select
               value={form.kind}
               onChange={(e) => {
-                const kind = e.target.value as 'tts' | 'llm';
-                setForm((f) => f && {
-                  ...f,
-                  kind,
-                  provider: kind === 'tts' ? defaultTtsProvider : defaultProvider,
-                  model: kind === 'tts' ? defaultTtsModel : 'Qwen/Qwen2.5-7B-Instruct'
+                const kind = e.target.value as GatewayKind;
+                setForm((f) => {
+                  if (!f) return f;
+                  const fresh = emptyFormFor(kind, protocols);
+                  return { ...fresh, name: f.name, apiKey: f.apiKey, isDefault: f.isDefault };
                 });
               }}
             >
               <option value="tts">{t('gateway.kindTtsFull')}</option>
+              <option value="asr">{t('gateway.kindAsrFull')}</option>
               <option value="llm">{t('gateway.kindLlmFull')}</option>
             </select>
           </label>
@@ -274,31 +325,19 @@ function ScopedGatewaySettings({
         <div className="form-row">
           <label>
             {t('gateway.providerLabel')}
-            {form.kind === 'tts' ? (
-              <>
-                <select
-                  value={form.provider === 'siliconflow' || form.provider === 'cosyvoice' ? form.provider : 'openai_compatible'}
-                  onChange={(e) => selectTtsProvider(e.target.value)}
-                >
-                  <option value="siliconflow">{t('gateway.providerSiliconFlow')}</option>
-                  <option value="cosyvoice">{t('gateway.providerCosyVoice')}</option>
-                  <option value="openai_compatible">{t('gateway.providerOpenAI')}</option>
-                </select>
-                <span className="form-hint">{providerHintOf(form.provider)}</span>
-              </>
-            ) : (
-              <input
-                value={form.provider}
-                placeholder={defaultProvider}
-                onChange={(e) => setForm((f) => f && { ...f, provider: e.target.value })}
-              />
-            )}
+            <select value={form.provider} onChange={(e) => selectProtocol(form.kind, e.target.value)}>
+              {!selectedKnown && <option value={form.provider}>{protocolLabelOf(form.kind, form.provider)}</option>}
+              {options.map((p) => (
+                <option key={`${p.kind}:${p.id}`} value={p.id}>{protocolLabelOf(p.kind, p.id)}</option>
+              ))}
+            </select>
+            <span className="form-hint">{protocolHintOf(form.kind, form.provider)}</span>
           </label>
           <label>
             {t('gateway.baseUrlLabel')}
             <input
               value={form.baseUrl}
-              placeholder="https://api.siliconflow.cn"
+              placeholder={defaults.baseUrl || 'https://api.example.com'}
               onChange={(e) => setForm((f) => f && { ...f, baseUrl: e.target.value })}
               required
             />
@@ -318,36 +357,44 @@ function ScopedGatewaySettings({
             {t('gateway.modelLabel')}
             <input
               value={form.model}
+              placeholder={defaults.model || defaultModelByKind[form.kind]}
               onChange={(e) => setForm((f) => f && { ...f, model: e.target.value })}
               required
             />
           </label>
         </div>
-        <div className="form-row">
-          {form.kind === 'tts' ? (
-            <label>
-              {t('gateway.voiceLabel')}
-              <input
-                value={form.voice}
-                placeholder={t('gateway.voicePlaceholder')}
-                onChange={(e) => setForm((f) => f && { ...f, voice: e.target.value })}
-              />
-              {form.provider === 'siliconflow' && (
-                <span className="form-hint">{t('gateway.voiceCloneHint')}</span>
-              )}
-            </label>
-          ) : (
-            <label>
-              {t('gateway.visionLabel')}
-              <input
-                value={form.visionModel}
-                placeholder="Qwen/Qwen3-VL-8B-Instruct"
-                onChange={(e) => setForm((f) => f && { ...f, visionModel: e.target.value })}
-              />
-              <span className="form-hint">{t('gateway.visionHint')}</span>
-            </label>
-          )}
-        </div>
+        {form.kind !== 'asr' && (
+          <div className="form-row">
+            {form.kind === 'tts' ? (
+              <label>
+                {t('gateway.voiceLabel')}
+                <input
+                  value={form.voice}
+                  placeholder={t('gateway.voicePlaceholder')}
+                  onChange={(e) => setForm((f) => f && { ...f, voice: e.target.value })}
+                />
+                {gatewaySupportsVoiceClone({
+                  kind: form.kind,
+                  provider: form.provider,
+                  baseUrl: form.baseUrl,
+                  capabilities: protocols.find((p) => p.kind === form.kind && p.id === form.provider)?.capabilities
+                }) && (
+                  <span className="form-hint">{t('gateway.voiceCloneHint')}</span>
+                )}
+              </label>
+            ) : (
+              <label>
+                {t('gateway.visionLabel')}
+                <input
+                  value={form.visionModel}
+                  placeholder="Qwen/Qwen3-VL-8B-Instruct"
+                  onChange={(e) => setForm((f) => f && { ...f, visionModel: e.target.value })}
+                />
+                <span className="form-hint">{t('gateway.visionHint')}</span>
+              </label>
+            )}
+          </div>
+        )}
         <label className="checkbox-row">
           <input
             type="checkbox"
@@ -414,7 +461,7 @@ function ScopedGatewaySettings({
               const key = gatewayKey(gw);
               const result = testResult[key];
               const health = gatewayHealth(gw, result);
-              const effProvider = gw.kind === 'tts' ? effectiveGatewayProvider(gw) : (gw.provider || defaultProvider);
+              const effProvider = effectiveGatewayProtocol(gw);
               const cloneCapable = gw.kind === 'tts' && gatewaySupportsVoiceClone(gw);
               const shared = isPlatformShared(gw);
               // 平台行只在平台作用域可编辑；租户作用域点编辑会被后端 404。
@@ -427,11 +474,14 @@ function ScopedGatewaySettings({
                     <>
                   <div className="gateway-head">
                     <strong>{gw.name}</strong>
-                    <span className={`kind-tag ${gw.kind}`}>{gw.kind === 'tts' ? t('gateway.kindTts') : t('gateway.kindLlm')}</span>
+                    <span className={`kind-tag ${gw.kind}`}>{t(kindTagKey(gw.kind))}</span>
                     {gw.kind === 'tts' && (
                       <span className={`clone-cap-tag ${cloneCapable ? 'yes' : 'no'}`}>
                         {cloneCapable ? t('gateway.cloneSupported') : t('gateway.cloneUnsupported')}
                       </span>
+                    )}
+                    {gw.kind === 'asr' && (
+                      <span className="clone-cap-tag yes">{t('gateway.transcribeSupported')}</span>
                     )}
                     {shared && <span className="shared-tag">{t('gateway.sharedFromPlatform')}</span>}
                     {gw.isDefault && <span className="default-tag">{t('gateway.default')}</span>}
@@ -441,7 +491,7 @@ function ScopedGatewaySettings({
                       {gw.kind === 'llm' && gw.visionModel ? ` · ${gw.visionModel}` : ''}
                     </small>
                     <small>
-                      {t('gateway.providerLabel')}: {gw.kind === 'tts' ? providerLabelOf(effProvider) : (gw.provider || defaultProvider)}
+                      {t('gateway.providerLabel')}: {protocolLabelOf(gw.kind, effProvider)}
                     </small>
                     <small>{gw.keyUnreadable ? t('gateway.keyUnreadable') : gw.hasKey ? t('gateway.keyMasked', { masked: gw.keyMasked }) : isLoopbackBaseURL(gw.baseUrl) ? t('gateway.localNoAuth') : t('gateway.noKey')}</small>
                   </div>
@@ -489,7 +539,9 @@ function ScopedGatewaySettings({
                         {probeResultText(result, t)}
                         {result.ok && gw.kind === 'tts'
                           ? ` · ${cloneCapable ? t('gateway.cloneSupported') : t('gateway.cloneUnsupported')}`
-                          : ''}
+                          : result.ok && gw.kind === 'asr'
+                            ? ` · ${t('gateway.transcribeSupported')}`
+                            : ''}
                       </p>
                       {!result.ok && (
                         probeHasSpecificAdvice(result.probeCode) ? (
@@ -521,7 +573,7 @@ function ScopedGatewaySettings({
               type="button"
               onClick={() => {
                 setEditing(null);
-                setForm({ ...emptyForm });
+                setForm(emptyFormFor('tts', protocols));
               }}
             >
               {t('gateway.new')}

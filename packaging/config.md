@@ -146,4 +146,8 @@
 | `PPTS_LOCAL_TTS_PROVIDER` | string | `openai_compatible` | — | 本地 TTS 的 provider。CosyVoice 运行时填 cosyvoice。 |
 | `PPTS_LOCAL_TTS_SET_DEFAULT` | string | `1` | — | 0 表示不抢占现有默认网关。 |
 | `PPTS_LOCAL_TTS_VOICE` | string | `vivian` | — | 本地 TTS 音色。 |
+| `PPTS_ASR_API_KEY` | string | `（空）` | （空） | 语音识别 API 密钥。未设置时沿用 PPTS_TTS_API_KEY（仅限硅基流动）。 |
+| `PPTS_ASR_BASE_URL` | string | `（空）` | （空） | 语音识别端点。未设置时沿用 PPTS_TTS_BASE_URL / 硅基流动默认地址。 |
+| `PPTS_ASR_MODEL` | string | `（空）` | （空） | 语音识别模型。默认 FunAudioLLM/SenseVoiceSmall。 |
+| `PPTS_ASR_PROVIDER` | string | `（空）` | （空） | 语音识别协议：siliconflow 或留空（OpenAI 兼容）。未设置时沿用硅基流动 TTS 的地址与密钥播种独立 ASR 网关。 |
 

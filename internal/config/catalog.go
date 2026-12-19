@@ -171,6 +171,15 @@ var catalog = []Spec{
 	{Key: "PPTS_COSYVOICE_PROMPT_TEXT", Kind: KindString, Category: "tts", Install: true, ExampleSet: true,
 		Note: "参考音频对应的文本。"},
 
+	{Key: "PPTS_ASR_PROVIDER", Kind: KindString, Category: "asr", Install: true, ExampleSet: true,
+		Note: "语音识别协议：siliconflow 或留空（OpenAI 兼容）。未设置时沿用硅基流动 TTS 的地址与密钥播种独立 ASR 网关。"},
+	{Key: "PPTS_ASR_BASE_URL", Kind: KindString, Category: "asr", Install: true, ExampleSet: true,
+		Note: "语音识别端点。未设置时沿用 PPTS_TTS_BASE_URL / 硅基流动默认地址。"},
+	{Key: "PPTS_ASR_API_KEY", Kind: KindString, Category: "asr", Secret: true, Install: true, ExampleSet: true,
+		Note: "语音识别 API 密钥。未设置时沿用 PPTS_TTS_API_KEY（仅限硅基流动）。"},
+	{Key: "PPTS_ASR_MODEL", Kind: KindString, Category: "asr", Install: true, ExampleSet: true,
+		Note: "语音识别模型。默认 FunAudioLLM/SenseVoiceSmall。"},
+
 	{Key: "PPTS_LLM_PROVIDER", Kind: KindString, Category: "llm", Install: true, ExampleSet: true,
 		Note: "留空或 none 表示不启用大模型。当前只接受 siliconflow。"},
 	{Key: "PPTS_LLM_BASE_URL", Kind: KindString, Category: "llm", Install: true, ExampleSet: true,

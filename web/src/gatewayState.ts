@@ -52,11 +52,25 @@ export function effectiveGatewayProvider(gw: { provider?: string; baseUrl?: stri
   return provider;
 }
 
-/** 该 TTS 网关是否支持声音克隆：硅基流动（远端自定义音色）或自建 CosyVoice（零样本）。 */
-export function gatewaySupportsVoiceClone(gw: { kind?: string; provider?: string; baseUrl?: string }): boolean {
+/**
+ * 该 TTS 网关是否支持声音克隆。
+ * 优先采用后端协议注册表下发的 capabilities（voice_clone.remote / voice_clone.reference），
+ * 旧后端缺省时回退到 provider 归一规则：硅基流动（远端自定义音色）或自建 CosyVoice（零样本）。
+ */
+export function gatewaySupportsVoiceClone(gw: { kind?: string; provider?: string; baseUrl?: string; capabilities?: string[] }): boolean {
   if (gw.kind !== 'tts') return false;
+  if (Array.isArray(gw.capabilities) && gw.capabilities.length > 0) {
+    return gw.capabilities.includes('voice_clone.remote') || gw.capabilities.includes('voice_clone.reference');
+  }
   const provider = effectiveGatewayProvider(gw);
   return provider === 'siliconflow' || provider === 'cosyvoice';
+}
+
+/** 统一取展示用协议标识：后端已下发 protocol 时直接使用，否则按类别归一。 */
+export function effectiveGatewayProtocol(gw: { kind?: string; provider?: string; baseUrl?: string; protocol?: string }): string {
+  if (gw.protocol) return gw.protocol;
+  if (gw.kind === 'tts' || gw.kind === 'asr') return effectiveGatewayProvider(gw);
+  return 'openai_compatible';
 }
 
 /** 该网关是否具备可用凭据：显式 key，或本机免鉴权服务。 */

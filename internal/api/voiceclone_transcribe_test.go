@@ -200,3 +200,23 @@ func TestASRCandidateConfigs(t *testing.T) {
 		t.Fatalf("expected TTS then LLM, got %+v", got)
 	}
 }
+
+func TestASRCandidatePrefersIndependentASRGateway(t *testing.T) {
+	store := &transcribeGatewayStore{fakeGatewayStore: newFakeGatewayStore(), cfgs: map[gateway.Kind]*gateway.Config{
+		gateway.KindASR: {Name: "asr", Provider: gateway.ProviderSiliconFlow, BaseURL: "https://asr.example.com", APIKey: "sk-asr", Model: "custom/asr-model"},
+		gateway.KindTTS: {Name: "tts", Provider: gateway.ProviderSiliconFlow, BaseURL: "https://tts.example.com", APIKey: "sk-tts", Model: "tts-model"},
+		gateway.KindLLM: {Name: "llm", Provider: gateway.ProviderOpenAICompatible, BaseURL: "https://llm.example.com", APIKey: "sk-llm", Model: "llm-model"},
+	}}
+	cfgs := asrCandidateConfigs(context.Background(), store, "tenant-1")
+	if len(cfgs) != 1 {
+		t.Fatalf("candidates = %d, want only independent ASR gateway: %+v", len(cfgs), cfgs)
+	}
+	if cfgs[0].BaseURL != "https://asr.example.com" || cfgs[0].APIKey != "sk-asr" || cfgs[0].Model != "custom/asr-model" {
+		t.Fatalf("asr candidate = %+v", cfgs[0])
+	}
+	// 独立 ASR 网关存在但缺 key 时，不得静默回退到 TTS/LLM 网关的凭据。
+	store.cfgs[gateway.KindASR] = &gateway.Config{Name: "asr", BaseURL: "https://asr.example.com"}
+	if got := asrCandidateConfigs(context.Background(), store, "tenant-1"); len(got) != 0 {
+		t.Fatalf("broken ASR gateway must not fall back to other gateways: %+v", got)
+	}
+}

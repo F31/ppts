@@ -43,11 +43,16 @@ type VoiceClone struct {
 	SampleKey   string `json:"sampleKey"`
 	// RemoteVoiceID 是供应商侧已注册的克隆音色 ID（如 SiliconFlow 的 speech:... uri）；
 	// 为空表示本地 CosyVoice 零样本模式（每次合成注入参考音频）。
-	RemoteVoiceID string           `json:"remoteVoiceId,omitempty"`
-	Status        VoiceCloneStatus `json:"status"`
-	UsageCount    int              `json:"usageCount"`
-	CreatedAt     time.Time        `json:"createdAt"`
-	UpdatedAt     time.Time        `json:"updatedAt"`
+	RemoteVoiceID string `json:"remoteVoiceId,omitempty"`
+	// GatewayName 是创建/试听该克隆音色绑定的 TTS 网关名（为空表示历史数据或测试替身，
+	// 按 Model / 默认 TTS 网关解析）；切换默认网关不影响已绑定音色。
+	GatewayName string `json:"gatewayName,omitempty"`
+	// Protocol 是创建时的协议快照（如 siliconflow / cosyvoice），用于校验绑定网关仍兼容该克隆方式。
+	Protocol   string           `json:"protocol,omitempty"`
+	Status     VoiceCloneStatus `json:"status"`
+	UsageCount int              `json:"usageCount"`
+	CreatedAt  time.Time        `json:"createdAt"`
+	UpdatedAt  time.Time        `json:"updatedAt"`
 }
 
 // VoiceCloneStore 持久化用户克隆音色资产。
@@ -94,6 +99,8 @@ func normalizeVoiceClone(c VoiceClone) VoiceClone {
 		c.RefText = string([]rune(c.RefText)[:200])
 	}
 	c.RemoteVoiceID = strings.TrimSpace(c.RemoteVoiceID)
+	c.GatewayName = strings.TrimSpace(c.GatewayName)
+	c.Protocol = strings.ToLower(strings.TrimSpace(c.Protocol))
 	if !strings.HasPrefix(c.ID, "clone:") {
 		c.ID = "clone:" + c.ID
 	}
@@ -105,13 +112,13 @@ func normalizeVoiceClone(c VoiceClone) VoiceClone {
 	return c
 }
 
-const voiceCloneCols = `id, owner_user_id, name, note, model, ref_text, sample_key, remote_voice_id, status, usage_count, created_at, updated_at`
+const voiceCloneCols = `id, owner_user_id, name, note, model, ref_text, sample_key, remote_voice_id, gateway_name, protocol, status, usage_count, created_at, updated_at`
 
 func scanVoiceClonePG(row pgx.Row) (VoiceClone, error) {
 	var c VoiceClone
 	var status string
 	err := row.Scan(&c.ID, &c.OwnerUserID, &c.Name, &c.Note, &c.Model, &c.RefText,
-		&c.SampleKey, &c.RemoteVoiceID, &status, &c.UsageCount, &c.CreatedAt, &c.UpdatedAt)
+		&c.SampleKey, &c.RemoteVoiceID, &c.GatewayName, &c.Protocol, &status, &c.UsageCount, &c.CreatedAt, &c.UpdatedAt)
 	if err != nil {
 		return VoiceClone{}, err
 	}
@@ -162,14 +169,15 @@ func (s *voiceClonePGStore) Create(ctx context.Context, c VoiceClone) error {
 	return tenant.Run(ctx, s.pool, c.TenantID, func(ctx context.Context, tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `INSERT INTO voice_clones
 			(tenant_id, `+voiceCloneCols+`)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, now(), now())
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, now(), now())
 			ON CONFLICT (tenant_id, id) DO UPDATE SET
 				name = EXCLUDED.name, note = EXCLUDED.note, model = EXCLUDED.model,
 				ref_text = EXCLUDED.ref_text, sample_key = EXCLUDED.sample_key,
 				remote_voice_id = EXCLUDED.remote_voice_id,
+				gateway_name = EXCLUDED.gateway_name, protocol = EXCLUDED.protocol,
 				status = EXCLUDED.status, updated_at = now()`,
 			c.TenantID, c.ID, c.OwnerUserID, c.Name, c.Note, c.Model, c.RefText,
-			c.SampleKey, c.RemoteVoiceID, string(c.Status), c.UsageCount)
+			c.SampleKey, c.RemoteVoiceID, c.GatewayName, c.Protocol, string(c.Status), c.UsageCount)
 		return err
 	})
 }
@@ -234,7 +242,7 @@ func scanVoiceCloneSQLite(row *sql.Row) (VoiceClone, error) {
 	var c VoiceClone
 	var status, created, updated string
 	err := row.Scan(&c.ID, &c.OwnerUserID, &c.Name, &c.Note, &c.Model, &c.RefText,
-		&c.SampleKey, &c.RemoteVoiceID, &status, &c.UsageCount, &created, &updated)
+		&c.SampleKey, &c.RemoteVoiceID, &c.GatewayName, &c.Protocol, &status, &c.UsageCount, &created, &updated)
 	if err != nil {
 		return VoiceClone{}, err
 	}
@@ -256,7 +264,7 @@ func (s *voiceCloneSQLiteStore) List(ctx context.Context, tenantID, ownerUserID 
 		var c VoiceClone
 		var status, created, updated string
 		if err := rows.Scan(&c.ID, &c.OwnerUserID, &c.Name, &c.Note, &c.Model, &c.RefText,
-			&c.SampleKey, &c.RemoteVoiceID, &status, &c.UsageCount, &created, &updated); err != nil {
+			&c.SampleKey, &c.RemoteVoiceID, &c.GatewayName, &c.Protocol, &status, &c.UsageCount, &created, &updated); err != nil {
 			return nil, err
 		}
 		c.Status = VoiceCloneStatus(status)
@@ -281,14 +289,15 @@ func (s *voiceCloneSQLiteStore) Create(ctx context.Context, c VoiceClone) error 
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	_, err := s.db.ExecContext(ctx, `INSERT INTO voice_clones
 		(tenant_id, `+voiceCloneCols+`)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (tenant_id, id) DO UPDATE SET
 			name = excluded.name, note = excluded.note, model = excluded.model,
 			ref_text = excluded.ref_text, sample_key = excluded.sample_key,
 			remote_voice_id = excluded.remote_voice_id,
+			gateway_name = excluded.gateway_name, protocol = excluded.protocol,
 			status = excluded.status, updated_at = excluded.updated_at`,
 		c.TenantID, c.ID, c.OwnerUserID, c.Name, c.Note, c.Model, c.RefText,
-		c.SampleKey, c.RemoteVoiceID, string(c.Status), c.UsageCount, now, now)
+		c.SampleKey, c.RemoteVoiceID, c.GatewayName, c.Protocol, string(c.Status), c.UsageCount, now, now)
 	return err
 }
 

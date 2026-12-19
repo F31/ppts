@@ -1,5 +1,18 @@
 # 变更说明
 
+## v0.6.16
+
+模型网关组件化与通用化改造：独立 ASR 语音识别网关、协议目录下发、克隆音色绑定网关。
+
+### 新增与变化
+
+- 新增协议注册表与统一能力判定（`internal/gateway/protocol.go`）及组件入口（`internal/gateway/component.go`）：TTS / LLM / ASR 协议、能力、默认模板集中声明，API 与 Worker 通过组件获取强类型客户端。
+- 新增独立 ASR 网关 `kind=asr`：迁移 `0060` / SQLite `0026` 扩展 `model_gateways.kind`；新增 `PPTS_ASR_PROVIDER` / `PPTS_ASR_BASE_URL` / `PPTS_ASR_API_KEY` / `PPTS_ASR_MODEL`；未配置时沿用硅基流动 TTS 凭据自动播种；ASR 静音 WAV 探活；参考文本转写优先使用独立 ASR 网关并尊重其模型，保留旧回退逻辑。
+- 新增 `GET /api/model-gateways/catalog`；网关响应附加 `protocol` 与 `capabilities`；列表支持 `kind=asr`，非法 kind 返回 400。
+- 「设置 → 模型服务」改为目录驱动：支持 TTS / ASR / LLM 类型、协议下拉、协议提示与默认值联动、能力标签（声音克隆 / 语音识别）。
+- 克隆音色绑定创建网关与协议（`voice_clones.gateway_name` / `protocol`）：创建时可指定 `gateway`，试听回到绑定网关并校验协议，缺失返回 `clone_gateway_unavailable`；能力接口返回可选 `gateways[]`，克隆向导新增网关选择并展示绑定网关。
+- 保留登记表补登 `sample` 资产类型（声音克隆样本）。
+
 ## v0.6.15
 
 我的音色卡片试听按钮状态修复：播放期间显示「播放中」图标，播放结束后恢复初始状态。

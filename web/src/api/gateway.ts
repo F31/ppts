@@ -1,18 +1,18 @@
-// 模型网关（LLM/TTS 上游配置，admin only）
+// 模型网关（LLM/TTS/ASR 上游配置，admin only）
 //
-// P2-C2：本文件是原 `src/api.ts` 的一部分，按域拆出，便于按功能定位而不是在近两千行里翻找。
-// **只动了文件边界，实现代码逐行未改**；对外入口仍是 `../api`（由 index.ts 统一转出），
-// 因此既有调用方的 import 路径无需任何改动。
+// 协议、默认模板与能力清单由后端目录接口下发（GET /api/model-gateways/catalog），
+// 前端不再硬编码「哪些 provider 支持什么能力」。
 
 import { requestJSON } from '../core';
 import type { ClientIdentity } from './identity';
 import { identityHeaders } from './identity';
-// ---- 模型网关管理（G3 可视化配置，admin only）----
+
+export type GatewayKind = 'tts' | 'llm' | 'asr';
 
 export type ModelGateway = {
   tenantId: string;
   name: string;
-  kind: 'tts' | 'llm';
+  kind: GatewayKind;
   provider: string;
   baseUrl: string;
   model: string;
@@ -31,6 +31,19 @@ export type ModelGateway = {
   // source 由管理面列表下发：tenant = 本租户自己的配置；platform = 平台共享（只读）。
   // 旧后端/单条响应可能不带该字段，按 tenant 处理（可编辑）。
   source?: 'tenant' | 'platform';
+  /** 归一后的协议标识（后端按协议注册表计算；旧后端可能缺省）。 */
+  protocol?: string;
+  /** 该网关实际具备的能力清单（如 tts.synthesize / voice_clone.remote / asr.transcribe）。 */
+  capabilities?: string[];
+};
+
+export type GatewayProtocol = {
+  id: string;
+  kind: GatewayKind;
+  labelKey: string;
+  hintKey?: string;
+  capabilities: string[];
+  defaults: { baseUrl: string; model: string; voice: string };
 };
 
 export type GatewayTestResult = { ok: boolean; latencyMs: number; error?: string; probeCode?: string };
@@ -48,7 +61,12 @@ export function gatewayPath(identity: ClientIdentity, method: string, path: stri
 
 export type GatewayScope = 'tenant' | 'platform';
 
-export async function listGateways(identity: ClientIdentity, kind?: 'tts' | 'llm', scope: GatewayScope = 'tenant'): Promise<ModelGateway[]> {
+export async function listGatewayCatalog(identity: ClientIdentity): Promise<GatewayProtocol[]> {
+  const data = (await gatewayPath(identity, 'GET', '/api/model-gateways/catalog')) as { protocols?: GatewayProtocol[] };
+  return data.protocols ?? [];
+}
+
+export async function listGateways(identity: ClientIdentity, kind?: GatewayKind, scope: GatewayScope = 'tenant'): Promise<ModelGateway[]> {
   const suffix = `?scope=${scope}${kind ? `&kind=${kind}` : ''}`;
   const data = (await gatewayPath(identity, 'GET', `/api/model-gateways${suffix}`)) as { gateways?: ModelGateway[] };
   return data.gateways ?? [];
@@ -56,7 +74,7 @@ export async function listGateways(identity: ClientIdentity, kind?: 'tts' | 'llm
 
 export async function createGateway(
   identity: ClientIdentity,
-  input: { kind: 'tts' | 'llm'; name: string; baseUrl: string; apiKey: string; model: string; provider?: string; visionModel?: string; voice?: string; sampleRate?: number; isDefault?: boolean },
+  input: { kind: GatewayKind; name: string; baseUrl: string; apiKey: string; model: string; provider?: string; visionModel?: string; voice?: string; sampleRate?: number; isDefault?: boolean },
   scope: GatewayScope = 'tenant'
 ): Promise<ModelGateway> {
   const data = (await gatewayPath(identity, 'POST', `/api/model-gateways?scope=${scope}`, input)) as { gateway?: ModelGateway };
@@ -66,18 +84,18 @@ export async function createGateway(
 export async function updateGateway(
   identity: ClientIdentity,
   name: string,
-  input: { kind: 'tts' | 'llm'; originalKind?: 'tts' | 'llm'; version: number; baseUrl?: string; apiKey?: string; model?: string; provider?: string; visionModel?: string; voice?: string; sampleRate?: number; isDefault?: boolean; enabled?: boolean },
+  input: { kind: GatewayKind; originalKind?: GatewayKind; version: number; baseUrl?: string; apiKey?: string; model?: string; provider?: string; visionModel?: string; voice?: string; sampleRate?: number; isDefault?: boolean; enabled?: boolean },
   scope: GatewayScope = 'tenant'
 ): Promise<ModelGateway> {
   const data = (await gatewayPath(identity, 'PUT', `/api/model-gateways/${encodeURIComponent(name)}?scope=${scope}`, input)) as { gateway?: ModelGateway };
   return data.gateway!;
 }
 
-export async function deleteGateway(identity: ClientIdentity, name: string, kind: 'tts' | 'llm', scope: GatewayScope = 'tenant'): Promise<void> {
+export async function deleteGateway(identity: ClientIdentity, name: string, kind: GatewayKind, scope: GatewayScope = 'tenant'): Promise<void> {
   await gatewayPath(identity, 'DELETE', `/api/model-gateways/${encodeURIComponent(name)}?kind=${kind}&scope=${scope}`);
 }
 
-export async function setDefaultGateway(identity: ClientIdentity, name: string, kind: 'tts' | 'llm', scope: GatewayScope = 'tenant'): Promise<void> {
+export async function setDefaultGateway(identity: ClientIdentity, name: string, kind: GatewayKind, scope: GatewayScope = 'tenant'): Promise<void> {
   await gatewayPath(identity, 'POST', `/api/model-gateways/${encodeURIComponent(name)}/set-default?kind=${kind}&scope=${scope}`);
 }
 
@@ -87,7 +105,7 @@ export async function setDefaultGateway(identity: ClientIdentity, name: string, 
 export async function testGateway(
   identity: ClientIdentity,
   name: string,
-  kind: 'tts' | 'llm',
+  kind: GatewayKind,
   scope: GatewayScope = 'tenant',
   source?: 'platform'
 ): Promise<GatewayTestResult> {

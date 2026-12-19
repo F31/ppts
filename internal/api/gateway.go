@@ -42,8 +42,10 @@ func (h *GatewayHandler) Register(mux *http.ServeMux, auth func(http.Handler) ht
 		mux.Handle("DELETE /api/model-gateways/{name}", disabled)
 		mux.Handle("POST /api/model-gateways/{name}/set-default", disabled)
 		mux.Handle("POST /api/model-gateways/{name}/test", disabled)
+		mux.Handle("GET /api/model-gateways/catalog", disabled)
 		return
 	}
+	mux.Handle("GET /api/model-gateways/catalog", auth(http.HandlerFunc(h.catalog)))
 	mux.Handle("GET /api/model-gateways", auth(http.HandlerFunc(h.list)))
 	mux.Handle("POST /api/model-gateways", auth(http.HandlerFunc(h.create)))
 	mux.Handle("PUT /api/model-gateways/{name}", auth(http.HandlerFunc(h.update)))
@@ -117,6 +119,33 @@ func (h *GatewayHandler) requireAdmin(w http.ResponseWriter, r *http.Request) (P
 type gatewayView struct {
 	*gateway.Gateway
 	Source string `json:"source"`
+	// Protocol 是归一后的协议标识；Capabilities 是协议注册表声明并实际生效的能力清单。
+	// 能力与协议判定统一由后端下发，前端不再自行硬编码 provider 名称分支。
+	Protocol     string               `json:"protocol"`
+	Capabilities []gateway.Capability `json:"capabilities"`
+}
+
+func newGatewayView(gw *gateway.Gateway, source string) *gatewayView {
+	if gw == nil {
+		return nil
+	}
+	return &gatewayView{
+		Gateway:      gw,
+		Source:       source,
+		Protocol:     gateway.EffectiveProtocol(gw.Kind, gw.Provider, gw.BaseURL),
+		Capabilities: gateway.CapabilitiesFor(gw.Kind, gw.Provider, gw.BaseURL),
+	}
+}
+
+// catalog 返回协议目录（含类别、能力、默认模板与提示文案键），供模型服务页动态渲染。
+func (h *GatewayHandler) catalog(w http.ResponseWriter, r *http.Request) {
+	if _, ok := h.requireAdmin(w, r); !ok {
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"kinds":     gateway.AllKinds(),
+		"protocols": gateway.ProtocolCatalog(),
+	})
 }
 
 const (
@@ -130,8 +159,12 @@ func (h *GatewayHandler) list(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	kind := gateway.Kind(strings.TrimSpace(r.URL.Query().Get("kind")))
-	kinds := []gateway.Kind{gateway.KindTTS, gateway.KindLLM}
-	if kind == gateway.KindTTS || kind == gateway.KindLLM {
+	kinds := gateway.AllKinds()
+	if kind != "" {
+		if _, ok := gateway.LookupKind(kind); !ok {
+			http.Error(w, `{"code":"invalid","message":"kind must be tts, llm or asr"}`, http.StatusBadRequest)
+			return
+		}
 		kinds = []gateway.Kind{kind}
 	}
 	// 空列表编码成 [] 而不是 null：前端拿到 null 时会分成"没配"和"请求失败"两种分支。
@@ -145,7 +178,7 @@ func (h *GatewayHandler) list(w http.ResponseWriter, r *http.Request) {
 		seen := make(map[string]bool, len(own))
 		for _, gw := range own {
 			seen[gw.Name] = true
-			out = append(out, gatewayView{Gateway: gw, Source: gatewaySourceTenant})
+			out = append(out, *newGatewayView(gw, gatewaySourceTenant))
 		}
 		// 平台共享行只在租户作用域合并：平台视角看自己的列表，不该混进别人的行。
 		//
@@ -163,7 +196,7 @@ func (h *GatewayHandler) list(w http.ResponseWriter, r *http.Request) {
 			if seen[gw.Name] {
 				continue
 			}
-			out = append(out, gatewayView{Gateway: gw, Source: gatewaySourcePlatform})
+			out = append(out, *newGatewayView(gw, gatewaySourcePlatform))
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"gateways": out})
@@ -198,7 +231,7 @@ func (h *GatewayHandler) create(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = h.record(r, p, "gateway.create", gw.Name, map[string]any{"kind": string(gw.Kind)})
 	created, _ := h.store.Get(r.Context(), p.TenantID, gw.Name, gw.Kind)
-	writeJSON(w, http.StatusCreated, map[string]any{"gateway": created})
+	writeJSON(w, http.StatusCreated, map[string]any{"gateway": newGatewayView(created, gatewaySourceTenant)})
 }
 
 func (h *GatewayHandler) update(w http.ResponseWriter, r *http.Request) {
@@ -259,9 +292,7 @@ func (h *GatewayHandler) update(w http.ResponseWriter, r *http.Request) {
 	if req.Enabled != nil {
 		gw.Enabled = *req.Enabled
 	}
-	if gw.Kind == gateway.KindTTS {
-		gw.Provider = gateway.NormalizeProvider(gw.Provider, gw.BaseURL)
-	}
+	gw.Provider = gateway.NormalizeProviderForKind(gw.Kind, gw.Provider, gw.BaseURL)
 	var saveErr error
 	if oldKind != kind {
 		saveErr = h.store.ChangeKind(r.Context(), gw, oldKind, req.APIKey)
@@ -282,7 +313,7 @@ func (h *GatewayHandler) update(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = h.record(r, p, "gateway.update", name, map[string]any{"kind": string(gw.Kind), "version": gw.Version})
 	updated, _ := h.store.Get(r.Context(), p.TenantID, name, gw.Kind)
-	writeJSON(w, http.StatusOK, map[string]any{"gateway": updated})
+	writeJSON(w, http.StatusOK, map[string]any{"gateway": newGatewayView(updated, gatewaySourceTenant)})
 }
 
 func valueOr(req, cur string) string {
@@ -300,7 +331,7 @@ func (h *GatewayHandler) delete(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	kind, _ := parseKind(r.URL.Query().Get("kind"))
 	if kind == "" {
-		http.Error(w, `{"code":"invalid","message":"kind query param is required (tts|llm)"}`, http.StatusBadRequest)
+		http.Error(w, `{"code":"invalid","message":"kind query param is required (tts|llm|asr)"}`, http.StatusBadRequest)
 		return
 	}
 	if err := h.store.Delete(r.Context(), p.TenantID, name, kind); err != nil {
@@ -323,7 +354,7 @@ func (h *GatewayHandler) setDefault(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	kind, _ := parseKind(r.URL.Query().Get("kind"))
 	if kind == "" {
-		http.Error(w, `{"code":"invalid","message":"kind query param is required (tts|llm)"}`, http.StatusBadRequest)
+		http.Error(w, `{"code":"invalid","message":"kind query param is required (tts|llm|asr)"}`, http.StatusBadRequest)
 		return
 	}
 	if err := h.store.SetDefault(r.Context(), p.TenantID, name, kind); err != nil {
@@ -390,7 +421,7 @@ func (h *GatewayHandler) test(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	kind, _ := parseKind(r.URL.Query().Get("kind"))
 	if kind == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"code": "invalid", "message": "kind query param is required (tts|llm)"})
+		writeJSON(w, http.StatusBadRequest, map[string]any{"code": "invalid", "message": "kind query param is required (tts|llm|asr)"})
 		return
 	}
 	auditPrincipal := p
@@ -464,11 +495,9 @@ func buildGateway(tenantID string, req *gatewayRequest) (*gateway.Gateway, error
 	if provider == "" {
 		provider = gateway.ProviderOpenAICompatible
 	}
-	// TTS：空值/旧 openai_compatible + 硅基流动官方地址归一为 siliconflow，
-	// 让运行时启用 /v1/uploads/audio/voice 声音克隆能力（其他 OpenAI 兼容网关保持原值）。
-	if kind == gateway.KindTTS {
-		provider = gateway.NormalizeProvider(provider, strings.TrimRight(baseURL, "/"))
-	}
+	// 按类别与协议归一：TTS/ASR 的硅基流动官方地址归一为 siliconflow，
+	// 使运行时按协议目录启用对应能力（克隆上传 / 独立识别模型）。
+	provider = gateway.NormalizeProviderForKind(kind, provider, strings.TrimRight(baseURL, "/"))
 	enabled := true
 	if req.Enabled != nil {
 		enabled = *req.Enabled
@@ -488,9 +517,11 @@ func parseKind(s string) (gateway.Kind, error) {
 		return gateway.KindTTS, nil
 	case "llm":
 		return gateway.KindLLM, nil
+	case "asr":
+		return gateway.KindASR, nil
 	case "":
-		return "", errors.New("kind is required (tts|llm)")
+		return "", errors.New("kind is required (tts|llm|asr)")
 	default:
-		return "", errors.New("kind must be tts or llm")
+		return "", errors.New("kind must be tts, llm or asr")
 	}
 }

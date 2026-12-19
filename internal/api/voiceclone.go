@@ -157,6 +157,7 @@ func voiceCloneCreate(w http.ResponseWriter, r *http.Request, deps voiceCloneDep
 	note := strings.TrimSpace(r.FormValue("note"))
 	refText := strings.TrimSpace(r.FormValue("refText"))
 	model := strings.TrimSpace(r.FormValue("model"))
+	gatewayName := strings.TrimSpace(r.FormValue("gateway"))
 	if name == "" || refText == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"code": "invalid_argument", "message": "name and refText are required"})
 		return
@@ -188,21 +189,27 @@ func voiceCloneCreate(w http.ResponseWriter, r *http.Request, deps voiceCloneDep
 		writeJSON(w, http.StatusBadRequest, map[string]any{"code": "invalid_argument", "message": "empty sample audio"})
 		return
 	}
-	// 先判定当前 TTS 网关的克隆能力：不支持时在落存储前就拒绝，
+	// 解析所选（或默认）TTS 网关并校验克隆能力：不支持时在落存储前就拒绝，
 	// 避免建出一条永远无法试听/配音的假成功音色。
-	provider, resolvedModel, err := deps.cloneProviderFor(r.Context(), principal.TenantID, model)
+	target, err := deps.resolveCloneTarget(r.Context(), principal.TenantID, model, gatewayName)
 	if err != nil {
+		if errors.Is(err, errCloneGatewayMissing) {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"code": "gateway_not_found", "message": sanitizeProviderError(err)})
+			return
+		}
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"code": "clone_unsupported", "message": sanitizeProviderError(err)})
 		return
 	}
-	remoteClone := tts.SupportsRemoteVoiceCloneOf(provider)
-	if !remoteClone && !tts.SupportsReferenceOf(provider) {
+	if target.Mode == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]any{
 			"code":    "clone_unsupported",
 			"message": "configured TTS gateway does not support voice cloning; choose SiliconFlow or CosyVoice in Model services",
 		})
 		return
 	}
+	provider := target.Provider
+	resolvedModel := target.Model
+	remoteClone := target.Mode == "remote"
 	if resolvedModel == "" {
 		resolvedModel = strings.TrimSpace(model)
 	}
@@ -232,17 +239,24 @@ func voiceCloneCreate(w http.ResponseWriter, r *http.Request, deps voiceCloneDep
 		remoteVoiceID = uri
 	}
 
+	boundGateway, boundProtocol := "", ""
+	if target.Config != nil {
+		boundGateway, boundProtocol = target.Config.Name, target.Protocol
+	}
 	clone := app.VoiceClone{
 		ID: id, TenantID: principal.TenantID, OwnerUserID: principal.UserID,
 		Name: name, Note: note, Model: resolvedModel, RefText: refText,
-		SampleKey: key.String(), RemoteVoiceID: remoteVoiceID, Status: app.VoiceCloneReady,
+		SampleKey: key.String(), RemoteVoiceID: remoteVoiceID,
+		GatewayName: boundGateway, Protocol: boundProtocol, Status: app.VoiceCloneReady,
 	}
 	if err := deps.store.Create(r.Context(), clone); err != nil {
 		_ = deps.objects.Delete(r.Context(), key)
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"code": "internal", "message": "create voice clone failed"})
 		return
 	}
-	deps.record(r, principal, "voiceclone.create", id, map[string]any{"name": name, "model": resolvedModel, "remote": remoteVoiceID != ""})
+	deps.record(r, principal, "voiceclone.create", id, map[string]any{
+		"name": name, "model": resolvedModel, "remote": remoteVoiceID != "", "gateway": boundGateway,
+	})
 	writeJSON(w, http.StatusOK, map[string]any{"clone": clone})
 }
 
@@ -325,9 +339,22 @@ func voiceClonePreview(w http.ResponseWriter, r *http.Request, deps voiceCloneDe
 		return
 	}
 
-	provider, _, err := deps.cloneProviderFor(r.Context(), principal.TenantID, clone.Model)
+	// 优先回到创建该音色时绑定的网关；历史数据（未绑定）按 model / 默认网关解析。
+	target, err := deps.resolveCloneTarget(r.Context(), principal.TenantID, clone.Model, clone.GatewayName)
 	if err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]any{"code": "tts_failed", "message": sanitizeProviderError(err)})
+		code := "tts_failed"
+		if errors.Is(err, errCloneGatewayMissing) {
+			code = "clone_gateway_unavailable"
+		}
+		writeJSON(w, http.StatusBadGateway, map[string]any{"code": code, "message": sanitizeProviderError(err)})
+		return
+	}
+	provider := target.Provider
+	if clone.GatewayName != "" && clone.Protocol != "" && target.Config != nil && target.Protocol != clone.Protocol {
+		writeJSON(w, http.StatusBadGateway, map[string]any{
+			"code":    "clone_gateway_unavailable",
+			"message": fmt.Sprintf("voice clone was created with protocol %q but bound gateway %q now uses %q", clone.Protocol, target.Config.Name, target.Protocol),
+		})
 		return
 	}
 	request := tts.SynthesisRequest{
@@ -338,19 +365,19 @@ func voiceClonePreview(w http.ResponseWriter, r *http.Request, deps voiceCloneDe
 	}
 	if remote := strings.TrimSpace(clone.RemoteVoiceID); remote != "" {
 		// 远端克隆音色：直接把保存的 speech:... uri 作为 voice 合成，不再上传参考音频。
-		if !tts.SupportsRemoteVoiceCloneOf(provider) {
+		if target.Mode != "remote" {
 			writeJSON(w, http.StatusBadGateway, map[string]any{
 				"code":    "clone_unsupported",
-				"message": "configured TTS gateway does not support cloned voices; select a SiliconFlow or CosyVoice gateway",
+				"message": "bound TTS gateway does not support remote cloned voices; select a SiliconFlow gateway",
 			})
 			return
 		}
 		request.VoiceID = remote
 	} else {
-		if !tts.SupportsReferenceOf(provider) {
+		if target.Mode != "zero_shot" {
 			writeJSON(w, http.StatusBadGateway, map[string]any{
 				"code":    "clone_unsupported",
-				"message": "configured TTS gateway does not support zero-shot reference audio; recreate the voice with a SiliconFlow gateway",
+				"message": "bound TTS gateway does not support zero-shot reference audio; recreate the voice with a CosyVoice gateway",
 			})
 			return
 		}
@@ -393,61 +420,187 @@ func (d voiceCloneDeps) assertOwner(ctx context.Context, principal Principal, id
 	return nil
 }
 
-// cloneCapabilityView 是管理面判断当前默认 TTS 网关是否支持声音克隆的结果。
+// cloneGatewayChoice 是克隆向导可选的 TTS 网关（仅启用且声明支持克隆的协议）。
+type cloneGatewayChoice struct {
+	Name      string `json:"name"`
+	Protocol  string `json:"protocol,omitempty"`
+	Model     string `json:"model,omitempty"`
+	Mode      string `json:"mode,omitempty"`
+	IsDefault bool   `json:"isDefault,omitempty"`
+}
+
+// cloneCapabilityView 是克隆页的能力判定：既保留默认网关结果（兼容旧前端），
+// 也列出所有可用的克隆网关供向导显式选择（用户可选择非默认的克隆网关）。
 type cloneCapabilityView struct {
 	Supported bool   `json:"supported"`
 	Provider  string `json:"provider,omitempty"`
-	// Mode: remote=硅基流动自定义音色；zero_shot=本地 CosyVoice 参考音频。
-	Mode string `json:"mode,omitempty"`
+	// Mode: remote=远端注册自定义音色；zero_shot=本地 CosyVoice 参考音频。
+	Mode     string               `json:"mode,omitempty"`
+	Gateways []cloneGatewayChoice `json:"gateways,omitempty"`
+}
+
+func cloneModeOf(provider tts.TTSProvider) string {
+	switch {
+	case tts.SupportsRemoteVoiceCloneOf(provider):
+		return "remote"
+	case tts.SupportsReferenceOf(provider):
+		return "zero_shot"
+	default:
+		return ""
+	}
 }
 
 func (d voiceCloneDeps) cloneCapability(ctx context.Context, tenantID string) cloneCapabilityView {
 	if d.provider != nil {
-		if tts.SupportsRemoteVoiceCloneOf(d.provider) {
-			return cloneCapabilityView{Supported: true, Mode: "remote"}
-		}
-		if tts.SupportsReferenceOf(d.provider) {
-			return cloneCapabilityView{Supported: true, Mode: "zero_shot"}
+		if mode := cloneModeOf(d.provider); mode != "" {
+			return cloneCapabilityView{Supported: true, Mode: mode}
 		}
 		return cloneCapabilityView{}
 	}
+	view := cloneCapabilityView{}
 	if d.gateways == nil {
-		return cloneCapabilityView{}
+		return view
 	}
-	cfg, err := d.gateways.Resolve(ctx, tenantID, gateway.KindTTS)
-	if err != nil || cfg == nil {
-		return cloneCapabilityView{}
+	defaultName := ""
+	var defaultChoice *cloneGatewayChoice
+	if cfg, err := d.gateways.Resolve(ctx, tenantID, gateway.KindTTS); err == nil && cfg != nil {
+		defaultName = cfg.Name
+		proto := gateway.EffectiveProtocol(gateway.KindTTS, cfg.Provider, cfg.BaseURL)
+		mode := gateway.CloneModeFor(gateway.KindTTS, cfg.Provider, cfg.BaseURL)
+		view.Provider = proto
+		if mode != "" {
+			view.Mode = mode
+			view.Supported = true
+			if strings.TrimSpace(cfg.Name) != "" {
+				defaultChoice = &cloneGatewayChoice{
+					Name: cfg.Name, Protocol: proto, Model: cfg.Model, Mode: mode, IsDefault: true,
+				}
+			}
+		}
 	}
-	provider := gateway.EffectiveProvider(cfg.Provider, cfg.BaseURL)
-	if gateway.SupportsRemoteVoiceClone(provider, cfg.BaseURL) {
-		return cloneCapabilityView{Supported: true, Provider: provider, Mode: "remote"}
+
+	// 枚举租户 + 平台共享的克隆网关；同名平台行被租户行遮挡（即使租户行不支持克隆，
+	// 运行时也不会用到平台同名行，不能把它列为可选，否则试听/合成会落到租户行失败）。
+	var choices []cloneGatewayChoice
+	seen := map[string]bool{}
+	tenantNames := map[string]bool{}
+	addRows := func(rows []*gateway.Gateway, own bool) {
+		for _, gw := range rows {
+			if gw == nil {
+				continue
+			}
+			name := strings.TrimSpace(gw.Name)
+			if name == "" {
+				continue
+			}
+			if own {
+				tenantNames[name] = true
+			} else if tenantNames[name] {
+				continue
+			}
+			if !gw.Enabled || seen[name] {
+				continue
+			}
+			mode := gateway.CloneModeFor(gateway.KindTTS, gw.Provider, gw.BaseURL)
+			if mode == "" {
+				continue
+			}
+			seen[name] = true
+			choices = append(choices, cloneGatewayChoice{
+				Name: name, Protocol: gateway.EffectiveProtocol(gateway.KindTTS, gw.Provider, gw.BaseURL),
+				Model: gw.Model, Mode: mode, IsDefault: name == defaultName,
+			})
+		}
 	}
-	if provider == gateway.ProviderCosyVoice {
-		return cloneCapabilityView{Supported: true, Provider: provider, Mode: "zero_shot"}
+	if rows, err := d.gateways.List(ctx, tenantID, gateway.KindTTS); err == nil {
+		addRows(rows, true)
 	}
-	return cloneCapabilityView{Provider: provider}
+	if tenantID != gateway.PlatformTenantID {
+		if rows, err := d.gateways.List(ctx, gateway.PlatformTenantID, gateway.KindTTS); err == nil {
+			addRows(rows, false)
+		}
+	}
+	// 默认网关支持克隆但存储列表未返回该行（如测试替身）时仍补充为可选项。
+	if defaultChoice != nil && !seen[defaultChoice.Name] && len(choices) == 0 {
+		choices = append(choices, *defaultChoice)
+	}
+	if len(choices) > 1 {
+		for i := 1; i < len(choices); i++ {
+			if choices[i].IsDefault {
+				choices[0], choices[i] = choices[i], choices[0]
+				break
+			}
+		}
+	}
+	if len(choices) > 0 {
+		view.Gateways = choices
+		if !view.Supported {
+			view.Supported = true
+			view.Provider = choices[0].Protocol
+			view.Mode = choices[0].Mode
+		}
+	}
+	return view
 }
 
-// cloneProviderFor 解析创建/试听克隆音色使用的 TTS 网关与模型。
-// model 为空时按租户默认 TTS 网关解析；非空时按模型行解析（找不到显式报错）。
-func (d voiceCloneDeps) cloneProviderFor(ctx context.Context, tenantID, model string) (tts.TTSProvider, string, error) {
+// cloneGatewayTarget 是创建/试听克隆音色时解析到的 TTS 网关目标。
+type cloneGatewayTarget struct {
+	Provider tts.TTSProvider
+	Config   *gateway.Config
+	Protocol string
+	Model    string
+	// Mode: remote=远端注册自定义音色；zero_shot=本地 CosyVoice 参考音频；空=不支持克隆。
+	Mode string
+}
+
+var errCloneGatewayMissing = errors.New("voice clone: selected TTS gateway not found")
+
+// resolveCloneTarget 解析创建/试听克隆音色使用的 TTS 网关：
+// gatewayName 非空时按名字解析（租户优先、平台兜底，绑定关系明确）；
+// 为空时保持历史行为：model 为空取租户默认网关，非空按模型行解析。
+func (d voiceCloneDeps) resolveCloneTarget(ctx context.Context, tenantID, model, gatewayName string) (cloneGatewayTarget, error) {
 	if d.provider != nil {
-		return d.provider, strings.TrimSpace(model), nil
+		mode := cloneModeOf(d.provider)
+		proto := ""
+		switch mode {
+		case "remote":
+			proto = gateway.ProviderSiliconFlow
+		case "zero_shot":
+			proto = gateway.ProviderCosyVoice
+		}
+		return cloneGatewayTarget{Provider: d.provider, Protocol: proto, Model: strings.TrimSpace(model), Mode: mode}, nil
 	}
 	if d.gateways == nil {
-		return nil, "", errors.New("voice clone: model gateway not configured")
+		return cloneGatewayTarget{}, errors.New("voice clone: model gateway not configured")
 	}
-	cfg, err := gateway.ResolveModel(ctx, d.gateways, tenantID, gateway.KindTTS, model)
-	if err != nil {
+	var cfg *gateway.Config
+	var err error
+	if name := strings.TrimSpace(gatewayName); name != "" {
+		cfg, err = gateway.ResolveNamed(ctx, d.gateways, tenantID, name, gateway.KindTTS)
 		if errors.Is(err, gateway.ErrNotFound) {
-			return nil, "", errors.New("voice clone: no TTS gateway configured")
+			return cloneGatewayTarget{}, fmt.Errorf("%w: %s", errCloneGatewayMissing, name)
 		}
-		if errors.Is(err, gateway.ErrModelNotConfigured) {
-			return nil, "", fmt.Errorf("voice clone: TTS model %q is not configured", model)
+		if err != nil {
+			return cloneGatewayTarget{}, err
 		}
-		return nil, "", err
+	} else {
+		cfg, err = gateway.ResolveModel(ctx, d.gateways, tenantID, gateway.KindTTS, model)
+		if err != nil {
+			if errors.Is(err, gateway.ErrNotFound) {
+				return cloneGatewayTarget{}, errors.New("voice clone: no TTS gateway configured")
+			}
+			if errors.Is(err, gateway.ErrModelNotConfigured) {
+				return cloneGatewayTarget{}, fmt.Errorf("voice clone: TTS model %q is not configured", model)
+			}
+			return cloneGatewayTarget{}, err
+		}
 	}
-	return gateway.NewTTSProvider(cfg), cfg.Model, nil
+	provider := gateway.NewTTSProvider(cfg)
+	return cloneGatewayTarget{
+		Provider: provider, Config: cfg,
+		Protocol: gateway.EffectiveProtocol(gateway.KindTTS, cfg.Provider, cfg.BaseURL),
+		Model:    cfg.Model, Mode: cloneModeOf(provider),
+	}, nil
 }
 
 // voiceCloneTranscribe 用自动语音识别把样本音频转写为参考文本。
@@ -563,23 +716,35 @@ func asrCandidateConfigs(ctx context.Context, store gateway.StoreResolver, tenan
 	if store == nil {
 		return nil
 	}
+	// 1) 独立 ASR 网关优先：配置了 kind=asr 的网关就只使用它（模型可配，
+	// 不再写死 SenseVoiceSmall，也不会拿 TTS/LLM 的密钥意外计费）。
+	if cfg, err := store.Resolve(ctx, tenantID, gateway.KindASR); err == nil {
+		if c, ok := asrConfigFromGateway(cfg, true); ok {
+			return []asr.Config{c}
+		}
+		return nil
+	} else if !errors.Is(err, gateway.ErrNotFound) {
+		// 解密失败/数据库故障等错误不能悄悄退回其它网关的凭据。
+		return nil
+	}
+	// 2) 兼容旧部署：尚未配置独立 ASR 网关时，沿用原候选顺序：
+	//    非 CosyVoice 的 TTS 网关（如 SiliconFlow，同 Key 可调 /audio/transcriptions）→ LLM 网关兜底。
 	var cfgs []asr.Config
 	seen := map[string]bool{}
 	add := func(cfg *gateway.Config) {
 		if cfg == nil {
 			return
 		}
-		baseURL := strings.TrimSpace(cfg.BaseURL)
-		apiKey := strings.TrimSpace(cfg.APIKey)
-		if baseURL == "" || apiKey == "" {
-			return
-		}
-		key := baseURL + "\x00" + apiKey
+		key := strings.TrimSpace(cfg.BaseURL) + "\x00" + strings.TrimSpace(cfg.APIKey)
 		if seen[key] {
 			return
 		}
+		c, ok := asrConfigFromGateway(cfg, false)
+		if !ok {
+			return
+		}
 		seen[key] = true
-		cfgs = append(cfgs, asr.Config{BaseURL: baseURL, APIKey: apiKey})
+		cfgs = append(cfgs, c)
 	}
 	if cfg, err := store.Resolve(ctx, tenantID, gateway.KindTTS); err == nil &&
 		!strings.EqualFold(strings.TrimSpace(cfg.Provider), gateway.ProviderCosyVoice) {
@@ -589,6 +754,25 @@ func asrCandidateConfigs(ctx context.Context, store gateway.StoreResolver, tenan
 		add(cfg)
 	}
 	return cfgs
+}
+
+// asrConfigFromGateway 把网关配置转成 ASR 客户端配置。
+// includeModel=true 用于独立 ASR 网关（尊重其配置模型，空则客户端用默认模型）；
+// 兼容回退路径 includeModel=false，避免把 TTS/LLM 的模型名误传给转写接口。
+func asrConfigFromGateway(cfg *gateway.Config, includeModel bool) (asr.Config, bool) {
+	if cfg == nil {
+		return asr.Config{}, false
+	}
+	baseURL := strings.TrimSpace(cfg.BaseURL)
+	apiKey := strings.TrimSpace(cfg.APIKey)
+	if baseURL == "" || apiKey == "" {
+		return asr.Config{}, false
+	}
+	out := asr.Config{BaseURL: baseURL, APIKey: apiKey}
+	if includeModel {
+		out.Model = strings.TrimSpace(cfg.Model)
+	}
+	return out, true
 }
 
 func (d voiceCloneDeps) record(r *http.Request, principal Principal, action, id string, meta map[string]any) {

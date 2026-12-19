@@ -21,10 +21,22 @@ export type VoiceClone = {
   sampleKey: string;
   /** 供应商侧已注册的克隆音色 ID（如 SiliconFlow 的 speech:...）；本地 CosyVoice 为零样本模式时为空。 */
   remoteVoiceId?: string;
+  /** 创建该音色时绑定的 TTS 网关与协议（历史数据为空，按默认网关解析）。 */
+  gatewayName?: string;
+  protocol?: string;
   status: VoiceCloneStatus;
   usageCount: number;
   createdAt: string;
   updatedAt: string;
+};
+
+export type VoiceCloneGateway = {
+  name: string;
+  protocol?: string;
+  model?: string;
+  /** remote=远端注册自定义音色；zero_shot=本地 CosyVoice 参考音频。 */
+  mode?: string;
+  isDefault?: boolean;
 };
 
 export type VoiceCloneCapability = {
@@ -32,6 +44,8 @@ export type VoiceCloneCapability = {
   provider?: string;
   /** remote=硅基流动自定义音色；zero_shot=本地 CosyVoice 参考音频。 */
   mode?: string;
+  /** 当前可用且支持克隆的网关；向导据此显式选择，避免依赖默认网关。 */
+  gateways?: VoiceCloneGateway[];
 };
 
 export type VoiceCloneList = {
@@ -49,6 +63,8 @@ export type CreateVoiceCloneInput = {
   note?: string;
   refText: string;
   model?: string;
+  /** 选定的 TTS 网关名；留空表示跟随默认语音合成网关。 */
+  gateway?: string;
   sample: File;
 };
 
@@ -59,6 +75,7 @@ export async function createVoiceClone(identity: ClientIdentity, input: CreateVo
   form.append('note', input.note ?? '');
   form.append('refText', input.refText);
   form.append('model', input.model ?? '');
+  form.append('gateway', input.gateway ?? '');
   form.append('sample', input.sample, input.sample.name || 'sample.wav');
   const data = await requestJSONForm<{ clone: VoiceClone }>(identity, '/api/voice-clones', form);
   return data.clone;

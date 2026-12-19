@@ -73,7 +73,7 @@ func NewScriptService(store narration.Store, jobs JobCreator, members membership
 // registerScriptRoutes 提供不经 proto 的项目级讲稿列表。编辑器进入页面时只需要“已有讲稿”，
 // 若逐页调用 ScriptService.Get，未生成页会产生大量 404。列表接口直接返回已存在 revisions。
 func registerScriptRoutes(mux *http.ServeMux, scripts narration.Store, members membership.Reader, projects project.ProjectStore, recorder audit.Recorder, gateways gateway.StoreResolver, auth func(http.Handler) http.Handler) {
-	providers := gateway.NewProviderCache()
+	providers := gateway.NewComponent(gateways)
 	mux.Handle("GET /projects/{pid}/scripts", auth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		principal, err := requirePrincipal(r.Context())
 		if err != nil {
@@ -131,7 +131,7 @@ func registerScriptRoutes(mux *http.ServeMux, scripts narration.Store, members m
 			writeConnectError(w, connect.NewError(connect.CodeFailedPrecondition, err))
 			return
 		}
-		provider, err := providers.LLM(cfg)
+		provider, err := providers.LLMFor(cfg)
 		if err != nil {
 			writeConnectError(w, connect.NewError(connect.CodeInternal, err))
 			return

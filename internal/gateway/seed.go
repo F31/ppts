@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/F31/ppts/internal/config"
+	"github.com/F31/ppts/internal/integrations/asr"
 	"github.com/F31/ppts/internal/tenant"
 )
 
@@ -39,6 +40,10 @@ type Env struct {
 	LLMAPIKey   string
 	LLMModel    string
 	LLMVision   string
+	ASRProvider string
+	ASRBaseURL  string
+	ASRAPIKey   string
+	ASRModel    string
 }
 
 // EnvFromEnv 读取 PPTS_TTS_* / PPTS_LLM_* 环境变量。
@@ -54,6 +59,10 @@ func EnvFromEnv() Env {
 		LLMAPIKey:   config.String("PPTS_LLM_API_KEY", ""),
 		LLMModel:    config.String("PPTS_LLM_MODEL", ""),
 		LLMVision:   config.String("PPTS_LLM_VISION_MODEL", ""),
+		ASRProvider: config.String("PPTS_ASR_PROVIDER", ""),
+		ASRBaseURL:  config.String("PPTS_ASR_BASE_URL", ""),
+		ASRAPIKey:   config.String("PPTS_ASR_API_KEY", ""),
+		ASRModel:    config.String("PPTS_ASR_MODEL", ""),
 	}
 }
 
@@ -81,6 +90,38 @@ func SeedFromEnv(ctx context.Context, store Store, env Env) error {
 			IsDefault:   true, Enabled: true,
 		}); err != nil {
 			return err
+		}
+	}
+	// 语音识别独立网关：显式 PPTS_ASR_* 优先；未单独配置时沿用硅基流动 TTS 的
+	// BaseURL/API Key（同一把 Key 可调 /v1/audio/transcriptions），让旧部署升级后
+	// 无需重新录入密钥即可获得独立 ASR 网关；用户后续可在模型服务页单独替换。
+	asrProvider, asrBase, asrKey, asrModel := strings.TrimSpace(env.ASRProvider), strings.TrimSpace(env.ASRBaseURL), strings.TrimSpace(env.ASRAPIKey), strings.TrimSpace(env.ASRModel)
+	if asrKey == "" && env.TTSProvider == "siliconflow" && env.TTSAPIKey != "" {
+		asrKey = env.TTSAPIKey
+		if asrProvider == "" {
+			asrProvider = ProviderSiliconFlow
+		}
+		if asrBase == "" {
+			asrBase = env.TTSBaseURL
+		}
+	}
+	if asrKey != "" {
+		if asrProvider == "" {
+			asrProvider = ProviderOpenAICompatible
+		}
+		if asrBase == "" && asrProvider == ProviderSiliconFlow {
+			asrBase = "https://api.siliconflow.cn"
+		}
+		if asrBase != "" {
+			if err := seedKind(ctx, store, KindASR, asrKey, &Gateway{
+				TenantID: PlatformTenantID, Name: "env", Kind: KindASR,
+				Provider:  NormalizeProviderForKind(KindASR, asrProvider, asrBase),
+				BaseURL:   strings.TrimRight(asrBase, "/"),
+				Model:     defaultIfEmpty(asrModel, asr.DefaultModel),
+				IsDefault: true, Enabled: true,
+			}); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

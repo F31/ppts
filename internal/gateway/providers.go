@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/F31/ppts/internal/config"
+	"github.com/F31/ppts/internal/integrations/asr"
 	"github.com/F31/ppts/internal/integrations/llm"
 	"github.com/F31/ppts/internal/integrations/tts"
 	"github.com/F31/ppts/internal/lang"
@@ -63,15 +64,14 @@ func NormalizeProvider(provider, baseURL string) string {
 
 // SupportsRemoteVoiceClone 判断协议是否支持把参考音频注册成远端克隆音色。
 func SupportsRemoteVoiceClone(provider, baseURL string) bool {
-	return EffectiveProvider(provider, baseURL) == ProviderSiliconFlow
+	return HasCapability(CapabilitiesFor(KindTTS, provider, baseURL), CapabilityCloneRemote)
 }
 
 // SupportsVoiceClone 判断网关是否支持声音克隆：
 // 硅基流动（远端自定义音色）与本地 CosyVoice（zero-shot 参考音频）支持；
 // 其他 OpenAI 兼容网关仅能使用预置音色。
 func SupportsVoiceClone(provider, baseURL string) bool {
-	p := EffectiveProvider(provider, baseURL)
-	return p == ProviderSiliconFlow || p == ProviderCosyVoice
+	return CloneModeFor(KindTTS, provider, baseURL) != ""
 }
 
 // NewTTSProvider 从运行时配置构建 TTS 供应商。
@@ -138,13 +138,14 @@ type ProviderCache struct {
 	mu  sync.Mutex
 	tts map[string]tts.TTSProvider
 	llm map[string]*llm.SiliconFlowProvider
+	asr map[string]*asr.Provider
 }
 
 const providerCacheLimit = 32
 
 // NewProviderCache 创建缓存。
 func NewProviderCache() *ProviderCache {
-	return &ProviderCache{tts: map[string]tts.TTSProvider{}, llm: map[string]*llm.SiliconFlowProvider{}}
+	return &ProviderCache{tts: map[string]tts.TTSProvider{}, llm: map[string]*llm.SiliconFlowProvider{}, asr: map[string]*asr.Provider{}}
 }
 
 func cfgKey(cfg *Config) string {
@@ -187,7 +188,26 @@ func (c *ProviderCache) LLM(cfg *Config) (*llm.SiliconFlowProvider, error) {
 	return p, nil
 }
 
-// Probe 对网关做最小真实探活：TTS 合成短文本 / LLM 单 token chat。
+// ASR 返回（缓存的）语音识别客户端实例。
+func (c *ProviderCache) ASR(cfg *Config) (*asr.Provider, error) {
+	key := cfgKey(cfg)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if p, ok := c.asr[key]; ok {
+		return p, nil
+	}
+	p, err := NewASRProvider(cfg)
+	if err != nil {
+		return nil, err
+	}
+	if len(c.asr) >= providerCacheLimit {
+		c.asr = map[string]*asr.Provider{}
+	}
+	c.asr[key] = p
+	return p, nil
+}
+
+// Probe 对网关做最小真实探活：TTS 合成短文本 / LLM 单 token chat / ASR 转写静音样本。
 // 返回耗时与失败原因（不泄露 key）。
 func Probe(ctx context.Context, cfg *Config) (latencyMS int64, err error) {
 	started := time.Now()
@@ -197,6 +217,8 @@ func Probe(ctx context.Context, cfg *Config) (latencyMS int64, err error) {
 		probeErr = probeTTS(ctx, cfg)
 	case KindLLM:
 		probeErr = probeLLM(ctx, cfg)
+	case KindASR:
+		probeErr = probeASR(ctx, cfg)
 	default:
 		probeErr = fmt.Errorf("gateway: unknown kind %q", cfg.Kind)
 	}

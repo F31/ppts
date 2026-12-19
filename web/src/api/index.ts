@@ -19,14 +19,14 @@ export type { NarrationEstimate, ProjectArtifact, LibraryArtifact, NarrationSlid
 export { createUpload, uploadToURL, completeUpload, abortUpload } from './upload';
 export type { UploadSession, CompletedUpload } from './upload';
 export { listAuditEvents, listAuditArchives, sha256Hex } from './audit';
-export { listGateways, createGateway, updateGateway, deleteGateway, setDefaultGateway, testGateway } from './gateway';
-export type { ModelGateway, GatewayTestResult, GatewayScope } from './gateway';
+export { listGateways, listGatewayCatalog, createGateway, updateGateway, deleteGateway, setDefaultGateway, testGateway } from './gateway';
+export type { ModelGateway, GatewayProtocol, GatewayKind, GatewayTestResult, GatewayScope } from './gateway';
 export { getImportReport } from './report';
 export type { ImportReport, ImportReportPage, ImportReportRevision, ImportReportResponse, ImportFinding, ImportFeatures } from './report';
 export { getVoiceSettings, saveVoiceSettings, listVoiceModels, previewVoice } from './voice';
 export type { ProjectVoiceSettings, VoiceModel, VoicePreviewResult } from './voice';
 export { listVoiceClones, createVoiceClone, renameVoiceClone, deleteVoiceClone, previewVoiceClone, transcribeVoiceSample } from './voiceClone';
-export type { VoiceClone, VoiceCloneList, VoiceCloneCapability, VoiceCloneStatus, CreateVoiceCloneInput, VoiceClonePreviewResult } from './voiceClone';
+export type { VoiceClone, VoiceCloneList, VoiceCloneCapability, VoiceCloneGateway, VoiceCloneStatus, CreateVoiceCloneInput, VoiceClonePreviewResult } from './voiceClone';
 export { listJobs, listJobsPage, getJob, getJobDetail, getJobsSummary, getJobsPage, cancelJob, retryFailedJob, watchJobEvents } from './jobs';
 export type { JobPage, JobStepState, JobStep, JobScope, JobExtras, JobDetail, JobListSort, JobListRow, JobsPageResult, JobEventMessage } from './jobs';
 export { listMembers, updateMemberProfile, getMyProfile, saveMyProfile, listTags, createTag, renameTag, deleteTag, listFolders, createFolder, renameFolder, deleteFolder, listProjectOrganization, attachTag, detachTag, moveProject, setMemberRole, removeMember, getQuota, getUsage, getProjectUsage, getStorageUsage, getPolicy } from './tenant';

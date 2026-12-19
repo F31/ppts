@@ -23,6 +23,8 @@ type VoiceCloneTarget struct {
 	RemoteVoiceID string
 	// Reference 非空：本地 CosyVoice 零样本参考音频。
 	Reference *tts.VoiceReference
+	// GatewayName 是音色绑定的 TTS 网关名（历史数据为空）；供需要校验绑定网关的调用方使用。
+	GatewayName string
 }
 
 // VoiceCloneRefResolver 从音色资产存储 + 对象存储解析克隆样本。
@@ -49,7 +51,7 @@ func (r *VoiceCloneRefResolver) Resolve(ctx context.Context, tenantID, voiceID s
 	}
 	// 远端克隆音色：创建时已上传参考音频并保存 speech:... uri，合成不再需要样本字节。
 	if remote := strings.TrimSpace(clone.RemoteVoiceID); remote != "" {
-		return &VoiceCloneTarget{RemoteVoiceID: remote}, nil
+		return &VoiceCloneTarget{RemoteVoiceID: remote, GatewayName: clone.GatewayName}, nil
 	}
 	if r.Objects == nil {
 		return nil, errors.New("voice clone: object store not configured")
@@ -70,5 +72,5 @@ func (r *VoiceCloneRefResolver) Resolve(ctx context.Context, tenantID, voiceID s
 	if len(wav) == 0 {
 		return nil, errors.New("voice clone: empty sample audio")
 	}
-	return &VoiceCloneTarget{Reference: &tts.VoiceReference{WAV: wav, Text: clone.RefText}}, nil
+	return &VoiceCloneTarget{Reference: &tts.VoiceReference{WAV: wav, Text: clone.RefText}, GatewayName: clone.GatewayName}, nil
 }

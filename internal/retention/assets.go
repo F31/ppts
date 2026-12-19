@@ -78,6 +78,9 @@ var assetRegistry = []assetSpec{
 		Note:  "上传临时件，由 pending 超时中止流程治理"},
 	{Name: "audit", Expires: false, Note: "审计归档，合规数据，永不自动删"},
 	{Name: "tenant", Expires: false, Note: "租户导出件，由导出流程治理"},
+	{Name: "sample", Expires: false,
+		Owner: &ownerCheck{Table: "voice_clones", Column: "sample_key", InventoryColumn: "object_key"},
+		Note:  "声音克隆样本，随 voice_clones.sample_key 引用保留；音色删除后按孤儿回收"},
 }
 
 func assetSpecOf(assetType string) (assetSpec, bool) {

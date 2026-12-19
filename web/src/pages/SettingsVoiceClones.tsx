@@ -141,7 +141,10 @@ export function SettingsVoiceClones({ identity }: { identity: ClientIdentity }) 
       }
     } catch (err) {
       if (seq === previewSeqRef.current) {
-        setError(describeApiError(err, t('voiceclone.previewFailed'), t));
+        const code = err instanceof ConnectError ? err.code : '';
+        setError(code === 'clone_gateway_unavailable'
+          ? t('voiceclone.cloneGatewayUnavailable')
+          : describeApiError(err, t('voiceclone.previewFailed'), t));
       }
     } finally {
       if (seq === previewSeqRef.current) setPreviewLoadingId('');
@@ -249,6 +252,7 @@ export function SettingsVoiceClones({ identity }: { identity: ClientIdentity }) 
               </div>
               <div className="vcard-meta-row">
                 <span>{t('voiceclone.model')}: {clone.model || t('voiceclone.defaultModel')}</span>
+                {clone.gatewayName && <span>{t('voiceclone.gatewayMeta', { name: clone.gatewayName })}</span>}
                 <span>{t('voiceclone.usage', { count: clone.usageCount })}</span>
               </div>
               <div className="row-actions">
@@ -320,6 +324,18 @@ type WizardProps = {
 
 function CloneWizard({ identity, t, lang, quota, capability, onClose, onCreated }: WizardProps) {
   const cloneSupported = capability?.supported !== false;
+  // 克隆网关由管理面按协议能力下发；旧后端没有 gateways 字段时沿用默认网关解析。
+  const gatewayChoices = capability?.gateways ?? [];
+  const [gatewayName, setGatewayName] = useState(
+    () => gatewayChoices.find((gw) => gw.isDefault)?.name ?? gatewayChoices[0]?.name ?? ''
+  );
+  useEffect(() => {
+    if (gatewayChoices.length === 0) return;
+    setGatewayName((current) => (current && gatewayChoices.some((gw) => gw.name === current)
+      ? current
+      : gatewayChoices.find((gw) => gw.isDefault)?.name ?? gatewayChoices[0].name));
+  }, [capability]);
+  const gatewayReady = gatewayChoices.length === 0 || gatewayName.length > 0;
   const dialogRef = useDialogA11y<HTMLDivElement>(onClose);
   const [step, setStep] = useState<WizardStep>(1);
   const [method, setMethod] = useState<'record' | 'upload'>('record');
@@ -612,7 +628,7 @@ function CloneWizard({ identity, t, lang, quota, capability, onClose, onCreated 
   const refValid = refText.trim().length >= 5 && refText.trim().length <= 200;
   const canNext =
     step === 1 ? sampleValid && refValid && !transcribing :
-    step === 2 ? cloneSupported && consent1 && consent2 && name.trim().length > 0 : true;
+    step === 2 ? cloneSupported && gatewayReady && consent1 && consent2 && name.trim().length > 0 : true;
 
   const submit = async () => {
     if (!sample) return;
@@ -633,6 +649,7 @@ function CloneWizard({ identity, t, lang, quota, capability, onClose, onCreated 
         name: name.trim(),
         note: note.trim(),
         refText: refText.trim(),
+        gateway: gatewayName || undefined,
         sample: uploadSample
       });
       onCreated();
@@ -640,6 +657,8 @@ function CloneWizard({ identity, t, lang, quota, capability, onClose, onCreated 
       const code = err instanceof ConnectError ? err.code : '';
       if (code === 'clone_unsupported') {
         setError(t('voiceclone.unsupported'));
+      } else if (code === 'clone_gateway_unavailable') {
+        setError(t('voiceclone.cloneGatewayUnavailable'));
       } else if (code === 'clone_upload_failed') {
         const detail = err instanceof Error ? err.message : '';
         setError(detail ? t('voiceclone.uploadFailed', { message: detail }) : t('voiceclone.uploadFailedGeneric'));
@@ -776,6 +795,23 @@ function CloneWizard({ identity, t, lang, quota, capability, onClose, onCreated 
 
           {step === 2 && (
             <div className="wizard-step">
+              {cloneSupported && gatewayChoices.length > 0 && (
+                <label className="field-label">
+                  {t('voiceclone.cloneGatewayLabel')}
+                  <select value={gatewayName} onChange={(e) => setGatewayName(e.currentTarget.value)}>
+                    {gatewayChoices.map((gw) => (
+                      <option key={gw.name} value={gw.name}>
+                        {gw.name}
+                        {gw.isDefault ? ` · ${t('gateway.default')}` : ''}
+                      </option>
+                    ))}
+                  </select>
+                  <span className="form-hint">{t('voiceclone.cloneGatewayHint')}</span>
+                </label>
+              )}
+              {cloneSupported && capability?.gateways && gatewayChoices.length === 0 && (
+                <p className="form-hint">{t('voiceclone.cloneGatewayEmpty')}</p>
+              )}
               <label className="field-label">
                 {t('voiceclone.nameLabel')}
                 <input type="text" value={name} maxLength={20} onChange={(e) => setName(e.currentTarget.value)} />

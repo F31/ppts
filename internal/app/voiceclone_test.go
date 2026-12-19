@@ -19,6 +19,7 @@ func TestSQLiteVoiceCloneStoreCRUD(t *testing.T) {
 		name TEXT NOT NULL, note TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '',
 		ref_text TEXT NOT NULL DEFAULT '', sample_key TEXT NOT NULL DEFAULT '',
 		remote_voice_id TEXT NOT NULL DEFAULT '',
+		gateway_name TEXT NOT NULL DEFAULT '', protocol TEXT NOT NULL DEFAULT '',
 		status TEXT NOT NULL DEFAULT 'ready', usage_count INTEGER NOT NULL DEFAULT 0,
 		created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
 		PRIMARY KEY (tenant_id, id)
@@ -34,7 +35,8 @@ func TestSQLiteVoiceCloneStoreCRUD(t *testing.T) {
 		ID: "clone:abc123", TenantID: tenant, OwnerUserID: owner,
 		Name: "我的声音", RefText: "这是一段参考文本。", SampleKey: "t/_voices/clones/sample/sample.wav",
 		RemoteVoiceID: "speech:ppts-abc123:FunAudioLLM/CosyVoice2-0.5B:deadbeef",
-		Status:        VoiceCloneReady,
+		GatewayName:   "siliconflow-online", Protocol: "siliconflow",
+		Status: VoiceCloneReady,
 	}
 	if err := store.Create(ctx, clone); err != nil {
 		t.Fatalf("create: %v", err)
@@ -45,6 +47,9 @@ func TestSQLiteVoiceCloneStoreCRUD(t *testing.T) {
 	}
 	if got.Name != clone.Name || got.Status != VoiceCloneReady || got.RemoteVoiceID != clone.RemoteVoiceID {
 		t.Fatalf("roundtrip mismatch: %+v", got)
+	}
+	if got.GatewayName != "siliconflow-online" || got.Protocol != "siliconflow" {
+		t.Fatalf("gateway binding roundtrip mismatch: %+v", got)
 	}
 	list, err := store.List(ctx, tenant, owner)
 	if err != nil || len(list) != 1 {
@@ -91,6 +96,7 @@ func TestCloneRefResolverRemoteVoice(t *testing.T) {
 		name TEXT NOT NULL, note TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '',
 		ref_text TEXT NOT NULL DEFAULT '', sample_key TEXT NOT NULL DEFAULT '',
 		remote_voice_id TEXT NOT NULL DEFAULT '',
+		gateway_name TEXT NOT NULL DEFAULT '', protocol TEXT NOT NULL DEFAULT '',
 		status TEXT NOT NULL DEFAULT 'ready', usage_count INTEGER NOT NULL DEFAULT 0,
 		created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
 		PRIMARY KEY (tenant_id, id)
@@ -101,7 +107,8 @@ func TestCloneRefResolverRemoteVoice(t *testing.T) {
 	const remote = "speech:ppts-abc123:FunAudioLLM/CosyVoice2-0.5B:deadbeef"
 	if err := store.Create(context.Background(), VoiceClone{
 		ID: "clone:abc123", TenantID: "t1", OwnerUserID: "u1", Name: "我的声音",
-		RefText: "这是一段参考文本。", RemoteVoiceID: remote, Status: VoiceCloneReady,
+		RefText: "这是一段参考文本。", RemoteVoiceID: remote, GatewayName: "gw-remote", Protocol: "siliconflow",
+		Status: VoiceCloneReady,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -112,5 +119,8 @@ func TestCloneRefResolverRemoteVoice(t *testing.T) {
 	}
 	if target == nil || target.RemoteVoiceID != remote || target.Reference != nil {
 		t.Fatalf("unexpected target: %+v", target)
+	}
+	if target.GatewayName != "gw-remote" {
+		t.Fatalf("target gateway = %q, want gw-remote", target.GatewayName)
 	}
 }

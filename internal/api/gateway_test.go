@@ -47,7 +47,10 @@ func (f *fakeGatewayStore) ResolveNamed(_ context.Context, tenantID, name string
 	if err != nil {
 		return nil, err
 	}
-	return &gateway.Config{Name: g.Name, Kind: g.Kind, BaseURL: g.BaseURL, APIKey: "secret", Model: g.Model}, nil
+	return &gateway.Config{
+		Name: g.Name, Kind: g.Kind, Provider: g.Provider, BaseURL: g.BaseURL, APIKey: "secret",
+		Model: g.Model, VisionModel: g.VisionModel, Voice: g.Voice, SampleRate: g.SampleRate, Version: g.Version,
+	}, nil
 }
 
 func (f *fakeGatewayStore) Create(_ context.Context, g *gateway.Gateway, _ string) error {
@@ -446,5 +449,88 @@ func TestGatewayTenantScopeCannotMutatePlatformRow(t *testing.T) {
 	row, err := store.Get(ctx, gateway.PlatformTenantID, "plat-tts", gateway.KindTTS)
 	if err != nil || row.Model != "cosyvoice" || !row.IsDefault {
 		t.Fatalf("platform row mutated: %+v err=%v", row, err)
+	}
+}
+
+func TestGatewayCatalogAndASRGateway(t *testing.T) {
+	store := newFakeGatewayStore()
+	h := gwHandler(t, store, membership.RoleAdmin)
+
+	rec := gwDo(t, h, "GET", "/api/model-gateways/catalog", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("catalog status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var cat struct {
+		Kinds     []gateway.Kind               `json:"kinds"`
+		Protocols []gateway.ProtocolDescriptor `json:"protocols"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &cat); err != nil {
+		t.Fatal(err)
+	}
+	foundASR := false
+	for _, p := range cat.Protocols {
+		if p.Kind == gateway.KindASR && p.ID == gateway.ProviderSiliconFlow {
+			foundASR = true
+			if len(p.Capabilities) != 1 || p.Capabilities[0] != gateway.CapabilityTranscribe {
+				t.Fatalf("asr capabilities = %+v", p.Capabilities)
+			}
+			if p.Defaults.Model == "" || p.Defaults.BaseURL == "" {
+				t.Fatalf("asr defaults empty: %+v", p.Defaults)
+			}
+		}
+	}
+	if !foundASR {
+		t.Fatalf("catalog missing asr siliconflow protocol: %+v", cat.Protocols)
+	}
+	if len(cat.Kinds) != 3 {
+		t.Fatalf("catalog kinds = %+v", cat.Kinds)
+	}
+
+	// 类型校验接受 asr，且硅基流动地址归一为 siliconflow、下发能力清单。
+	rec = gwDo(t, h, "POST", "/api/model-gateways", `{"kind":"asr","name":"asr1","baseUrl":"https://api.siliconflow.cn","apiKey":"sk-asr","model":"FunAudioLLM/SenseVoiceSmall","isDefault":true}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create asr status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var created struct {
+		Gateway struct {
+			Kind         string               `json:"kind"`
+			Provider     string               `json:"provider"`
+			Protocol     string               `json:"protocol"`
+			Capabilities []gateway.Capability `json:"capabilities"`
+		} `json:"gateway"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	if created.Gateway.Kind != "asr" || created.Gateway.Provider != gateway.ProviderSiliconFlow ||
+		created.Gateway.Protocol != gateway.ProviderSiliconFlow {
+		t.Fatalf("created asr gateway = %+v", created.Gateway)
+	}
+	if len(created.Gateway.Capabilities) != 1 || created.Gateway.Capabilities[0] != gateway.CapabilityTranscribe {
+		t.Fatalf("created asr capabilities = %+v", created.Gateway.Capabilities)
+	}
+
+	rec = gwDo(t, h, "GET", "/api/model-gateways?kind=asr", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("list asr status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var listed struct {
+		Gateways []struct {
+			Name         string               `json:"name"`
+			Protocol     string               `json:"protocol"`
+			Capabilities []gateway.Capability `json:"capabilities"`
+		} `json:"gateways"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &listed); err != nil {
+		t.Fatal(err)
+	}
+	if len(listed.Gateways) != 1 || listed.Gateways[0].Name != "asr1" ||
+		listed.Gateways[0].Protocol != gateway.ProviderSiliconFlow ||
+		len(listed.Gateways[0].Capabilities) != 1 {
+		t.Fatalf("listed asr gateways = %+v", listed.Gateways)
+	}
+
+	if rec := gwDo(t, h, "GET", "/api/model-gateways?kind=unknown", ""); rec.Code != http.StatusBadRequest {
+		t.Fatalf("unknown kind status = %d body=%s", rec.Code, rec.Body.String())
 	}
 }

@@ -33,6 +33,7 @@ func newVoiceCloneTestStore(t *testing.T) app.VoiceCloneStore {
 		name TEXT NOT NULL, note TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '',
 		ref_text TEXT NOT NULL DEFAULT '', sample_key TEXT NOT NULL DEFAULT '',
 		remote_voice_id TEXT NOT NULL DEFAULT '',
+		gateway_name TEXT NOT NULL DEFAULT '', protocol TEXT NOT NULL DEFAULT '',
 		status TEXT NOT NULL DEFAULT 'ready', usage_count INTEGER NOT NULL DEFAULT 0,
 		created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
 		PRIMARY KEY (tenant_id, id)
@@ -232,5 +233,139 @@ func TestVoiceCloneCreateRejectsUnsupportedGateway(t *testing.T) {
 	}
 	if len(list) != 0 {
 		t.Fatalf("unsupported clone must not be persisted: %+v", list)
+	}
+}
+
+type cloneCapabilityGatewayStore struct {
+	*fakeGatewayStore
+	defaults map[gateway.Kind]*gateway.Config
+}
+
+func (s *cloneCapabilityGatewayStore) Resolve(_ context.Context, _ string, kind gateway.Kind) (*gateway.Config, error) {
+	if cfg, ok := s.defaults[kind]; ok && cfg != nil {
+		return cfg, nil
+	}
+	return nil, gateway.ErrNotFound
+}
+
+func TestVoiceCloneCapabilityListsSelectableGateways(t *testing.T) {
+	gws := newFakeGatewayStore()
+	gws.rows[gwKey("tenant-1", "default-generic", "tts")] = &gateway.Gateway{
+		TenantID: "tenant-1", Name: "default-generic", Kind: gateway.KindTTS,
+		Provider: gateway.ProviderOpenAICompatible, BaseURL: "https://api.example.com",
+		Model: "tts-default", Enabled: true, IsDefault: true,
+	}
+	gws.rows[gwKey("tenant-1", "sf-clone", "tts")] = &gateway.Gateway{
+		TenantID: "tenant-1", Name: "sf-clone", Kind: gateway.KindTTS,
+		Provider: gateway.ProviderSiliconFlow, BaseURL: "https://api.siliconflow.cn",
+		Model: "FunAudioLLM/CosyVoice2-0.5B", Enabled: true,
+	}
+	// 被租户同名行遮挡的平台克隆网关不能出现在可选列表里。
+	gws.rows[gwKey(gateway.PlatformTenantID, "shadowed", "tts")] = &gateway.Gateway{
+		TenantID: gateway.PlatformTenantID, Name: "shadowed", Kind: gateway.KindTTS,
+		Provider: gateway.ProviderSiliconFlow, BaseURL: "https://api.siliconflow.cn", Enabled: true,
+	}
+	gws.rows[gwKey("tenant-1", "shadowed", "tts")] = &gateway.Gateway{
+		TenantID: "tenant-1", Name: "shadowed", Kind: gateway.KindTTS,
+		Provider: gateway.ProviderOpenAICompatible, BaseURL: "https://api.example.com", Enabled: true,
+	}
+	store := &cloneCapabilityGatewayStore{
+		fakeGatewayStore: gws,
+		defaults: map[gateway.Kind]*gateway.Config{
+			gateway.KindTTS: {Name: "default-generic", Provider: gateway.ProviderOpenAICompatible, BaseURL: "https://api.example.com", Model: "tts-default", APIKey: "k"},
+		},
+	}
+	capView := voiceCloneDeps{gateways: store}.cloneCapability(context.Background(), "tenant-1")
+	if !capView.Supported {
+		t.Fatalf("non-default clone gateway should make capability supported: %+v", capView)
+	}
+	if len(capView.Gateways) != 1 || capView.Gateways[0].Name != "sf-clone" || capView.Gateways[0].Mode != "remote" {
+		t.Fatalf("gateways = %+v", capView.Gateways)
+	}
+	if capView.Gateways[0].IsDefault {
+		t.Fatalf("non-default clone gateway marked default: %+v", capView.Gateways[0])
+	}
+}
+
+func TestVoiceCloneCreateAndPreviewUseBoundGateway(t *testing.T) {
+	const remoteURI = "speech:ppts-bound:FunAudioLLM/CosyVoice2-0.5B:beef"
+	var uploads, speechVoice int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/uploads/audio/voice":
+			uploads++
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"uri":"`+remoteURI+`"}`)
+		case "/v1/audio/speech":
+			speechVoice++
+			var body struct {
+				Voice string `json:"voice"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body.Voice != remoteURI {
+				t.Errorf("speech voice = %q, want remote uri", body.Voice)
+			}
+			w.Header().Set("Content-Type", "audio/wav")
+			_, _ = w.Write(cloneTestWAV())
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	gws := newFakeGatewayStore()
+	gws.rows[gwKey("tenant-1", "clone-gw", "tts")] = &gateway.Gateway{
+		TenantID: "tenant-1", Name: "clone-gw", Kind: gateway.KindTTS,
+		Provider: gateway.ProviderSiliconFlow, BaseURL: srv.URL, Model: "FunAudioLLM/CosyVoice2-0.5B",
+		Enabled: true, IsDefault: true,
+	}
+	gws.rows[gwKey("tenant-1", "other-gw", "tts")] = &gateway.Gateway{
+		TenantID: "tenant-1", Name: "other-gw", Kind: gateway.KindTTS,
+		Provider: gateway.ProviderOpenAICompatible, BaseURL: srv.URL, Model: "other-model", Enabled: true,
+	}
+
+	store := newVoiceCloneTestStore(t)
+	objects := objectstore.NewLocal(t.TempDir(), make([]byte, 32))
+	deps := voiceCloneDeps{store: store, objects: objects, gateways: gws}
+	req := cloneCreateRequest(t, map[string]string{
+		"name": "绑定网关音色", "refText": "你好，这是一段绑定网关的参考文本。",
+		"model": "other-model", "gateway": "clone-gw",
+	}, cloneTestWAV())
+	rr := httptest.NewRecorder()
+	voiceCloneCreate(rr, req, deps)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("create status = %d body=%s", rr.Code, rr.Body.String())
+	}
+	var out struct {
+		Clone app.VoiceClone `json:"clone"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Clone.GatewayName != "clone-gw" || out.Clone.Protocol != gateway.ProviderSiliconFlow {
+		t.Fatalf("clone binding = %q/%q, want clone-gw/siliconflow", out.Clone.GatewayName, out.Clone.Protocol)
+	}
+	if out.Clone.RemoteVoiceID != remoteURI || uploads != 1 {
+		t.Fatalf("remote=%q uploads=%d", out.Clone.RemoteVoiceID, uploads)
+	}
+
+	previewReq := httptest.NewRequest(http.MethodPost, "/api/voice-clones/"+out.Clone.ID+"/preview", strings.NewReader(`{"text":"你好"}`))
+	previewReq.SetPathValue("id", out.Clone.ID)
+	previewReq = previewReq.WithContext(context.WithValue(previewReq.Context(), principalKey{}, Principal{TenantID: "tenant-1", UserID: "user-1"}))
+	pr := httptest.NewRecorder()
+	voiceClonePreview(pr, previewReq, deps)
+	if pr.Code != http.StatusOK {
+		t.Fatalf("preview status = %d body=%s", pr.Code, pr.Body.String())
+	}
+	if speechVoice != 1 {
+		t.Fatalf("speech calls = %d", speechVoice)
+	}
+
+	// 绑定网关被删除后，试听必须明确报绑定网关不可用，而不是串到别的网关合成。
+	delete(gws.rows, gwKey("tenant-1", "clone-gw", "tts"))
+	pr = httptest.NewRecorder()
+	voiceClonePreview(pr, previewReq, deps)
+	if pr.Code != http.StatusBadGateway || !strings.Contains(pr.Body.String(), "clone_gateway_unavailable") {
+		t.Fatalf("preview after gateway removed: status=%d body=%s", pr.Code, pr.Body.String())
 	}
 }

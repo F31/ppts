@@ -526,13 +526,13 @@ func attachGateway(ctx context.Context, logger *slog.Logger, stores *storeSet, d
 		return
 	}
 	store := stores.gatewayStore(cipher)
-	providers := gateway.NewProviderCache()
+	providers := gateway.NewComponent(store)
 	if err := gateway.SeedFromEnv(ctx, store, gateway.EnvFromEnv()); err != nil {
 		logger.Warn("gateway seed from env failed", "error", err)
 	}
 	draft.WithTenantPolisher(func(ctx context.Context, tenantID string) (llm.TextRewriter, error) {
 		if cfg, err := store.Resolve(ctx, tenantID, gateway.KindLLM); err == nil {
-			return providers.LLM(cfg)
+			return providers.LLMFor(cfg)
 		}
 		if envPolisher == nil {
 			return nil, errors.New("worker: no LLM provider configured (env or gateway)")
@@ -552,7 +552,7 @@ func attachGateway(ctx context.Context, logger *slog.Logger, stores *storeSet, d
 		if strings.TrimSpace(cfg.VisionModel) == "" {
 			return nil, nil
 		}
-		p, err := providers.LLM(cfg)
+		p, err := providers.LLMFor(cfg)
 		if err != nil || p == nil {
 			return nil, err
 		}
@@ -569,12 +569,12 @@ func attachGateway(ctx context.Context, logger *slog.Logger, stores *storeSet, d
 				return nil, err
 			}
 			logTTSResolution(logger, "requested-model", tenantID, cfg)
-			return providers.TTS(cfg), nil
+			return providers.SpeechFor(cfg), nil
 		}
 		cfg, err := store.Resolve(ctx, tenantID, gateway.KindTTS)
 		if err == nil {
 			logTTSResolution(logger, "default-gateway", tenantID, cfg)
-			return providers.TTS(cfg), nil
+			return providers.SpeechFor(cfg), nil
 		}
 		// 只有"本租户（含平台回退）没有任何可用默认网关"才允许回退 env。
 		// 其它错误（解密失败、DB 故障）必须原样上抛：把它们当成"没配"同样会静默换音色。
@@ -600,7 +600,7 @@ func attachGateway(ctx context.Context, logger *slog.Logger, stores *storeSet, d
 	// 预填跟着换，不需要第二个开关。解析不到就退回 env 供应商。
 	prefill.WithCompleter(func(ctx context.Context, tenantID string) (bind.ModelCompleter, error) {
 		if cfg, err := store.Resolve(ctx, tenantID, gateway.KindLLM); err == nil {
-			if p, perr := providers.LLM(cfg); perr == nil && p != nil {
+			if p, perr := providers.LLMFor(cfg); perr == nil && p != nil {
 				return p, nil
 			}
 		}

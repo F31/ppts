@@ -153,16 +153,43 @@ test('TTS 协议归一与声音克隆能力判定', () => {
   assert.equal(m.gatewaySupportsVoiceClone(tts({ kind: 'llm', provider: 'siliconflow' })), false);
 });
 
+test('协议能力由后端目录下发，能力标签优先于本地旧规则', () => {
+  assert.equal(
+    m.gatewaySupportsVoiceClone({ kind: 'tts', provider: 'openai_compatible', capabilities: ['tts.synthesize', 'voice_clone.remote'] }),
+    true,
+    '后端起声音克隆能力时，即使协议名是 openai_compatible 也应判为支持'
+  );
+  assert.equal(
+    m.gatewaySupportsVoiceClone({ kind: 'tts', provider: 'siliconflow', capabilities: ['tts.synthesize'] }),
+    false,
+    '后端目录明确没有克隆能力时不能回退旧 provider 规则'
+  );
+  assert.equal(m.gatewaySupportsVoiceClone({ kind: 'asr', provider: 'siliconflow', capabilities: ['asr.transcribe'] }), false);
+  assert.equal(m.effectiveGatewayProtocol({ kind: 'tts', protocol: 'cosyvoice', provider: 'openai_compatible' }), 'cosyvoice');
+  assert.equal(m.effectiveGatewayProtocol({ kind: 'asr', provider: 'siliconflow', baseUrl: 'https://api.siliconflow.cn' }), 'siliconflow');
+  assert.equal(m.effectiveGatewayProtocol({ kind: 'llm', provider: 'siliconflow' }), 'openai_compatible');
+});
+
 test('模型服务页提供克隆协议下拉、能力标签与联动词案接线', () => {
   const src = readFileSync(new URL('./src/GatewaySettings.tsx', import.meta.url), 'utf8');
+  assert.match(src, /listGatewayCatalog\(identity\)/, '协议目录必须从管理面接口加载');
+  assert.match(src, /protocolsFor\(form\.kind\)/, '协议下拉必须按类别读取下发的协议目录');
+  assert.match(src, /gateway\.kindAsrFull/, '类型下拉必须包含 ASR 语音识别');
   assert.match(src, /gateway\.providerSiliconFlow/, 'TTS Provider 必须提供硅基流动选项');
   assert.match(src, /gateway\.providerCosyVoice/, 'TTS Provider 必须提供自建 CosyVoice 选项');
   assert.match(src, /gateway\.providerOpenAI/, 'TTS Provider 必须提供 OpenAI 兼容选项');
   assert.match(src, /gatewaySupportsVoiceClone\(gw\)/, '列表必须显式展示克隆能力');
   assert.match(src, /gateway\.cloneSupported/, '克隆能力标签必须本地化');
-  assert.match(src, /providerHintOf\(form\.provider\)/, '切换协议后必须显示能力说明');
+  assert.match(src, /protocolHintOf\(form\.kind, form\.provider\)/, '切换协议后必须显示能力说明');
+  assert.match(src, /capabilities: protocols\.find/, '表单克隆提示必须使用下发的能力清单');
+  assert.match(src, /gateway\.transcribeSupported/, 'ASR 网关必须显示转写能力标签');
+
   const voices = readFileSync(new URL('./src/pages/SettingsVoiceClones.tsx', import.meta.url), 'utf8');
   assert.match(voices, /capability\?\.supported !== false/, '向导必须读取默认网关克隆能力');
+  assert.match(voices, /capability\?\.gateways/, '向导必须读取可选的克隆网关清单');
+  assert.match(voices, /gatewayChoices\.map/, '向导必须渲染克隆网关选择');
+  assert.match(voices, /gateway:\s*gatewayName/, '创建音色时必须传入所选网关');
+  assert.match(voices, /cloneGatewayUnavailable/, '绑定网关缺失时必须给出明确提示');
   assert.match(voices, /gateway · 模型服务|settings\/models/, '不支持克隆时必须提供去模型服务的入口');
   assert.match(voices, /unsupportedTitle/, '不支持克隆时必须提前提示');
 });

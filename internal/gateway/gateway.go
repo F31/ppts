@@ -75,6 +75,7 @@ type Kind string
 const (
 	KindTTS Kind = "tts"
 	KindLLM Kind = "llm"
+	KindASR Kind = "asr"
 )
 
 // PlatformTenantID 是平台默认行的租户（与 Web 开发身份一致）。
