@@ -5,11 +5,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/F31/ppts/internal/gateway"
 )
@@ -108,6 +110,64 @@ func TestVoiceCloneTranscribeRejectsEmptySample(t *testing.T) {
 	}
 	if called {
 		t.Fatal("empty sample must not call transcriber")
+	}
+}
+
+func TestTranscribeSampleReturnsFastFallbackWhilePrimaryHangs(t *testing.T) {
+	primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		select {
+		case <-r.Context().Done():
+		case <-time.After(3 * time.Second):
+		}
+	}))
+	defer primary.Close()
+	fallback := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"text":"来自兜底网关"}`))
+	}))
+	defer fallback.Close()
+	store := &transcribeGatewayStore{
+		fakeGatewayStore: newFakeGatewayStore(),
+		cfgs: map[gateway.Kind]*gateway.Config{
+			gateway.KindTTS: {Provider: "siliconflow", BaseURL: primary.URL, APIKey: "k-primary"},
+			gateway.KindLLM: {BaseURL: fallback.URL, APIKey: "k-fallback"},
+		},
+	}
+	deps := voiceCloneDeps{gateways: store}
+	start := time.Now()
+	text, err := deps.transcribeSample(context.Background(), "t1", []byte("audio"), "sample.wav", "audio/wav")
+	if err != nil {
+		t.Fatalf("transcribeSample err = %v", err)
+	}
+	if text != "来自兜底网关" {
+		t.Fatalf("text = %q", text)
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("fallback success should not wait for hanging primary, elapsed=%v", elapsed)
+	}
+}
+
+func TestTranscribeSamplePrefersPrimaryError(t *testing.T) {
+	primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "primary boom", http.StatusInternalServerError)
+	}))
+	defer primary.Close()
+	fallback := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "fallback boom", http.StatusInternalServerError)
+	}))
+	defer fallback.Close()
+	store := &transcribeGatewayStore{
+		fakeGatewayStore: newFakeGatewayStore(),
+		cfgs: map[gateway.Kind]*gateway.Config{
+			gateway.KindTTS: {Provider: "siliconflow", BaseURL: primary.URL, APIKey: "k-primary"},
+			gateway.KindLLM: {BaseURL: fallback.URL, APIKey: "k-fallback"},
+		},
+	}
+	deps := voiceCloneDeps{gateways: store}
+	_, err := deps.transcribeSample(context.Background(), "t1", []byte("audio"), "sample.wav", "audio/wav")
+	if err == nil || !strings.Contains(err.Error(), "primary boom") {
+		t.Fatalf("want primary error, got %v", err)
 	}
 }
 

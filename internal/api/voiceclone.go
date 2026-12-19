@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -476,7 +477,7 @@ func voiceCloneTranscribe(w http.ResponseWriter, r *http.Request, deps voiceClon
 		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"code": "sample_too_large", "message": "sample exceeds 10 MB"})
 		return
 	}
-	// 语音识别只是自动填写参考文本的辅助能力：单候选 8 秒、整体 20 秒内返回，
+	// 语音识别只是自动填写参考文本的辅助能力：候选并发探测、整体 20 秒内返回，
 	// 失败时前端立即回退为手动填写，避免长时间停在「正在识别」。
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
@@ -488,28 +489,69 @@ func voiceCloneTranscribe(w http.ResponseWriter, r *http.Request, deps voiceClon
 	writeJSON(w, http.StatusOK, map[string]any{"text": text})
 }
 
+const (
+	// 语音识别候选超时：主候选（TTS 网关，通常就是 SiliconFlow）给足真实录音的识别时间；
+	// 兜底候选（LLM 网关）只做快速尝试，避免上游不响应时把总等待拖长。
+	asrPrimaryTimeout  = 12 * time.Second
+	asrFallbackTimeout = 5 * time.Second
+)
+
 func (d voiceCloneDeps) transcribeSample(ctx context.Context, tenantID string, audio []byte, filename, contentType string) (string, error) {
 	if d.transcriber != nil {
 		return d.transcriber(ctx, tenantID, audio, filename, contentType)
 	}
-	var lastErr error
-	for _, cfg := range asrCandidateConfigs(ctx, d.gateways, tenantID) {
-		cfg.Timeout = 8 * time.Second
-		provider, err := asr.NewOpenAICompatible(cfg)
-		if err != nil {
-			lastErr = err
-			continue
-		}
-		text, err := provider.Transcribe(ctx, audio, filename, contentType)
-		if err == nil {
-			return text, nil
-		}
-		lastErr = err
+	cfgs := asrCandidateConfigs(ctx, d.gateways, tenantID)
+	if len(cfgs) == 0 {
+		return "", errors.New("asr: no OpenAI-compatible gateway configured")
 	}
-	if lastErr == nil {
-		lastErr = errors.New("asr: no OpenAI-compatible gateway configured")
+	type asrAttempt struct {
+		idx     int
+		baseURL string
+		text    string
+		err     error
 	}
-	return "", lastErr
+	// 候选并发探测：任一候选成功即返回并取消其余请求，总耗时是首个成功（或全部失败），
+	// 而不是逐个超时相加。主候选仍是首选；LLM 兜底只是避免主网关不可用时直接失败。
+	attemptCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	results := make(chan asrAttempt, len(cfgs))
+	for i, cfg := range cfgs {
+		i, cfg := i, cfg
+		timeout := asrPrimaryTimeout
+		if i > 0 {
+			timeout = asrFallbackTimeout
+		}
+		cfg.Timeout = timeout
+		go func() {
+			provider, err := asr.NewOpenAICompatible(cfg)
+			if err != nil {
+				results <- asrAttempt{idx: i, baseURL: cfg.BaseURL, err: err}
+				return
+			}
+			text, err := provider.Transcribe(attemptCtx, audio, filename, contentType)
+			results <- asrAttempt{idx: i, baseURL: cfg.BaseURL, text: text, err: err}
+		}()
+	}
+	var primaryErr, otherErr error
+	for i := 0; i < len(cfgs); i++ {
+		res := <-results
+		if res.err == nil {
+			return res.text, nil
+		}
+		log.Printf("api: voice clone transcribe candidate %d (%s) failed: %v", res.idx, res.baseURL, res.err)
+		if res.idx == 0 {
+			primaryErr = res.err
+		} else if otherErr == nil {
+			otherErr = res.err
+		}
+	}
+	if primaryErr != nil {
+		return "", primaryErr
+	}
+	if otherErr != nil {
+		return "", otherErr
+	}
+	return "", errors.New("asr: no OpenAI-compatible gateway configured")
 }
 
 // asrCandidateConfigs 按优先级收集可用的 OpenAI 兼容语音识别配置，不引入任何本地模型：
