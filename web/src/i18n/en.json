@@ -1762,5 +1762,6 @@
   "editor.voiceGroupClones": "My voices",
   "editor.voiceManageClones": "Manage my voices (clone a voice) →",
   "voiceclone.micNotFound": "No microphone detected. Connect one and try again, or upload a file instead.",
-  "voiceclone.micBusy": "The microphone is busy or could not start. Close other apps using it, or upload a file instead."
+  "voiceclone.micBusy": "The microphone is busy or could not start. Close other apps using it, or upload a file instead.",
+  "voiceclone.sampleTooShort": "Recording is too short (at least {min} seconds). Please record again."
 }

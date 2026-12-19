@@ -248,6 +248,9 @@ function CloneWizard({ identity, t, lang, quota, onClose, onCreated }: WizardPro
   const mediaRecorder = useRef<MediaRecorder | null>(null);
   const chunks = useRef<Blob[]>([]);
   const recTimer = useRef<number | null>(null);
+  // 已录制秒数：onstop 回调在 startRecording 时创建，读取 state 会拿到旧闭包值（恒为 0），
+  // 因此真实时长用 ref 实时累计，渲染显示再同步到 state。
+  const elapsedRef = useRef(0);
 
   useEffect(() => {
     return () => {
@@ -291,24 +294,28 @@ function CloneWizard({ identity, t, lang, quota, onClose, onCreated }: WizardPro
       };
       recorder.onstop = () => {
         stream.getTracks().forEach((track) => track.stop());
+        const seconds = elapsedRef.current;
+        if (seconds < SAMPLE_MIN_SEC) {
+          setSample(null);
+          setSampleSec(seconds);
+          setSampleError(t('voiceclone.sampleTooShort', { min: SAMPLE_MIN_SEC }));
+          return;
+        }
         const mime = recorder.mimeType || chunks.current[0]?.type || 'audio/webm';
         const blob = new Blob(chunks.current, { type: mime });
         const ext = mime.includes('mp4') ? 'm4a' : mime.includes('ogg') ? 'ogg' : 'webm';
         const file = new File([blob], `sample.${ext}`, { type: blob.type });
-        acceptSample(file, sampleSec);
+        acceptSample(file, seconds);
       };
       recorder.start();
       mediaRecorder.current = recorder;
       setRecording(true);
       setSampleSec(0);
+      elapsedRef.current = 0;
       recTimer.current = window.setInterval(() => {
-        setSampleSec((s) => {
-          if (s + 1 >= SAMPLE_MAX_SEC) {
-            stopRecording();
-            return SAMPLE_MAX_SEC;
-          }
-          return s + 1;
-        });
+        elapsedRef.current = Math.min(elapsedRef.current + 1, SAMPLE_MAX_SEC);
+        setSampleSec(elapsedRef.current);
+        if (elapsedRef.current >= SAMPLE_MAX_SEC) stopRecording();
       }, 1000);
     } catch (err: unknown) {
       // 不再把所有失败都说成「权限被拒」：设备缺失/被占用/策略拦截对应不同指引。
