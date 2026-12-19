@@ -17,6 +17,9 @@ import type { Translate } from './projectEditor/model';
 const SAMPLE_MIN_SEC = 3;
 const SAMPLE_MAX_SEC = 30;
 const SAMPLE_MAX_BYTES = 10 << 20;
+// 录音波形的柱子数量与静息高度：录音时用真实的麦克风频谱驱动每根柱子的高度。
+const WAVE_BAR_COUNT = 24;
+const waveRestHeight = (i: number) => 8 + ((i * 7) % 18);
 const DEFAULT_QUOTA = 5;
 const PREVIEW_TEXT_ZH = '你好，这是用我的声音生成的讲解语音。';
 const PREVIEW_TEXT_EN = 'Hello, this is a sample narration in my own voice.';
@@ -252,10 +255,123 @@ function CloneWizard({ identity, t, lang, quota, onClose, onCreated }: WizardPro
   // 因此真实时长用 ref 实时累计，渲染显示再同步到 state。
   const elapsedRef = useRef(0);
 
+  // 录完后的样本回放：Blob URL 在样本替换/组件卸载时释放。
+  const [sampleUrl, setSampleUrl] = useState('');
+  const sampleUrlRef = useRef('');
+  const setSamplePreview = (file: File | null) => {
+    if (sampleUrlRef.current) URL.revokeObjectURL(sampleUrlRef.current);
+    if (!file) {
+      sampleUrlRef.current = '';
+      setSampleUrl('');
+      return;
+    }
+    const url = URL.createObjectURL(file);
+    sampleUrlRef.current = url;
+    setSampleUrl(url);
+  };
+
+  // 实时波形：Web Audio 分析麦克风频谱，逐帧直接写 DOM 高度（不经 React 重渲染）。
+  const waveRef = useRef<HTMLDivElement | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const rafRef = useRef<number | null>(null);
+
+  const stopWaveLoop = () => {
+    if (rafRef.current != null) {
+      window.cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+    const ctx = audioCtxRef.current;
+    audioCtxRef.current = null;
+    if (ctx) {
+      try {
+        void ctx.close();
+      } catch {
+        // 某些旧浏览器 close 可能抛错，忽略即可。
+      }
+    }
+  };
+
+  const resetWaveBars = () => {
+    const bars = waveRef.current?.children;
+    if (!bars) return;
+    for (let i = 0; i < bars.length; i++) {
+      const el = bars[i] as HTMLElement;
+      el.style.height = `${waveRestHeight(i)}px`;
+      el.style.opacity = '';
+    }
+  };
+
+  const startWaveLoop = (stream: MediaStream) => {
+    const AudioCtor =
+      window.AudioContext ??
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtor) return;
+    try {
+      const ctx = new AudioCtor();
+      if (ctx.state === 'suspended') void ctx.resume();
+      const source = ctx.createMediaStreamSource(stream);
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 512;
+      analyser.smoothingTimeConstant = 0.7;
+      analyser.minDecibels = -85;
+      analyser.maxDecibels = -20;
+      source.connect(analyser);
+      audioCtxRef.current = ctx;
+
+      const data = new Uint8Array(analyser.frequencyBinCount);
+      const levels = Array.from({ length: WAVE_BAR_COUNT }, () => 0);
+      // 人声能量主要在约 4 kHz 以下；fftSize=512 时映射前 60 个频点（约 0–5.5 kHz）。
+      const binSpan = 60;
+      const tick = () => {
+        const bars = waveRef.current?.children;
+        if (!bars || bars.length === 0) {
+          rafRef.current = window.requestAnimationFrame(tick);
+          return;
+        }
+        analyser.getByteFrequencyData(data);
+        for (let i = 0; i < bars.length; i++) {
+          const start = Math.min(data.length - 1, 1 + Math.floor((i / bars.length) * binSpan));
+          const end = Math.min(
+            data.length,
+            Math.max(start + 1, 1 + Math.floor(((i + 1) / bars.length) * binSpan))
+          );
+          let sum = 0;
+          for (let b = start; b < end; b++) sum += data[b];
+          const raw = Math.min(1, sum / (end - start) / 190);
+          // 轻噪声门：接近静音时落到基线，避免底噪让柱子乱跳。
+          const target = raw < 0.06 ? 0 : Math.min(1, Math.pow(raw, 0.8));
+          levels[i] += (target - levels[i]) * 0.4;
+          const el = bars[i] as HTMLElement;
+          el.style.height = `${8 + Math.round(levels[i] * 52)}px`;
+          el.style.opacity = String(0.4 + levels[i] * 0.6);
+        }
+        rafRef.current = window.requestAnimationFrame(tick);
+      };
+      rafRef.current = window.requestAnimationFrame(tick);
+    } catch {
+      // Web Audio 不可用时退化为静态波形，不影响录音与回放。
+    }
+  };
+
   useEffect(() => {
     return () => {
       if (recTimer.current) window.clearInterval(recTimer.current);
-      if (mediaRecorder.current && mediaRecorder.current.state !== 'inactive') mediaRecorder.current.stop();
+      if (mediaRecorder.current) {
+        mediaRecorder.current.onstop = null;
+        if (mediaRecorder.current.state !== 'inactive') mediaRecorder.current.stop();
+      }
+      streamRef.current?.getTracks().forEach((track) => track.stop());
+      if (rafRef.current != null) window.cancelAnimationFrame(rafRef.current);
+      const ctx = audioCtxRef.current;
+      if (ctx) {
+        try {
+          void ctx.close();
+        } catch {
+          // ignore
+        }
+      }
+      if (sampleUrlRef.current) URL.revokeObjectURL(sampleUrlRef.current);
     };
   }, []);
 
@@ -264,15 +380,18 @@ function CloneWizard({ identity, t, lang, quota, onClose, onCreated }: WizardPro
     if (file.size > SAMPLE_MAX_BYTES) {
       setSampleError(t('voiceclone.sampleTooLarge'));
       setSample(null);
+      setSamplePreview(null);
       return;
     }
     const ext = (file.name.split('.').pop() ?? '').toLowerCase();
     if (!['wav', 'mp3', 'm4a', 'webm', 'ogg'].includes(ext)) {
       setSampleError(t('voiceclone.sampleFormat'));
       setSample(null);
+      setSamplePreview(null);
       return;
     }
     setSample(file);
+    setSamplePreview(file);
     setSampleSec(seconds ?? 0);
   };
 
@@ -285,6 +404,11 @@ function CloneWizard({ identity, t, lang, quota, onClose, onCreated }: WizardPro
     }
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      streamRef.current = stream;
+      // 重新录制时清掉上一段样本与回放地址，避免旧样本残留。
+      setSample(null);
+      setSamplePreview(null);
+      resetWaveBars();
       // 各浏览器支持容器不同（Chrome/Firefox: webm/ogg，Safari: mp4），
       // 不传 mimeType 让浏览器选默认，文件名按实际类型决定。
       const recorder = new MediaRecorder(stream);
@@ -294,9 +418,12 @@ function CloneWizard({ identity, t, lang, quota, onClose, onCreated }: WizardPro
       };
       recorder.onstop = () => {
         stream.getTracks().forEach((track) => track.stop());
+        streamRef.current = null;
+        stopWaveLoop();
         const seconds = elapsedRef.current;
         if (seconds < SAMPLE_MIN_SEC) {
           setSample(null);
+          setSamplePreview(null);
           setSampleSec(seconds);
           setSampleError(t('voiceclone.sampleTooShort', { min: SAMPLE_MIN_SEC }));
           return;
@@ -312,6 +439,7 @@ function CloneWizard({ identity, t, lang, quota, onClose, onCreated }: WizardPro
       setRecording(true);
       setSampleSec(0);
       elapsedRef.current = 0;
+      startWaveLoop(stream);
       recTimer.current = window.setInterval(() => {
         elapsedRef.current = Math.min(elapsedRef.current + 1, SAMPLE_MAX_SEC);
         setSampleSec(elapsedRef.current);
@@ -335,6 +463,7 @@ function CloneWizard({ identity, t, lang, quota, onClose, onCreated }: WizardPro
       window.clearInterval(recTimer.current);
       recTimer.current = null;
     }
+    stopWaveLoop();
     if (mediaRecorder.current && mediaRecorder.current.state !== 'inactive') {
       mediaRecorder.current.stop();
     }
@@ -409,8 +538,8 @@ function CloneWizard({ identity, t, lang, quota, onClose, onCreated }: WizardPro
               </div>
               {method === 'record' ? (
                 <div className="recorder">
-                  <div className={`recorder-wave ${recording ? 'active' : ''}`} aria-hidden="true">
-                    {Array.from({ length: 24 }, (_, i) => <i key={i} style={{ height: `${8 + ((i * 7) % 22)}px` }} />)}
+                  <div ref={waveRef} className={`recorder-wave ${recording ? 'active' : ''}`} aria-hidden="true">
+                    {Array.from({ length: WAVE_BAR_COUNT }, (_, i) => <i key={i} style={{ height: `${waveRestHeight(i)}px` }} />)}
                   </div>
                   <div className="recorder-time">00:{String(sampleSec).padStart(2, '0')}</div>
                   <small>{t('voiceclone.recordHint', { min: SAMPLE_MIN_SEC, max: SAMPLE_MAX_SEC })}</small>
@@ -422,7 +551,17 @@ function CloneWizard({ identity, t, lang, quota, onClose, onCreated }: WizardPro
                   >
                     {recording ? '■' : '●'}
                   </button>
-                  {sample && !recording && <p className="form-success" role="status">{t('voiceclone.sampleReady', { sec: sampleSec })}</p>}
+                  {sample && !recording && (
+                    <>
+                      <p className="form-success" role="status">{t('voiceclone.sampleReady', { sec: sampleSec })}</p>
+                      {sampleUrl && (
+                        <div className="sample-playback">
+                          <span className="sample-playback-label">{t('voiceclone.playbackLabel')}</span>
+                          <audio controls preload="metadata" src={sampleUrl} />
+                        </div>
+                      )}
+                    </>
+                  )}
                   {sampleError && <p className="form-error" role="alert">{sampleError}</p>}
                 </div>
               ) : (
@@ -433,7 +572,17 @@ function CloneWizard({ identity, t, lang, quota, onClose, onCreated }: WizardPro
                     <small>{t('voiceclone.dropFormats')}</small>
                     <input type="file" accept="audio/*" onChange={(e) => onFilePicked(e.currentTarget.files)} />
                   </label>
-                  {sample && <p className="form-success" role="status">{sample.name} · {(sample.size / 1024).toFixed(0)} KB</p>}
+                  {sample && (
+                    <>
+                      <p className="form-success" role="status">{sample.name} · {(sample.size / 1024).toFixed(0)} KB</p>
+                      {sampleUrl && (
+                        <div className="sample-playback">
+                          <span className="sample-playback-label">{t('voiceclone.playbackLabel')}</span>
+                          <audio controls preload="metadata" src={sampleUrl} />
+                        </div>
+                      )}
+                    </>
+                  )}
                   {sampleError && <p className="form-error" role="alert">{sampleError}</p>}
                 </div>
               )}
