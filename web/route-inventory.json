@@ -101,9 +101,9 @@
   },
   "narration": {
    "name": "配音与音色",
-   "prefixes": ["/projects/{pid}/narration", "/projects/{pid}/revisions/{rev}/narration", "/projects/{pid}/voice-settings", "/projects/{pid}/voice-models", "/projects/{pid}/voice-preview"],
+   "prefixes": ["/projects/{pid}/narration", "/projects/{pid}/revisions/{rev}/narration", "/projects/{pid}/voice-settings", "/projects/{pid}/voice-models", "/projects/{pid}/voice-preview", "/api/voice-clones"],
    "disposition": "keep",
-   "reason": "draft-count / stale 是编辑器加载态探测（N/M 进度与过期检测），与 NarrationService.Estimate（费用估算）**不是同一能力**——架构审视原列为双写属误判，实测确认两者前端各自在用且语义无关。voice-preview 是一次性样音合成（返回音频字节，不落对象存储），RPC 无等价契约。"
+   "reason": "draft-count / stale 是编辑器加载态探测（N/M 进度与过期检测），与 NarrationService.Estimate（费用估算）**不是同一能力**——架构审视原列为双写属误判，实测确认两者前端各自在用且语义无关。voice-preview 是一次性样音合成（返回音频字节，不落对象存储），RPC 无等价契约。/api/voice-clones 是「我的音色」（声音克隆）用户级资产 CRUD + 样本上传 + 克隆试听：multipart 样本落对象存储、合成走 CosyVoice zero-shot 注入参考音频，语义与项目级 voice-preview 不同（用户资产 vs 一次性样音），RPC 无等价契约。"
   },
   "editor": {
    "name": "编辑器（页面/版本）",

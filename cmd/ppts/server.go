@@ -186,6 +186,7 @@ func runServer() error {
 	handlerPool := stores.pg // sqlite 下为 nil → api 跳过 auth/public 路由
 	scriptSources := stores.scriptSourceStore()
 	voiceSettings := stores.voiceSettingsStore()
+	voiceClones := stores.voiceCloneStore()
 
 	// 动画开关只解析一次：api 的三个入口（写路径、探测、预览）必须同进同退，
 	// 各自读一遍环境变量就会出现"对话框说能用、预览端点却没注册"这种半开状态。
@@ -208,6 +209,7 @@ func runServer() error {
 						DevHeaders:     config.Bool("PPTS_AUTH_DEV_HEADERS", false),
 						LocalPrincipal: localPrincipal,
 						Pronunciation:  stores.pronunciation, ContextRule: stores.contextRule, Gateway: gatewayStore, ScriptSources: scriptSources, VoiceSettings: voiceSettings,
+						VoiceClones: voiceClones,
 						// 动画：部署闸 + 租户策略 + 灰度，判定收敛在 internal/animation.Resolve。
 						// 本地 profile 默认开启；生产需显式设置 PPTS_ANIMATION_ENABLED=true。
 						Animation: stores.animation, AnimationEnabled: animationOn,

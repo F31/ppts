@@ -29,6 +29,27 @@ type TTSProvider interface {
 	Synthesize(ctx context.Context, req SynthesisRequest) (SynthesisResult, error)
 }
 
+// ReferenceCapableProvider 是可选能力：供应商能用调用方提供的参考音频做零样本克隆。
+//
+// 用可选接口而非给 TTSProvider 加方法，是为了不破坏既有适配器与测试替身——
+// 绝大多数供应商（在线预置音色）根本不具备克隆能力，强行实现只会得到一片 false。
+// 声音克隆路径用类型断言探测该能力，不支持时明确报错，绝不静默回落到预置音色。
+type ReferenceCapableProvider interface {
+	SupportsReference() bool
+}
+
+// SupportsReferenceOf 探测 provider 是否支持参考音频克隆；nil 或未实现均返回 false。
+func SupportsReferenceOf(p TTSProvider) bool {
+	rc, ok := p.(ReferenceCapableProvider)
+	return ok && rc.SupportsReference()
+}
+
+// VoiceReference 是零样本克隆的参考音频（用户上传的样本）。
+type VoiceReference struct {
+	WAV  []byte // PCM16 WAV 字节
+	Text string // 参考音频对应的文本（zero-shot 对齐用）
+}
+
 // VoiceCapabilities 是音色能力（V4.0 §8.1）。
 type VoiceCapabilities struct {
 	VoiceID          string
@@ -64,8 +85,11 @@ type SynthesisRequest struct {
 	Language    string // BCP47
 	// SpeechControl 结构化语音控制（语速百分比/停顿/强调）；供应商不支持的子集须显式拒绝。
 	SpeechControl SpeechControl
-	ExecReq       int // 预留：强制资源集
-	SampleRate    int // 输出采样率（0=供应商默认）
+	// Reference 非空表示零样本克隆：用这段参考音频的声纹合成。仅支持克隆的供应商
+	// （CosyVoice zero-shot）会消费它；不支持者必须在能力校验阶段显式拒绝。
+	Reference  *VoiceReference
+	ExecReq    int // 预留：强制资源集
+	SampleRate int // 输出采样率（0=供应商默认）
 }
 
 // SpeechControl 结构化语音控制（禁止把任意 SSML 直接交给用户拼接，V4.0 §6.3）。

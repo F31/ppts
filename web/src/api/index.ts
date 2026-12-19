@@ -25,6 +25,8 @@ export { getImportReport } from './report';
 export type { ImportReport, ImportReportPage, ImportReportRevision, ImportReportResponse, ImportFinding, ImportFeatures } from './report';
 export { getVoiceSettings, saveVoiceSettings, listVoiceModels, previewVoice } from './voice';
 export type { ProjectVoiceSettings, VoiceModel, VoicePreviewResult } from './voice';
+export { listVoiceClones, createVoiceClone, renameVoiceClone, deleteVoiceClone, previewVoiceClone } from './voiceClone';
+export type { VoiceClone, VoiceCloneList, VoiceCloneStatus, CreateVoiceCloneInput, VoiceClonePreviewResult } from './voiceClone';
 export { listJobs, listJobsPage, getJob, getJobDetail, getJobsSummary, getJobsPage, cancelJob, retryFailedJob, watchJobEvents } from './jobs';
 export type { JobPage, JobStepState, JobStep, JobScope, JobExtras, JobDetail, JobListSort, JobListRow, JobsPageResult, JobEventMessage } from './jobs';
 export { listMembers, updateMemberProfile, getMyProfile, saveMyProfile, listTags, createTag, renameTag, deleteTag, listFolders, createFolder, renameFolder, deleteFolder, listProjectOrganization, attachTag, detachTag, moveProject, setMemberRole, removeMember, getQuota, getUsage, getProjectUsage, getStorageUsage, getPolicy } from './tenant';

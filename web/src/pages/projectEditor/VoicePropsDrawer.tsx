@@ -1,5 +1,5 @@
 import type { RefObject } from 'react';
-import type { VoiceModel } from '../../api';
+import type { VoiceClone, VoiceModel } from '../../api';
 import type { ProbeId, Translate } from './model';
 
 // 语速档位：与后端 narration 允许的区间一致，改动要同步服务端校验。
@@ -19,6 +19,10 @@ export type VoicePropsDrawerProps = {
   dialogRef: RefObject<HTMLElement | null>;
   t: Translate;
   models: VoiceModel[];
+  /** 当前用户的克隆音色；在音色下拉里以「我的音色」分组展示。 */
+  clones?: VoiceClone[];
+  /** 点击「管理我的音色」跳转设置页。 */
+  onManageClones?: () => void;
   /** 草稿值：改完点「配音」才保存，试听也用这一档。 */
   draftModel: string;
   draftVoice: string;
@@ -66,6 +70,11 @@ export function voiceDisplayName(voice: string): string {
 export function VoicePropsDrawer(props: VoicePropsDrawerProps) {
   const { dialogRef, t, models, draftModel, draftVoice, draftRate, preview, probeErrors } = props;
   const voices = models.find((model) => model.name === draftModel)?.voices ?? [];
+  // 声音克隆：系统音色与我的音色分组展示；开关模型时草稿音色若失效由调用方回落。
+  const clones = props.clones ?? [];
+  const cloneMap = new Map(clones.map((c) => [c.id, c.name]));
+  const systemVoices = voices.filter((v) => !v.startsWith('clone:'));
+  const cloneVoices = voices.filter((v) => v.startsWith('clone:'));
 
   // inline 形态下是讲稿栏里的一个 Tab 面板，不再是模态抽屉：容器退化成普通
   // section，去掉 role=dialog/aria-modal 与关闭按钮，焦点陷阱也由调用方关闭。
@@ -119,12 +128,26 @@ export function VoicePropsDrawer(props: VoicePropsDrawerProps) {
           <label className="field-label">
             {t('editor.voice')}
             <select value={draftVoice} onChange={(e) => props.onVoiceChange(e.currentTarget.value)} disabled={voices.length === 0}>
-              {voices.map((voice) => (
+              {systemVoices.map((voice) => (
                 <option key={voice} value={voice}>
                   {voiceDisplayName(voice)}
                 </option>
               ))}
+              {cloneVoices.length > 0 && (
+                <optgroup label={t('editor.voiceGroupClones')}>
+                  {cloneVoices.map((voice) => (
+                    <option key={voice} value={voice}>
+                      {cloneMap.get(voice) ?? voiceDisplayName(voice)}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
             </select>
+            {props.onManageClones && (
+              <button type="button" className="voice-manage-link" onClick={props.onManageClones}>
+                {t('editor.voiceManageClones')}
+              </button>
+            )}
           </label>
 
           {/* 先试听再确认：不必等整篇生成，也不必先保存草稿。

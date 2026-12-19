@@ -37,6 +37,7 @@ import {
   getSlideScriptSources,
   listJobsPage,
   listProjectScripts,
+  listVoiceClones,
   listVoiceModels,
   regenerateScriptDraft,
   rewriteScriptText,
@@ -52,6 +53,7 @@ import {
   type RewriteAction,
   type ScriptCompareData,
   type SlideScriptSource,
+  type VoiceClone,
   type VoiceModel
 } from '../api';
 import { describeApiError, isNotFound, isUnimplemented } from '../apiError';
@@ -161,6 +163,8 @@ export function ProjectEditor({
   const [ratePercent, setRatePercent] = useState(100);
   // 语音属性弹窗：可选模型（TTS 网关）与已保存的模型名；草稿值在 useVoiceDraft。
   const [voiceModels, setVoiceModels] = useState<VoiceModel[]>([]);
+  // 声音克隆：当前用户的克隆音色。合并进音色下拉的「我的音色」分组（失败则仅隐藏该分组）。
+  const [voiceClones, setVoiceClones] = useState<VoiceClone[]>([]);
   const [voiceModelName, setVoiceModelName] = useState('');
   // 抽屉里的草稿值（模型/音色/语速）、生成方式与保存态由 useVoiceDraft 持有；
   // 这里只留已保存值（voiceModelName / voiceId / ratePercent）与待配音范围。
@@ -714,6 +718,17 @@ export function ProjectEditor({
         // 否则必须报错：此时界面会说"无可用语音模型"，等于把故障说成"平台没这能力"。
         if (!cancelled) reportProbe('voiceModels', err, 'editor.voiceModelsFailed');
       }
+      // 我的音色（声音克隆）：探测失败只隐藏分组，不影响系统音色；不占用 voiceModels 探针。
+      let clones: VoiceClone[] = [];
+      try {
+        const data = await listVoiceClones(identity);
+        clones = (data.clones ?? []).filter((c) => c.status === 'ready');
+      } catch {
+        // 能力未上线 / 只读成员：不报错，音色下拉只显示系统音色。
+      }
+      if (cancelled) return;
+      setVoiceClones(clones);
+
       let saved: ProjectVoiceSettings | null = null;
       try {
         saved = await getVoiceSettings(identity, projectId);
@@ -723,6 +738,15 @@ export function ProjectEditor({
         if (!cancelled) reportProbe('voiceSettings', err, 'editor.voiceSettingsFailed');
       }
       if (cancelled) return;
+      // 把克隆音色合并进每个模型的 voices：worker 端按 clone: 前缀解析用户样本，
+      // 与所选模型无关；这样换模型不会让已选的克隆音色消失。
+      const cloneIDs = clones.map((c) => c.id);
+      if (cloneIDs.length > 0) {
+        models = models.map((m) => ({
+          ...m,
+          voices: [...m.voices.filter((v) => !v.startsWith('clone:')), ...cloneIDs]
+        }));
+      }
       setVoiceModels(models);
 
       const savedModel = saved?.model && models.some((m) => m.name === saved?.model) ? saved.model : '';
@@ -2447,6 +2471,8 @@ export function ProjectEditor({
                 dialogRef={propsDialogRef}
                 t={t}
                 models={voiceModels}
+                clones={voiceClones}
+                onManageClones={() => navigate('/settings/voice-clones')}
                 draftModel={voiceDraft.draft.model}
                 draftVoice={voiceDraft.draft.voice}
                 draftRate={voiceDraft.draft.ratePercent}

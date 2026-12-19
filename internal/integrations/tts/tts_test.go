@@ -82,3 +82,16 @@ func TestAlignmentMonotonicInsideAudio(t *testing.T) {
 		}
 	}
 }
+
+func TestSupportsReferenceOf(t *testing.T) {
+	// CosyVoice 支持零样本克隆；Fake/SiliconFlow 不支持。
+	if !SupportsReferenceOf(NewCosyVoiceProvider(CosyVoiceConfig{})) {
+		t.Fatal("cosyvoice should support reference audio")
+	}
+	if SupportsReferenceOf(NewFakeProvider()) {
+		t.Fatal("fake provider should not advertise reference support")
+	}
+	if SupportsReferenceOf(nil) {
+		t.Fatal("nil provider should not advertise reference support")
+	}
+}

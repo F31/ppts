@@ -147,6 +147,12 @@ func runWorker() error {
 		WithUsage(usageStore).WithTTSMetrics(metrics).WithDictionary(stores.pronunciation).
 		WithSourceRevisions(stores.projects).
 		WithSegmentConcurrency(config.Int("PPTS_NARRATION_TTS_CONCURRENCY", 0))
+	// 声音克隆：把 clone: 前缀音色解析成用户样本（CosyVoice zero-shot 参考音频）。
+	// 存储未就绪（旧部署未跑迁移）时不注入，克隆音色会在合成阶段明确报错而非静默用别的声音。
+	if cloneStore := stores.voiceCloneStore(); cloneStore != nil {
+		resolver := &app.VoiceCloneRefResolver{Store: cloneStore, Objects: objects}
+		narrationHandler = narrationHandler.WithCloneResolver(resolver.Resolve)
+	}
 	// 文本规范化引擎：显式开关，默认关闭。启用时按租户/语言/配置有界缓存，TTL 到期重建，
 	// 词典合并（租户优先+平台种子兜底）只在适配层发生，不改动 pronunciation.Store 语义。
 	if textNormEnabled() {

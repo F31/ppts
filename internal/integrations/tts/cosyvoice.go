@@ -77,9 +77,15 @@ type CosyVoiceProvider struct {
 	// mu 串行化请求：服务端一次只允许一个生成任务（并发直接 409），
 	// 在客户端排队比让上层任务随机失败更可解释。
 	mu sync.Mutex
+	// ref 是请求级的零样本克隆参考音频；仅在 Synthesize 持有 mu 期间设置，
+	// 因此不会被并发请求踩踏。为空时回落到 cfg 的部署级全局样本。
+	ref *VoiceReference
 	// retryBackoff 是块级重试的初始退避（指数增长）；测试可缩短以免拖慢用例。
 	retryBackoff time.Duration
 }
+
+// SupportsReference 报告本供应商支持零样本参考音频克隆（/inference_zero_shot）。
+func (p *CosyVoiceProvider) SupportsReference() bool { return true }
 
 func NewCosyVoiceProvider(cfg CosyVoiceConfig) *CosyVoiceProvider {
 	client := cfg.HTTPClient
@@ -110,11 +116,15 @@ func (p *CosyVoiceProvider) Synthesize(ctx context.Context, req SynthesisRequest
 	if text == "" {
 		return SynthesisResult{}, errors.New("tts: cosyvoice empty text")
 	}
-	if len(p.cfg.PromptWAV) == 0 {
-		return SynthesisResult{}, errors.New("tts: cosyvoice prompt wav not configured (set PPTS_COSYVOICE_PROMPT_WAV to a readable wav file)")
-	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
+
+	// 请求级参考音频优先；没有则用部署级全局样本。二者都没有才报错。
+	p.ref = req.Reference
+	defer func() { p.ref = nil }()
+	if len(p.referenceWAV()) == 0 {
+		return SynthesisResult{}, errors.New("tts: cosyvoice prompt wav not configured (set PPTS_COSYVOICE_PROMPT_WAV to a readable wav file, or provide a reference sample)")
+	}
 
 	var pcm []byte
 	for _, chunk := range splitTTSChunks(text, cosyVoiceChunkRunes) {
@@ -251,7 +261,7 @@ func (p *CosyVoiceProvider) synthesizeOnce(ctx context.Context, text string) ([]
 	if err != nil {
 		return nil, err
 	}
-	if _, err := part.Write(p.cfg.PromptWAV); err != nil {
+	if _, err := part.Write(p.referenceWAV()); err != nil {
 		return nil, err
 	}
 	if err := mw.Close(); err != nil {
@@ -301,9 +311,24 @@ func (p *CosyVoiceProvider) synthesizeOnce(ctx context.Context, text string) ([]
 	return raw, nil
 }
 
+// referenceWAV 返回本次合成使用的参考音频：请求级样本优先，回落到部署级全局样本。
+// 调用方必须持有 p.mu（或处于 Synthesize 生命周期内）。
+func (p *CosyVoiceProvider) referenceWAV() []byte {
+	if p.ref != nil && len(p.ref.WAV) > 0 {
+		return p.ref.WAV
+	}
+	return p.cfg.PromptWAV
+}
+
 // promptText 保证 prompt_text 带 CV3 要求的结束标记。
+// 请求级克隆样本的参考文本优先，回落到部署级全局文本。
 func (p *CosyVoiceProvider) promptText() string {
-	text := strings.TrimSpace(p.cfg.PromptText)
+	text := ""
+	if p.ref != nil && strings.TrimSpace(p.ref.Text) != "" {
+		text = strings.TrimSpace(p.ref.Text)
+	} else {
+		text = strings.TrimSpace(p.cfg.PromptText)
+	}
 	if text == "" {
 		text = "希望你以后能够做的比我还好呦。"
 	}

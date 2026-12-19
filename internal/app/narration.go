@@ -153,6 +153,9 @@ type NarrationHandler struct {
 	dictLoader  DictionaryLoader
 	textNorm    TextPreparationFactory
 	providerFor func(ctx context.Context, tenantID, model string) (tts.TTSProvider, error)
+	// cloneResolver 解析 clone: 前缀的克隆音色为参考音频（声音克隆）。
+	// nil 或返回 nil 表示非克隆音色 / 未启用克隆；合成按普通音色处理。
+	cloneResolver func(ctx context.Context, tenantID, voiceID string) (*tts.VoiceReference, error)
 	// sourceRevisions 是记录时间轴来源所需的窄能力（见 WithSourceRevisions）；nil 时跳过来源记录。
 	sourceRevisions SourceRevisionLookup
 	// segmentConcurrency 是配音分段合成的有界并发上限（operator 覆盖）。
@@ -214,6 +217,13 @@ type DictionaryLoader interface {
 // WithDictionary 注入发音词典加载器；未注入时合成不替换任何文本。
 func (h *NarrationHandler) WithDictionary(dl DictionaryLoader) *NarrationHandler {
 	h.dictLoader = dl
+	return h
+}
+
+// WithCloneResolver 注入克隆音色的参考音频解析能力（声音克隆）。
+// 返回 (nil, nil) 表示非克隆音色或未启用；错误会让该段配音明确失败，不静默降级为别的声音。
+func (h *NarrationHandler) WithCloneResolver(f func(ctx context.Context, tenantID, voiceID string) (*tts.VoiceReference, error)) *NarrationHandler {
+	h.cloneResolver = f
 	return h
 }
 
@@ -723,6 +733,14 @@ func (h *NarrationHandler) synthesizeSegment(ctx context.Context, job *pipeline.
 		LogicalOpID: job.ID + ":" + slide.SlideID + ":" + segment.SegmentID + ":" + configHash,
 		VoiceID:     snapshot.VoiceID, Text: effectiveText, Language: snapshot.Language,
 		SpeechControl: sc, SampleRate: snapshot.SampleRate,
+	}
+	// 克隆音色：把用户样本作为零样本参考注入；解析失败即本段失败，绝不静默用别的声音。
+	if h.cloneResolver != nil {
+		ref, refErr := h.cloneResolver(ctx, job.TenantID, snapshot.VoiceID)
+		if refErr != nil {
+			return failStep(fmt.Errorf("narration: resolve cloned voice: %w", refErr))
+		}
+		request.Reference = ref
 	}
 	started := time.Now()
 	result, err := provider.Synthesize(ctx, request)

@@ -103,6 +103,8 @@ type Options struct {
 	Gateway                gateway.StoreResolver
 	ScriptSources          app.ScriptSourceStore
 	VoiceSettings          app.VoiceSettingsStore
+	// VoiceClones 是"我的音色"（声音克隆资产）存储；nil 时不注册克隆路由。
+	VoiceClones app.VoiceCloneStore
 	// VoicePreviewProvider 覆盖音色试听的 TTS 供应商（测试与离线部署）。
 	// nil 时按租户缺省 TTS 网关构建 —— 与配音 worker 同一条解析路径，
 	// 保证"试听听到的"就是"成片会用的"。
@@ -363,6 +365,11 @@ func NewHandler(projects project.ProjectStore, uploads upload.Store, scripts nar
 	registerVoicePreviewRoutes(mux, voicePreviewDeps{
 		gateways: opt.Gateway, provider: opt.VoicePreviewProvider,
 		projects: projects, members: opt.Members, recorder: opt.Audit,
+	}, auth)
+	// 我的音色（声音克隆）：资产 CRUD + 样本上传 + 克隆试听。
+	registerVoiceCloneRoutes(mux, voiceCloneDeps{
+		store: opt.VoiceClones, objects: objects, gateways: opt.Gateway,
+		provider: opt.VoicePreviewProvider, members: opt.Members, recorder: opt.Audit,
 	}, auth)
 	// 任务详情辅助路由（范围/受影响页/输入版本/执行步骤/traceId，B4-M6a）。
 	registerJobDetailRoutes(mux, jobs, jobDocumentLabels{projects: projects, objects: objects}, auth)

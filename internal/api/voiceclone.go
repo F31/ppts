@@ -1,0 +1,398 @@
+package api
+
+// 我的音色（声音克隆）REST API。
+//
+// 路由：
+//   GET    /voice-clones                  列出当前用户克隆的音色
+//   POST   /voice-clones                  创建（multipart：name/note/ref_text/model + sample 音频）
+//   POST   /voice-clones/{id}/preview     用该克隆音色合成样音
+//   PATCH  /voice-clones/{id}             重命名 / 改备注
+//   DELETE /voice-clones/{id}             删除（同时删除样本对象）
+//
+// 合成策略：克隆音色统一走 CosyVoice zero-shot，用用户上传的样本替换进程级全局
+// 参考音频。这样即使部署没有配置 PPTS_COSYVOICE_PROMPT_WAV，克隆音色依然可用——
+// 样本就是这次合成需要的 prompt_wav，参考文本来自创建时的 ref_text。
+// 供应商不可用（未配置 CosyVoice runtime）时给出明确错误，不静默回落到预置音色。
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/F31/ppts/internal/app"
+	"github.com/F31/ppts/internal/audit"
+	"github.com/F31/ppts/internal/gateway"
+	"github.com/F31/ppts/internal/integrations/objectstore"
+	"github.com/F31/ppts/internal/integrations/tts"
+	"github.com/F31/ppts/internal/membership"
+)
+
+const (
+	voiceCloneMaxSampleBytes = 10 << 20 // 10 MB
+	voiceClonePreviewRunes   = 120
+	voiceClonePreviewBudget  = 30 * time.Second
+	voiceCloneOwnerQuota     = 5
+)
+
+type voiceCloneDeps struct {
+	store    app.VoiceCloneStore
+	objects  objectstore.ObjectStore
+	gateways gateway.StoreResolver
+	// provider 覆盖合成供应商（测试/离线）；nil 时按租户 TTS 网关构造 CosyVoice。
+	provider tts.TTSProvider
+	members  membership.Reader
+	recorder audit.Recorder
+}
+
+// registerVoiceCloneRoutes 挂载"我的音色"路由。store 未配置时不挂载（能力探测隐藏入口）。
+func registerVoiceCloneRoutes(mux *http.ServeMux, deps voiceCloneDeps, auth func(http.Handler) http.Handler) {
+	if deps.store == nil {
+		return
+	}
+	mux.Handle("GET /api/voice-clones", auth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		voiceCloneList(w, r, deps)
+	})))
+	mux.Handle("POST /api/voice-clones", auth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		voiceCloneCreate(w, r, deps)
+	})))
+	mux.Handle("POST /api/voice-clones/{id}/preview", auth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		voiceClonePreview(w, r, deps)
+	})))
+	mux.Handle("PATCH /api/voice-clones/{id}", auth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		voiceCloneRename(w, r, deps)
+	})))
+	mux.Handle("DELETE /api/voice-clones/{id}", auth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		voiceCloneDelete(w, r, deps)
+	})))
+}
+
+func voiceClonePrincipal(w http.ResponseWriter, r *http.Request, deps voiceCloneDeps) (Principal, bool) {
+	principal, ok := PrincipalFromContext(r.Context())
+	if !ok {
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"code": "unauthorized", "message": "unauthorized"})
+		return Principal{}, false
+	}
+	// 克隆会调用真实 TTS（计费），只读成员不得使用。
+	if err := requireRole(r.Context(), deps.members, membership.RoleEditor); err != nil {
+		writeJSON(w, http.StatusForbidden, map[string]any{"code": "permission_denied", "message": "requires editor role"})
+		return Principal{}, false
+	}
+	return principal, true
+}
+
+func voiceCloneSampleKey(tenantID, cloneID string) objectstore.ObjectKey {
+	// 音色是用户资产、不隶属项目；用固定占位项目段 + revision=clones 满足 ObjectKey 的
+	// 五段规范，AssetType=sample 便于运维按前缀批量管理。
+	return objectstore.ObjectKey{
+		TenantID:  tenantID,
+		ProjectID: "_voices",
+		Revision:  "clones",
+		AssetType: "sample",
+		AssetID:   strings.TrimPrefix(cloneID, "clone:"),
+		Ext:       "wav",
+	}
+}
+
+func voiceCloneList(w http.ResponseWriter, r *http.Request, deps voiceCloneDeps) {
+	principal, ok := voiceClonePrincipal(w, r, deps)
+	if !ok {
+		return
+	}
+	clones, err := deps.store.List(r.Context(), principal.TenantID, principal.UserID)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"code": "internal", "message": "list voice clones failed"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"clones": clones,
+		"quota":  voiceCloneOwnerQuota,
+	})
+}
+
+// voiceCloneCreate 读取 multipart 表单，校验样本后写对象存储与库。
+// 样本先落对象存储再写库；库写失败时回滚删除对象，避免孤儿样本。
+func voiceCloneCreate(w http.ResponseWriter, r *http.Request, deps voiceCloneDeps) {
+	principal, ok := voiceClonePrincipal(w, r, deps)
+	if !ok {
+		return
+	}
+	if deps.objects == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"code": "feature_disabled", "message": "object storage not configured"})
+		return
+	}
+	existing, err := deps.store.List(r.Context(), principal.TenantID, principal.UserID)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"code": "internal", "message": "list voice clones failed"})
+		return
+	}
+	if len(existing) >= voiceCloneOwnerQuota {
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"code": "quota_exceeded", "message": fmt.Sprintf("voice clone quota reached (%d)", voiceCloneOwnerQuota),
+		})
+		return
+	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, voiceCloneMaxSampleBytes+(1<<20))
+	if err := r.ParseMultipartForm(voiceCloneMaxSampleBytes); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"code": "invalid_argument", "message": "invalid multipart body"})
+		return
+	}
+	name := strings.TrimSpace(r.FormValue("name"))
+	note := strings.TrimSpace(r.FormValue("note"))
+	refText := strings.TrimSpace(r.FormValue("refText"))
+	model := strings.TrimSpace(r.FormValue("model"))
+	if name == "" || refText == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"code": "invalid_argument", "message": "name and refText are required"})
+		return
+	}
+	if n := utf8.RuneCountInString(refText); n < 5 || n > 200 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"code": "invalid_argument", "message": "refText must be 5-200 characters"})
+		return
+	}
+	file, header, err := r.FormFile("sample")
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"code": "invalid_argument", "message": "sample audio is required"})
+		return
+	}
+	defer file.Close()
+	if header.Size > voiceCloneMaxSampleBytes {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"code": "sample_too_large", "message": "sample exceeds 10 MB"})
+		return
+	}
+
+	id := app.CloneVoiceID(principal.TenantID, principal.UserID)
+	key := voiceCloneSampleKey(principal.TenantID, id)
+	contentType := header.Header.Get("Content-Type")
+	if contentType == "" {
+		contentType = "audio/wav"
+	}
+	// 先读一遍字节：既用于写入，也让内容哈希可用于幂等/审计。
+	raw, err := io.ReadAll(io.LimitReader(file, voiceCloneMaxSampleBytes))
+	if err != nil || len(raw) == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"code": "invalid_argument", "message": "empty sample audio"})
+		return
+	}
+	if err := deps.objects.Put(r.Context(), key, bytes.NewReader(raw), objectstore.ObjectMeta{
+		ContentType: contentType, Size: int64(len(raw)),
+	}); err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"code": "storage_failed", "message": "store sample audio failed"})
+		return
+	}
+
+	clone := app.VoiceClone{
+		ID: id, TenantID: principal.TenantID, OwnerUserID: principal.UserID,
+		Name: name, Note: note, Model: model, RefText: refText,
+		SampleKey: key.String(), Status: app.VoiceCloneReady,
+	}
+	if err := deps.store.Create(r.Context(), clone); err != nil {
+		_ = deps.objects.Delete(r.Context(), key)
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"code": "internal", "message": "create voice clone failed"})
+		return
+	}
+	deps.record(r, principal, "voiceclone.create", id, map[string]any{"name": name, "model": model})
+	writeJSON(w, http.StatusOK, map[string]any{"clone": clone})
+}
+
+func voiceCloneRename(w http.ResponseWriter, r *http.Request, deps voiceCloneDeps) {
+	principal, ok := voiceClonePrincipal(w, r, deps)
+	if !ok {
+		return
+	}
+	id := r.PathValue("id")
+	if err := deps.assertOwner(r.Context(), principal, id); err != nil {
+		voiceCloneWriteErr(w, err)
+		return
+	}
+	var body struct {
+		Name string `json:"name"`
+		Note string `json:"note"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10)).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"code": "invalid_argument", "message": "invalid JSON body"})
+		return
+	}
+	if err := deps.store.Rename(r.Context(), principal.TenantID, id, body.Name, body.Note); err != nil {
+		voiceCloneWriteErr(w, err)
+		return
+	}
+	deps.record(r, principal, "voiceclone.rename", id, map[string]any{"name": body.Name})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func voiceCloneDelete(w http.ResponseWriter, r *http.Request, deps voiceCloneDeps) {
+	principal, ok := voiceClonePrincipal(w, r, deps)
+	if !ok {
+		return
+	}
+	id := r.PathValue("id")
+	if err := deps.assertOwner(r.Context(), principal, id); err != nil {
+		voiceCloneWriteErr(w, err)
+		return
+	}
+	if err := deps.store.Delete(r.Context(), principal.TenantID, id); err != nil {
+		voiceCloneWriteErr(w, err)
+		return
+	}
+	if deps.objects != nil {
+		_ = deps.objects.Delete(r.Context(), voiceCloneSampleKey(principal.TenantID, id))
+	}
+	deps.record(r, principal, "voiceclone.delete", id, nil)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// voiceClonePreview 用克隆样本合成一段样音。
+// 通过 tts.SynthesisRequest.Reference 把样本注入 CosyVoice；供应商不支持零样本时
+// 明确报错，绝不回落到别的音色——否则用户会误以为克隆生效了。
+func voiceClonePreview(w http.ResponseWriter, r *http.Request, deps voiceCloneDeps) {
+	principal, ok := voiceClonePrincipal(w, r, deps)
+	if !ok {
+		return
+	}
+	id := r.PathValue("id")
+	clone, err := deps.store.Get(r.Context(), principal.TenantID, id)
+	if err != nil {
+		voiceCloneWriteErr(w, err)
+		return
+	}
+	if clone.OwnerUserID != principal.UserID {
+		writeJSON(w, http.StatusForbidden, map[string]any{"code": "permission_denied", "message": "voice clone belongs to another user"})
+		return
+	}
+	var body struct {
+		Text     string `json:"text"`
+		Language string `json:"language"`
+	}
+	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10)).Decode(&body)
+	text := strings.TrimSpace(body.Text)
+	if text == "" {
+		text = voicePreviewDefaultText(body.Language)
+	}
+	if n := utf8.RuneCountInString(text); n > voiceClonePreviewRunes {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"code": "text_too_long", "message": "preview text is limited to 120 characters"})
+		return
+	}
+
+	provider, err := deps.cloneProvider(r.Context(), principal.TenantID, clone)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"code": "tts_failed", "message": sanitizeProviderError(err)})
+		return
+	}
+	key, err := objectstore.Parse(clone.SampleKey)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"code": "invalid_argument", "message": "invalid sample key"})
+		return
+	}
+	wav, err := readObjectAll(r.Context(), deps.objects, key)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"code": "sample_unavailable", "message": "clone sample audio not found"})
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), voiceClonePreviewBudget)
+	defer cancel()
+	result, err := provider.Synthesize(ctx, tts.SynthesisRequest{
+		LogicalOpID: "voice-clone-preview:" + id,
+		VoiceID:     id,
+		Text:        text,
+		Language:    body.Language,
+		Reference: &tts.VoiceReference{
+			WAV:  wav,
+			Text: clone.RefText,
+		},
+	})
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			writeJSON(w, http.StatusGatewayTimeout, map[string]any{"code": "tts_timeout", "message": "voice clone preview timed out"})
+			return
+		}
+		writeJSON(w, http.StatusBadGateway, map[string]any{"code": "tts_failed", "message": sanitizeProviderError(err)})
+		return
+	}
+	_ = deps.store.BumpUsage(r.Context(), principal.TenantID, id)
+	writeAudioResult(w, result)
+}
+
+func (d voiceCloneDeps) assertOwner(ctx context.Context, principal Principal, id string) error {
+	c, err := d.store.Get(ctx, principal.TenantID, id)
+	if err != nil {
+		return err
+	}
+	if c.OwnerUserID != principal.UserID {
+		return app.ErrVoiceCloneForbidden
+	}
+	return nil
+}
+
+func (d voiceCloneDeps) cloneProvider(ctx context.Context, tenantID string, clone app.VoiceClone) (tts.TTSProvider, error) {
+	if d.provider != nil {
+		return d.provider, nil
+	}
+	if d.gateways == nil {
+		return nil, errors.New("voice clone: model gateway not configured")
+	}
+	cfg, err := gateway.ResolveModel(ctx, d.gateways, tenantID, gateway.KindTTS, clone.Model)
+	if err != nil {
+		return nil, err
+	}
+	provider := gateway.NewTTSProvider(cfg)
+	// 只有 CosyVoice 支持零样本参考音频注入；在线预置音色通道不具备克隆能力。
+	if !tts.SupportsReferenceOf(provider) {
+		return nil, errors.New("voice clone: configured TTS model does not support voice cloning (requires CosyVoice zero-shot runtime)")
+	}
+	return provider, nil
+}
+
+func (d voiceCloneDeps) record(r *http.Request, principal Principal, action, id string, meta map[string]any) {
+	if d.recorder == nil {
+		return
+	}
+	_ = d.recorder.Record(r.Context(), audit.Event{
+		TenantID: principal.TenantID, ActorUser: principal.UserID,
+		Action: action, ResourceType: "voiceclone", ResourceID: id, Metadata: meta,
+	})
+}
+
+func voiceCloneWriteErr(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, app.ErrVoiceCloneNotFound):
+		writeJSON(w, http.StatusNotFound, map[string]any{"code": "not_found", "message": "voice clone not found"})
+	case errors.Is(err, app.ErrVoiceCloneForbidden):
+		writeJSON(w, http.StatusForbidden, map[string]any{"code": "permission_denied", "message": "voice clone belongs to another user"})
+	default:
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"code": "internal", "message": "voice clone operation failed"})
+	}
+}
+
+func readObjectAll(ctx context.Context, objects objectstore.ObjectStore, key objectstore.ObjectKey) ([]byte, error) {
+	if objects == nil {
+		return nil, errors.New("object store not configured")
+	}
+	rc, _, err := objects.Get(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	defer rc.Close()
+	return io.ReadAll(io.LimitReader(rc, voiceCloneMaxSampleBytes))
+}
+
+// writeAudioResult 输出合成音频与探测头，与 voice-preview 保持一致的响应形态。
+func writeAudioResult(w http.ResponseWriter, result tts.SynthesisResult) {
+	if len(result.Audio) == 0 {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"code": "tts_failed", "message": "tts returned empty audio"})
+		return
+	}
+	w.Header().Set("Content-Type", detectAudioFormat(result.Format))
+	w.Header().Set("Content-Length", strconv.Itoa(len(result.Audio)))
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-PPTS-Audio-Duration-Ms", strconv.FormatInt(result.RealDurationMS, 10))
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(result.Audio)
+}

@@ -19,6 +19,7 @@ import { SettingsContextRules } from './pages/SettingsContextRules';
 import { SettingsMembers } from './pages/SettingsMembers';
 import { SettingsTags } from './pages/SettingsTags';
 import { SettingsModels } from './pages/SettingsModels';
+import { SettingsVoiceClones } from './pages/SettingsVoiceClones';
 import { SettingsMessages } from './pages/SettingsMessages';
 import { SettingsUsage } from './pages/SettingsUsage';
 import { SessionContext, type Session } from './session';
@@ -345,6 +346,9 @@ function AuthenticatedApp({ identity, parts, query }: { identity: ClientIdentity
           case 'members':
             return guard('member.manage', <SettingsMembers identity={identity} />);
           // 词典：仅要求已认证（pronunciation.go:23-26），不做角色门控。
+          // 我的音色（声音克隆）：任何可编辑成员均可使用，不做额外角色门控（与后端 requireRole Editor 对齐）。
+          case 'voice-clones':
+            return <SettingsVoiceClones identity={identity} />;
           case 'dictionary':
             return <SettingsDictionary identity={identity} />;
           // 上下文替换规则（M5 数据驱动）：仅要求已认证（contextrule.go），不做角色门控。
