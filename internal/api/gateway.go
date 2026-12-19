@@ -259,6 +259,9 @@ func (h *GatewayHandler) update(w http.ResponseWriter, r *http.Request) {
 	if req.Enabled != nil {
 		gw.Enabled = *req.Enabled
 	}
+	if gw.Kind == gateway.KindTTS {
+		gw.Provider = gateway.NormalizeProvider(gw.Provider, gw.BaseURL)
+	}
 	var saveErr error
 	if oldKind != kind {
 		saveErr = h.store.ChangeKind(r.Context(), gw, oldKind, req.APIKey)
@@ -459,7 +462,12 @@ func buildGateway(tenantID string, req *gatewayRequest) (*gateway.Gateway, error
 	}
 	provider := strings.TrimSpace(req.Provider)
 	if provider == "" {
-		provider = "openai_compatible"
+		provider = gateway.ProviderOpenAICompatible
+	}
+	// TTS：空值/旧 openai_compatible + 硅基流动官方地址归一为 siliconflow，
+	// 让运行时启用 /v1/uploads/audio/voice 声音克隆能力（其他 OpenAI 兼容网关保持原值）。
+	if kind == gateway.KindTTS {
+		provider = gateway.NormalizeProvider(provider, strings.TrimRight(baseURL, "/"))
 	}
 	enabled := true
 	if req.Enabled != nil {

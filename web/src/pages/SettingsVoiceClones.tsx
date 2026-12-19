@@ -7,13 +7,15 @@ import {
   renameVoiceClone,
   transcribeVoiceSample,
   type ClientIdentity,
-  type VoiceClone
+  type VoiceClone,
+  type VoiceCloneCapability
 } from '../api';
 import { ConnectError } from '../api';
 import { describeApiError } from '../apiError';
 import { useDialogA11y } from '../a11y';
 import { useConfirmDialog } from '../components/ConfirmDialog';
 import { useI18n } from '../i18n';
+import { navigate } from '../router';
 import type { Translate } from './projectEditor/model';
 
 const SAMPLE_MIN_SEC = 3;
@@ -40,6 +42,7 @@ export function SettingsVoiceClones({ identity }: { identity: ClientIdentity }) 
   const confirmDialog = useConfirmDialog();
   const [clones, setClones] = useState<VoiceClone[]>([]);
   const [quota, setQuota] = useState(DEFAULT_QUOTA);
+  const [capability, setCapability] = useState<VoiceCloneCapability | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -54,6 +57,7 @@ export function SettingsVoiceClones({ identity }: { identity: ClientIdentity }) 
       const data = await listVoiceClones(identity);
       setClones(data.clones ?? []);
       setQuota(data.quota ?? DEFAULT_QUOTA);
+      setCapability(data.capability ?? null);
     } catch (err) {
       setError(describeApiError(err, t('voiceclone.loadFailed'), t));
     } finally {
@@ -154,6 +158,16 @@ export function SettingsVoiceClones({ identity }: { identity: ClientIdentity }) 
       {error && <p className="form-error" role="alert">{error}</p>}
       {notice && <p className="floating-notice" role="status" aria-live="polite">{notice}</p>}
 
+      {capability && !capability.supported && (
+        <div className="service-banner unavailable" role="alert">
+          <strong>{t('voiceclone.unsupportedTitle')}</strong>
+          <span>{t('voiceclone.unsupportedHint')}</span>
+          <button type="button" className="voice-manage-link" onClick={() => navigate('/settings/models')}>
+            {t('voiceclone.goModelServices')}
+          </button>
+        </div>
+      )}
+
       <section className="quota-bar">
         <div className="quota-icon"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round"><rect x="9" y="2" width="6" height="12" rx="3" /><path d="M5 10a7 7 0 0 0 14 0M12 17v5M8 22h8" /></svg></div>
         <div className="quota-text">
@@ -202,6 +216,7 @@ export function SettingsVoiceClones({ identity }: { identity: ClientIdentity }) 
           t={t}
           lang={lang}
           quota={quota}
+          capability={capability}
           onClose={() => setWizardOpen(false)}
           onCreated={() => {
             setWizardOpen(false);
@@ -229,11 +244,13 @@ type WizardProps = {
   t: Translate;
   lang: 'zh' | 'en';
   quota: number;
+  capability: VoiceCloneCapability | null;
   onClose: () => void;
   onCreated: () => void;
 };
 
-function CloneWizard({ identity, t, lang, quota, onClose, onCreated }: WizardProps) {
+function CloneWizard({ identity, t, lang, quota, capability, onClose, onCreated }: WizardProps) {
+  const cloneSupported = capability?.supported !== false;
   const dialogRef = useDialogA11y<HTMLDivElement>(onClose);
   const [step, setStep] = useState<WizardStep>(1);
   const [method, setMethod] = useState<'record' | 'upload'>('record');
@@ -526,7 +543,7 @@ function CloneWizard({ identity, t, lang, quota, onClose, onCreated }: WizardPro
   const refValid = refText.trim().length >= 5 && refText.trim().length <= 200;
   const canNext =
     step === 1 ? sampleValid && refValid && !transcribing :
-    step === 2 ? consent1 && consent2 && name.trim().length > 0 : true;
+    step === 2 ? cloneSupported && consent1 && consent2 && name.trim().length > 0 : true;
 
   const submit = async () => {
     if (!sample) return;
@@ -541,7 +558,15 @@ function CloneWizard({ identity, t, lang, quota, onClose, onCreated }: WizardPro
       });
       onCreated();
     } catch (err) {
-      setError(describeApiError(err, t('voiceclone.createFailed'), t));
+      const code = err instanceof ConnectError ? err.code : '';
+      if (code === 'clone_unsupported') {
+        setError(t('voiceclone.unsupported'));
+      } else if (code === 'clone_upload_failed') {
+        const detail = err instanceof Error ? err.message : '';
+        setError(detail ? t('voiceclone.uploadFailed', { message: detail }) : t('voiceclone.uploadFailedGeneric'));
+      } else {
+        setError(describeApiError(err, t('voiceclone.createFailed'), t));
+      }
       setBusy(false);
     }
   };
@@ -576,6 +601,15 @@ function CloneWizard({ identity, t, lang, quota, onClose, onCreated }: WizardPro
         </ol>
 
         <div className="wizard-body">
+          {!cloneSupported && (
+            <div className="service-banner unavailable" role="alert">
+              <strong>{t('voiceclone.unsupportedTitle')}</strong>
+              <span>{t('voiceclone.unsupportedHint')}</span>
+              <button type="button" className="voice-manage-link" onClick={() => navigate('/settings/models')}>
+                {t('voiceclone.goModelServices')}
+              </button>
+            </div>
+          )}
           {step === 1 && (
             <div className="wizard-step">
               <div className="segmented">

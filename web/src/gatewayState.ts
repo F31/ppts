@@ -34,6 +34,31 @@ export function isLoopbackBaseURL(baseUrl: string): boolean {
   }
 }
 
+/**
+ * 归一 TTS 网关的协议标识：空值按 openai_compatible；旧行
+ * provider=openai_compatible 且地址是硅基流动官方域名视为 siliconflow。
+ * 与后端 gateway.EffectiveProvider 保持一致。
+ */
+export function effectiveGatewayProvider(gw: { provider?: string; baseUrl?: string }): string {
+  const provider = String(gw.provider ?? '').trim().toLowerCase() || 'openai_compatible';
+  if (provider === 'openai_compatible') {
+    try {
+      const host = new URL(String(gw.baseUrl ?? '').trim()).hostname.toLowerCase();
+      if (host === 'api.siliconflow.cn' || host.endsWith('.siliconflow.cn')) return 'siliconflow';
+    } catch {
+      // 非法 URL 按原 provider 处理，由后端校验拒绝。
+    }
+  }
+  return provider;
+}
+
+/** 该 TTS 网关是否支持声音克隆：硅基流动（远端自定义音色）或自建 CosyVoice（零样本）。 */
+export function gatewaySupportsVoiceClone(gw: { kind?: string; provider?: string; baseUrl?: string }): boolean {
+  if (gw.kind !== 'tts') return false;
+  const provider = effectiveGatewayProvider(gw);
+  return provider === 'siliconflow' || provider === 'cosyvoice';
+}
+
 /** 该网关是否具备可用凭据：显式 key，或本机免鉴权服务。 */
 export function hasUsableCredential(gw: ModelGateway): boolean {
   return gw.hasKey || isLoopbackBaseURL(gw.baseUrl);

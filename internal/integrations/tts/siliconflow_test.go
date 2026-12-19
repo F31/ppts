@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -379,5 +380,75 @@ func TestSiliconFlowLocalWithKeyStillSendsAuth(t *testing.T) {
 	}
 	if gotAuth != "Bearer local-token" {
 		t.Fatalf("本地网关若配了 key 仍应带 Authorization，实际 %q", gotAuth)
+	}
+}
+
+func TestSiliconFlowCloneVoiceUpload(t *testing.T) {
+	var gotAuth, gotPath, gotModel, gotName, gotText string
+	var gotAudio []byte
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		gotPath = r.URL.Path
+		mr, err := r.MultipartReader()
+		if err != nil {
+			t.Errorf("multipart: %v", err)
+			return
+		}
+		for {
+			part, err := mr.NextPart()
+			if err != nil {
+				break
+			}
+			data, _ := io.ReadAll(part)
+			switch part.FormName() {
+			case "model":
+				gotModel = string(data)
+			case "customName":
+				gotName = string(data)
+			case "text":
+				gotText = string(data)
+			case "file":
+				gotAudio = data
+			}
+			_ = part.Close()
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"uri":"speech:ppts-x:FunAudioLLM/CosyVoice2-0.5B:abc123"}`)
+	}))
+	defer srv.Close()
+
+	p := NewSiliconFlowProvider(SiliconFlowConfig{
+		BaseURL: srv.URL, APIKey: "sk-test", Model: "FunAudioLLM/CosyVoice2-0.5B", VoiceClone: true,
+	})
+	if !SupportsRemoteVoiceCloneOf(p) {
+		t.Fatal("provider with VoiceClone should support remote clone")
+	}
+	audio := []byte("fake-audio-bytes")
+	uri, err := p.CloneVoice(context.Background(), VoiceCloneRequest{
+		Name: "ppts-abc", Model: "FunAudioLLM/CosyVoice2-0.5B", Text: "你好，这是一段参考文本。",
+		Audio: audio, Filename: "sample.webm", ContentType: "audio/webm",
+	})
+	if err != nil {
+		t.Fatalf("CloneVoice: %v", err)
+	}
+	if uri != "speech:ppts-x:FunAudioLLM/CosyVoice2-0.5B:abc123" {
+		t.Fatalf("uri = %q", uri)
+	}
+	if gotAuth != "Bearer sk-test" || gotPath != "/v1/uploads/audio/voice" {
+		t.Fatalf("auth=%q path=%q", gotAuth, gotPath)
+	}
+	if gotModel != "FunAudioLLM/CosyVoice2-0.5B" || gotName != "ppts-abc" || gotText != "你好，这是一段参考文本。" {
+		t.Fatalf("fields model=%q name=%q text=%q", gotModel, gotName, gotText)
+	}
+	if string(gotAudio) != string(audio) {
+		t.Fatalf("audio = %q", gotAudio)
+	}
+
+	disabled := NewSiliconFlowProvider(SiliconFlowConfig{BaseURL: srv.URL, APIKey: "sk-test"})
+	if SupportsRemoteVoiceCloneOf(disabled) {
+		t.Fatal("provider without VoiceClone must not advertise clone support")
+	}
+	if _, err := disabled.CloneVoice(context.Background(), VoiceCloneRequest{Text: "x", Audio: audio}); err == nil {
+		t.Fatal("CloneVoice must reject unsupported gateway")
 	}
 }

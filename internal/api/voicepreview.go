@@ -10,6 +10,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/F31/ppts/internal/app"
 	"github.com/F31/ppts/internal/audit"
 	"github.com/F31/ppts/internal/gateway"
 	"github.com/F31/ppts/internal/integrations/tts"
@@ -50,6 +51,8 @@ type voicePreviewDeps struct {
 	provider tts.TTSProvider
 	// buildProvider 在解析到网关配置后构建供应商；nil 用 gateway.NewTTSProvider。
 	buildProvider func(*gateway.Config) tts.TTSProvider
+	// cloneResolver 解析 clone: 前缀的克隆音色（远端 speech:... ID 或本地零样本参考音频）。
+	cloneResolver func(ctx context.Context, tenantID, voiceID string) (*app.VoiceCloneTarget, error)
 	projects      project.ProjectStore
 	members       membership.Reader
 	recorder      audit.Recorder
@@ -131,10 +134,46 @@ func voicePreview(w http.ResponseWriter, r *http.Request, deps voicePreviewDeps)
 		return
 	}
 
+	// 克隆音色：远端音色把请求 VoiceID 换成供应商侧 ID；本地零样本注入参考音频。
+	effectiveVoice := voice
+	var reference *tts.VoiceReference
+	if deps.cloneResolver != nil {
+		target, resolveErr := deps.cloneResolver(r.Context(), principal.TenantID, voice)
+		if resolveErr != nil {
+			observability.VoicePreview("tts_failed")
+			writeJSON(w, http.StatusBadGateway, map[string]any{"code": "tts_failed", "message": sanitizeProviderError(resolveErr)})
+			return
+		}
+		if target != nil {
+			switch {
+			case target.RemoteVoiceID != "":
+				if !tts.SupportsRemoteVoiceCloneOf(provider) {
+					observability.VoicePreview("tts_failed")
+					writeJSON(w, http.StatusBadGateway, map[string]any{
+						"code":    "tts_failed",
+						"message": "configured TTS gateway does not support cloned voices (select SiliconFlow or CosyVoice)",
+					})
+					return
+				}
+				effectiveVoice = target.RemoteVoiceID
+			case target.Reference != nil:
+				if !tts.SupportsReferenceOf(provider) {
+					observability.VoicePreview("tts_failed")
+					writeJSON(w, http.StatusBadGateway, map[string]any{
+						"code":    "tts_failed",
+						"message": "configured TTS gateway does not support zero-shot reference audio (requires CosyVoice runtime)",
+					})
+					return
+				}
+				reference = target.Reference
+			}
+		}
+	}
+
 	ctx, cancel := context.WithTimeout(r.Context(), voicePreviewBudget)
 	defer cancel()
 
-	if caps, err := provider.Capabilities(ctx, voice); err != nil {
+	if caps, err := provider.Capabilities(ctx, effectiveVoice); err != nil {
 		observability.VoicePreview("tts_failed")
 		writeJSON(w, http.StatusBadGateway, map[string]any{"code": "tts_failed", "message": sanitizeProviderError(err)})
 		return
@@ -150,10 +189,11 @@ func voicePreview(w http.ResponseWriter, r *http.Request, deps voicePreviewDeps)
 	started := time.Now()
 	result, err := provider.Synthesize(ctx, tts.SynthesisRequest{
 		LogicalOpID:   "voice-preview:" + projectID + ":" + voice,
-		VoiceID:       voice,
+		VoiceID:       effectiveVoice,
 		Text:          text,
 		Language:      language,
 		SpeechControl: tts.SpeechControl{RatePercent: rate},
+		Reference:     reference,
 	})
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {

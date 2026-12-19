@@ -64,7 +64,7 @@ func SeedFromEnv(ctx context.Context, store Store, env Env) error {
 	if env.TTSProvider == "siliconflow" && env.TTSAPIKey != "" {
 		if err := seedKind(ctx, store, KindTTS, env.TTSAPIKey, &Gateway{
 			TenantID: PlatformTenantID, Name: "env", Kind: KindTTS,
-			Provider: "openai_compatible", BaseURL: defaultIfEmpty(env.TTSBaseURL, "https://api.siliconflow.cn"),
+			Provider: ProviderSiliconFlow, BaseURL: defaultIfEmpty(env.TTSBaseURL, "https://api.siliconflow.cn"),
 			Model: defaultIfEmpty(env.TTSModel, "FunAudioLLM/CosyVoice2-0.5B"),
 			Voice: env.TTSVoice, IsDefault: true, Enabled: true,
 		}); err != nil {

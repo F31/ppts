@@ -7,6 +7,7 @@ package tts
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 )
@@ -44,7 +45,40 @@ func SupportsReferenceOf(p TTSProvider) bool {
 	return ok && rc.SupportsReference()
 }
 
+// VoiceCloneRequest 是把参考音频注册为供应商侧自定义音色的请求。
+// 注册成功后返回可用于后续合成的 voice ID（如 SiliconFlow 的 speech:... uri）。
+type VoiceCloneRequest struct {
+	Name        string
+	Model       string
+	Text        string // 参考音频对应的文字（部分供应商要求必填）
+	Audio       []byte
+	Filename    string
+	ContentType string
+}
+
+// VoiceCloneCapableProvider 是可选能力：供应商支持上传参考音频注册远端克隆音色。
+// 不支持该能力的供应商仍可做零样本参考音频（ReferenceCapableProvider）或仅预置音色。
+type VoiceCloneCapableProvider interface {
+	SupportsVoiceClone() bool
+	CloneVoice(ctx context.Context, req VoiceCloneRequest) (voiceID string, err error)
+}
+
+// SupportsRemoteVoiceCloneOf 探测 provider 是否支持远端克隆音色注册。
+func SupportsRemoteVoiceCloneOf(p TTSProvider) bool {
+	vc, ok := p.(VoiceCloneCapableProvider)
+	return ok && vc.SupportsVoiceClone()
+}
+
+// CloneVoiceWith 调供应商的克隆音色注册能力；不支持时明确报错，不静默降级。
+func CloneVoiceWith(ctx context.Context, p TTSProvider, req VoiceCloneRequest) (string, error) {
+	if !SupportsRemoteVoiceCloneOf(p) {
+		return "", errors.New("tts: provider does not support remote voice cloning")
+	}
+	return p.(VoiceCloneCapableProvider).CloneVoice(ctx, req)
+}
+
 // VoiceReference 是零样本克隆的参考音频（用户上传的样本）。
+
 type VoiceReference struct {
 	WAV  []byte // PCM16 WAV 字节
 	Text string // 参考音频对应的文本（zero-shot 对齐用）

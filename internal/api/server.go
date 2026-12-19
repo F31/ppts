@@ -361,9 +361,15 @@ func NewHandler(projects project.ProjectStore, uploads upload.Store, scripts nar
 		voiceSettings: opt.VoiceSettings, gateways: opt.Gateway,
 		projects: projects, members: opt.Members, recorder: opt.Audit, auth: auth,
 	})
+	// 克隆音色解析器：项目级音色试听与「我的音色」试听共用同一套 clone: 前缀解析。
+	var cloneResolver func(ctx context.Context, tenantID, voiceID string) (*app.VoiceCloneTarget, error)
+	if opt.VoiceClones != nil && objects != nil {
+		resolver := &app.VoiceCloneRefResolver{Store: opt.VoiceClones, Objects: objects}
+		cloneResolver = resolver.Resolve
+	}
 	// 音色试听：一次性合成 120 字以内的样音，不落对象存储、不建任务。
 	registerVoicePreviewRoutes(mux, voicePreviewDeps{
-		gateways: opt.Gateway, provider: opt.VoicePreviewProvider,
+		gateways: opt.Gateway, provider: opt.VoicePreviewProvider, cloneResolver: cloneResolver,
 		projects: projects, members: opt.Members, recorder: opt.Audit,
 	}, auth)
 	// 我的音色（声音克隆）：资产 CRUD + 样本上传 + 克隆试听。

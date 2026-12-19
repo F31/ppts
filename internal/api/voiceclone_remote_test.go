@@ -1,0 +1,236 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"encoding/binary"
+	"encoding/json"
+	"io"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	_ "modernc.org/sqlite"
+
+	"github.com/F31/ppts/internal/app"
+	"github.com/F31/ppts/internal/gateway"
+	"github.com/F31/ppts/internal/integrations/objectstore"
+	"github.com/F31/ppts/internal/integrations/tts"
+)
+
+func newVoiceCloneTestStore(t *testing.T) app.VoiceCloneStore {
+	t.Helper()
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if _, err := db.Exec(`CREATE TABLE voice_clones (
+		id TEXT NOT NULL, tenant_id TEXT NOT NULL, owner_user_id TEXT NOT NULL,
+		name TEXT NOT NULL, note TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '',
+		ref_text TEXT NOT NULL DEFAULT '', sample_key TEXT NOT NULL DEFAULT '',
+		remote_voice_id TEXT NOT NULL DEFAULT '',
+		status TEXT NOT NULL DEFAULT 'ready', usage_count INTEGER NOT NULL DEFAULT 0,
+		created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+		PRIMARY KEY (tenant_id, id)
+	)`); err != nil {
+		t.Fatal(err)
+	}
+	return app.NewSQLiteVoiceCloneStore(db)
+}
+
+func cloneTestWAV() []byte {
+	const sr = 16000
+	n := sr / 5 // 0.2s
+	dataSize := uint32(n * 2)
+	out := make([]byte, 44+dataSize)
+	copy(out[0:4], "RIFF")
+	binary.LittleEndian.PutUint32(out[4:8], 36+dataSize)
+	copy(out[8:12], "WAVE")
+	copy(out[12:16], "fmt ")
+	binary.LittleEndian.PutUint32(out[16:20], 16)
+	binary.LittleEndian.PutUint16(out[20:22], 1)
+	binary.LittleEndian.PutUint16(out[22:24], 1)
+	binary.LittleEndian.PutUint32(out[24:28], sr)
+	binary.LittleEndian.PutUint32(out[28:32], sr*2)
+	binary.LittleEndian.PutUint16(out[32:34], 2)
+	binary.LittleEndian.PutUint16(out[34:36], 16)
+	copy(out[36:40], "data")
+	binary.LittleEndian.PutUint32(out[40:44], dataSize)
+	return out
+}
+
+func cloneCreateRequest(t *testing.T, fields map[string]string, audio []byte) *http.Request {
+	t.Helper()
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	for k, v := range fields {
+		if err := mw.WriteField(k, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	part, err := mw.CreateFormFile("sample", "sample.wav")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := part.Write(audio); err != nil {
+		t.Fatal(err)
+	}
+	if err := mw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/voice-clones", &buf)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	return req.WithContext(context.WithValue(req.Context(), principalKey{}, Principal{TenantID: "tenant-1", UserID: "user-1"}))
+}
+
+func TestVoiceCloneCapabilityModes(t *testing.T) {
+	store := &transcribeGatewayStore{fakeGatewayStore: newFakeGatewayStore()}
+	deps := voiceCloneDeps{gateways: store}
+	if c := deps.cloneCapability(context.Background(), "tenant-1"); c.Supported {
+		t.Fatalf("no gateway should not be supported: %+v", c)
+	}
+
+	store.cfgs = map[gateway.Kind]*gateway.Config{
+		gateway.KindTTS: {Provider: "openai_compatible", BaseURL: "https://api.siliconflow.cn", APIKey: "k", Model: "FunAudioLLM/CosyVoice2-0.5B"},
+	}
+	c := deps.cloneCapability(context.Background(), "tenant-1")
+	if !c.Supported || c.Provider != gateway.ProviderSiliconFlow || c.Mode != "remote" {
+		t.Fatalf("legacy siliconflow row capability = %+v", c)
+	}
+
+	store.cfgs[gateway.KindTTS] = &gateway.Config{Provider: gateway.ProviderCosyVoice, BaseURL: "http://127.0.0.1:50000"}
+	c = deps.cloneCapability(context.Background(), "tenant-1")
+	if !c.Supported || c.Mode != "zero_shot" {
+		t.Fatalf("cosyvoice capability = %+v", c)
+	}
+
+	store.cfgs[gateway.KindTTS] = &gateway.Config{Provider: "openai_compatible", BaseURL: "https://api.example.com", APIKey: "k"}
+	c = deps.cloneCapability(context.Background(), "tenant-1")
+	if c.Supported || c.Provider != gateway.ProviderOpenAICompatible {
+		t.Fatalf("generic gateway capability = %+v", c)
+	}
+}
+
+func TestVoiceCloneRemoteCreateAndPreview(t *testing.T) {
+	const remoteURI = "speech:ppts-abc:FunAudioLLM/CosyVoice2-0.5B:deadbeef"
+	var uploadPath, uploadName, uploadText, uploadModel string
+	var uploadAudio []byte
+	var speechVoice string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/uploads/audio/voice":
+			uploadPath = r.URL.Path
+			mr, err := r.MultipartReader()
+			if err != nil {
+				t.Errorf("multipart: %v", err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			for {
+				part, err := mr.NextPart()
+				if err != nil {
+					break
+				}
+				data, _ := io.ReadAll(part)
+				switch part.FormName() {
+				case "customName":
+					uploadName = string(data)
+				case "text":
+					uploadText = string(data)
+				case "model":
+					uploadModel = string(data)
+				case "file":
+					uploadAudio = data
+				}
+				_ = part.Close()
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"uri":"`+remoteURI+`"}`)
+		case "/v1/audio/speech":
+			var body struct {
+				Voice string `json:"voice"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			speechVoice = body.Voice
+			w.Header().Set("Content-Type", "audio/wav")
+			_, _ = w.Write(cloneTestWAV())
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	provider := tts.NewSiliconFlowProvider(tts.SiliconFlowConfig{
+		BaseURL: srv.URL, APIKey: "sk-test", Model: "FunAudioLLM/CosyVoice2-0.5B", VoiceClone: true,
+	})
+	store := newVoiceCloneTestStore(t)
+	objects := objectstore.NewLocal(t.TempDir(), make([]byte, 32))
+	deps := voiceCloneDeps{store: store, objects: objects, provider: provider}
+
+	audio := cloneTestWAV()
+	req := cloneCreateRequest(t, map[string]string{
+		"name": "我的声音", "refText": "你好，这是一段参考文本。", "model": "FunAudioLLM/CosyVoice2-0.5B",
+	}, audio)
+	rr := httptest.NewRecorder()
+	voiceCloneCreate(rr, req, deps)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("create status = %d body=%s", rr.Code, rr.Body.String())
+	}
+	var out struct {
+		Clone app.VoiceClone `json:"clone"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Clone.RemoteVoiceID != remoteURI {
+		t.Fatalf("remoteVoiceId = %q", out.Clone.RemoteVoiceID)
+	}
+	if out.Clone.Model != "FunAudioLLM/CosyVoice2-0.5B" {
+		t.Fatalf("model = %q", out.Clone.Model)
+	}
+	if uploadPath != "/v1/uploads/audio/voice" || !strings.HasPrefix(uploadName, "ppts-") {
+		t.Fatalf("upload path=%q name=%q", uploadPath, uploadName)
+	}
+	if uploadText != "你好，这是一段参考文本。" || uploadModel != "FunAudioLLM/CosyVoice2-0.5B" {
+		t.Fatalf("upload text=%q model=%q", uploadText, uploadModel)
+	}
+	if !bytes.Equal(uploadAudio, audio) {
+		t.Fatal("uploaded sample audio mismatch")
+	}
+
+	previewReq := httptest.NewRequest(http.MethodPost, "/api/voice-clones/"+out.Clone.ID+"/preview", strings.NewReader(`{"text":"你好"}`))
+	previewReq.SetPathValue("id", out.Clone.ID)
+	previewReq = previewReq.WithContext(context.WithValue(previewReq.Context(), principalKey{}, Principal{TenantID: "tenant-1", UserID: "user-1"}))
+	pr := httptest.NewRecorder()
+	voiceClonePreview(pr, previewReq, deps)
+	if pr.Code != http.StatusOK {
+		t.Fatalf("preview status = %d body=%s", pr.Code, pr.Body.String())
+	}
+	if speechVoice != remoteURI {
+		t.Fatalf("speech voice = %q want remote uri", speechVoice)
+	}
+}
+
+func TestVoiceCloneCreateRejectsUnsupportedGateway(t *testing.T) {
+	store := newVoiceCloneTestStore(t)
+	objects := objectstore.NewLocal(t.TempDir(), make([]byte, 32))
+	deps := voiceCloneDeps{store: store, objects: objects, provider: tts.NewFakeProvider()}
+	rr := httptest.NewRecorder()
+	voiceCloneCreate(rr, cloneCreateRequest(t, map[string]string{
+		"name": "我的声音", "refText": "你好，这是一段参考文本。",
+	}, cloneTestWAV()), deps)
+	if rr.Code != http.StatusBadRequest || !strings.Contains(rr.Body.String(), "clone_unsupported") {
+		t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
+	}
+	list, err := store.List(context.Background(), "tenant-1", "user-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 0 {
+		t.Fatalf("unsupported clone must not be persisted: %+v", list)
+	}
+}

@@ -138,3 +138,31 @@ test('管理面真的区分「本机免鉴权」与「未配置 key」', () => {
   assert.match(src, /isLoopbackBaseURL\(gw\.baseUrl\) \? t\('gateway\.localNoAuth'\)/, '空 key 的本机行要显示免鉴权文案');
   assert.match(src, /hasUsableCredential\(gw\)/, '未检测提示要覆盖免鉴权网关');
 });
+
+// 声音克隆能力判定：与后端 EffectiveProvider 对齐，旧的 openai_compatible + 硅基流动地址按 siliconflow 处理。
+test('TTS 协议归一与声音克隆能力判定', () => {
+  assert.equal(m.effectiveGatewayProvider({ provider: '', baseUrl: 'https://api.siliconflow.cn' }), 'siliconflow');
+  assert.equal(m.effectiveGatewayProvider({ provider: 'openai_compatible', baseUrl: 'https://api.siliconflow.cn/' }), 'siliconflow');
+  assert.equal(m.effectiveGatewayProvider({ provider: 'openai_compatible', baseUrl: 'https://api.example.com' }), 'openai_compatible');
+  assert.equal(m.effectiveGatewayProvider({ provider: 'cosyvoice', baseUrl: 'http://127.0.0.1:50000' }), 'cosyvoice');
+
+  assert.equal(m.gatewaySupportsVoiceClone(tts({ kind: 'tts', provider: 'siliconflow' })), true);
+  assert.equal(m.gatewaySupportsVoiceClone(tts({ kind: 'tts', provider: 'cosyvoice' })), true);
+  assert.equal(m.gatewaySupportsVoiceClone(tts({ kind: 'tts', provider: 'openai_compatible', baseUrl: 'https://api.siliconflow.cn' })), true);
+  assert.equal(m.gatewaySupportsVoiceClone(tts({ kind: 'tts', provider: 'openai_compatible', baseUrl: 'https://api.example.com' })), false);
+  assert.equal(m.gatewaySupportsVoiceClone(tts({ kind: 'llm', provider: 'siliconflow' })), false);
+});
+
+test('模型服务页提供克隆协议下拉、能力标签与联动词案接线', () => {
+  const src = readFileSync(new URL('./src/GatewaySettings.tsx', import.meta.url), 'utf8');
+  assert.match(src, /gateway\.providerSiliconFlow/, 'TTS Provider 必须提供硅基流动选项');
+  assert.match(src, /gateway\.providerCosyVoice/, 'TTS Provider 必须提供自建 CosyVoice 选项');
+  assert.match(src, /gateway\.providerOpenAI/, 'TTS Provider 必须提供 OpenAI 兼容选项');
+  assert.match(src, /gatewaySupportsVoiceClone\(gw\)/, '列表必须显式展示克隆能力');
+  assert.match(src, /gateway\.cloneSupported/, '克隆能力标签必须本地化');
+  assert.match(src, /providerHintOf\(form\.provider\)/, '切换协议后必须显示能力说明');
+  const voices = readFileSync(new URL('./src/pages/SettingsVoiceClones.tsx', import.meta.url), 'utf8');
+  assert.match(voices, /capability\?\.supported !== false/, '向导必须读取默认网关克隆能力');
+  assert.match(voices, /gateway · 模型服务|settings\/models/, '不支持克隆时必须提供去模型服务的入口');
+  assert.match(voices, /unsupportedTitle/, '不支持克隆时必须提前提示');
+});

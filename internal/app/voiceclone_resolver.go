@@ -1,7 +1,9 @@
 package app
 
-// 克隆音色参考音频解析器：把 clone: 前缀的 voice ID 解析成 CosyVoice zero-shot
-// 需要的 (参考 WAV, 参考文本)。供 worker 的配音链路复用，与 API 试听共用同一份逻辑。
+// 克隆音色合成目标解析器：把 clone: 前缀的 voice ID 解析成合成所需的目标：
+//   - 供应商侧已注册的克隆音色 ID（硅基流动 speech:...）：直接作为 SynthesisRequest.VoiceID；
+//   - 本地零样本参考音频（CosyVoice zero-shot）：注入 SynthesisRequest.Reference。
+// 供 worker 的配音链路与 API 试听共用同一份逻辑。
 
 import (
 	"context"
@@ -15,19 +17,27 @@ import (
 
 const voiceCloneMaxRefBytes = 10 << 20
 
+// VoiceCloneTarget 是克隆音色在合成时的目标：二者互斥。
+type VoiceCloneTarget struct {
+	// RemoteVoiceID 非空：供应商侧已注册音色 ID，合成时替换请求 VoiceID。
+	RemoteVoiceID string
+	// Reference 非空：本地 CosyVoice 零样本参考音频。
+	Reference *tts.VoiceReference
+}
+
 // VoiceCloneRefResolver 从音色资产存储 + 对象存储解析克隆样本。
 type VoiceCloneRefResolver struct {
 	Store   VoiceCloneStore
 	Objects objectstore.ObjectStore
 }
 
-// Resolve 实现 narration 的 cloneResolver 签名。
+// Resolve 实现 narration / 试听的 cloneResolver 签名。
 // 非 clone: 前缀返回 (nil, nil)，表示普通音色；clone: 前缀但找不到/读不到则报错。
-func (r *VoiceCloneRefResolver) Resolve(ctx context.Context, tenantID, voiceID string) (*tts.VoiceReference, error) {
+func (r *VoiceCloneRefResolver) Resolve(ctx context.Context, tenantID, voiceID string) (*VoiceCloneTarget, error) {
 	if !strings.HasPrefix(voiceID, "clone:") {
 		return nil, nil
 	}
-	if r == nil || r.Store == nil || r.Objects == nil {
+	if r == nil || r.Store == nil {
 		return nil, errors.New("voice clone: resolver not configured")
 	}
 	clone, err := r.Store.Get(ctx, tenantID, voiceID)
@@ -36,6 +46,13 @@ func (r *VoiceCloneRefResolver) Resolve(ctx context.Context, tenantID, voiceID s
 	}
 	if clone.Status != VoiceCloneReady {
 		return nil, errors.New("voice clone: voice is not ready")
+	}
+	// 远端克隆音色：创建时已上传参考音频并保存 speech:... uri，合成不再需要样本字节。
+	if remote := strings.TrimSpace(clone.RemoteVoiceID); remote != "" {
+		return &VoiceCloneTarget{RemoteVoiceID: remote}, nil
+	}
+	if r.Objects == nil {
+		return nil, errors.New("voice clone: object store not configured")
 	}
 	key, err := objectstore.Parse(clone.SampleKey)
 	if err != nil {
@@ -53,5 +70,5 @@ func (r *VoiceCloneRefResolver) Resolve(ctx context.Context, tenantID, voiceID s
 	if len(wav) == 0 {
 		return nil, errors.New("voice clone: empty sample audio")
 	}
-	return &tts.VoiceReference{WAV: wav, Text: clone.RefText}, nil
+	return &VoiceCloneTarget{Reference: &tts.VoiceReference{WAV: wav, Text: clone.RefText}}, nil
 }

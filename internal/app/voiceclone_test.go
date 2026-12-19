@@ -18,6 +18,7 @@ func TestSQLiteVoiceCloneStoreCRUD(t *testing.T) {
 		id TEXT NOT NULL, tenant_id TEXT NOT NULL, owner_user_id TEXT NOT NULL,
 		name TEXT NOT NULL, note TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '',
 		ref_text TEXT NOT NULL DEFAULT '', sample_key TEXT NOT NULL DEFAULT '',
+		remote_voice_id TEXT NOT NULL DEFAULT '',
 		status TEXT NOT NULL DEFAULT 'ready', usage_count INTEGER NOT NULL DEFAULT 0,
 		created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
 		PRIMARY KEY (tenant_id, id)
@@ -32,7 +33,8 @@ func TestSQLiteVoiceCloneStoreCRUD(t *testing.T) {
 	clone := VoiceClone{
 		ID: "clone:abc123", TenantID: tenant, OwnerUserID: owner,
 		Name: "我的声音", RefText: "这是一段参考文本。", SampleKey: "t/_voices/clones/sample/sample.wav",
-		Status: VoiceCloneReady,
+		RemoteVoiceID: "speech:ppts-abc123:FunAudioLLM/CosyVoice2-0.5B:deadbeef",
+		Status:        VoiceCloneReady,
 	}
 	if err := store.Create(ctx, clone); err != nil {
 		t.Fatalf("create: %v", err)
@@ -41,7 +43,7 @@ func TestSQLiteVoiceCloneStoreCRUD(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get: %v", err)
 	}
-	if got.Name != clone.Name || got.Status != VoiceCloneReady {
+	if got.Name != clone.Name || got.Status != VoiceCloneReady || got.RemoteVoiceID != clone.RemoteVoiceID {
 		t.Fatalf("roundtrip mismatch: %+v", got)
 	}
 	list, err := store.List(ctx, tenant, owner)
@@ -75,5 +77,40 @@ func TestCloneRefResolverNonClone(t *testing.T) {
 	ref, err := r.Resolve(context.Background(), "t", "alex")
 	if err != nil || ref != nil {
 		t.Fatalf("non-clone voice should return (nil, nil), got %v, %v", ref, err)
+	}
+}
+
+func TestCloneRefResolverRemoteVoice(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`CREATE TABLE voice_clones (
+		id TEXT NOT NULL, tenant_id TEXT NOT NULL, owner_user_id TEXT NOT NULL,
+		name TEXT NOT NULL, note TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '',
+		ref_text TEXT NOT NULL DEFAULT '', sample_key TEXT NOT NULL DEFAULT '',
+		remote_voice_id TEXT NOT NULL DEFAULT '',
+		status TEXT NOT NULL DEFAULT 'ready', usage_count INTEGER NOT NULL DEFAULT 0,
+		created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+		PRIMARY KEY (tenant_id, id)
+	)`); err != nil {
+		t.Fatal(err)
+	}
+	store := NewSQLiteVoiceCloneStore(db)
+	const remote = "speech:ppts-abc123:FunAudioLLM/CosyVoice2-0.5B:deadbeef"
+	if err := store.Create(context.Background(), VoiceClone{
+		ID: "clone:abc123", TenantID: "t1", OwnerUserID: "u1", Name: "我的声音",
+		RefText: "这是一段参考文本。", RemoteVoiceID: remote, Status: VoiceCloneReady,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	resolver := &VoiceCloneRefResolver{Store: store}
+	target, err := resolver.Resolve(context.Background(), "t1", "clone:abc123")
+	if err != nil {
+		t.Fatalf("resolve: %v", err)
+	}
+	if target == nil || target.RemoteVoiceID != remote || target.Reference != nil {
+		t.Fatalf("unexpected target: %+v", target)
 	}
 }

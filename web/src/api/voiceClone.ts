@@ -19,15 +19,25 @@ export type VoiceClone = {
   model: string;
   refText: string;
   sampleKey: string;
+  /** 供应商侧已注册的克隆音色 ID（如 SiliconFlow 的 speech:...）；本地 CosyVoice 为零样本模式时为空。 */
+  remoteVoiceId?: string;
   status: VoiceCloneStatus;
   usageCount: number;
   createdAt: string;
   updatedAt: string;
 };
 
+export type VoiceCloneCapability = {
+  supported: boolean;
+  provider?: string;
+  /** remote=硅基流动自定义音色；zero_shot=本地 CosyVoice 参考音频。 */
+  mode?: string;
+};
+
 export type VoiceCloneList = {
   clones: VoiceClone[];
   quota: number;
+  capability?: VoiceCloneCapability;
 };
 
 export async function listVoiceClones(identity: ClientIdentity): Promise<VoiceCloneList> {

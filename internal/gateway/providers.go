@@ -27,9 +27,57 @@ import (
 // 不能只靠 base_url 猜：同一个 50000 端口换一个镜像就可能变成别的协议。
 const ProviderCosyVoice = "cosyvoice"
 
+// ProviderSiliconFlow 是硅基流动官方网关（支持上传自定义克隆音色）。
+const ProviderSiliconFlow = "siliconflow"
+
+// ProviderOpenAICompatible 是通用 OpenAI 兼容通道（仅预置音色）。
+const ProviderOpenAICompatible = "openai_compatible"
+
+// IsSiliconFlowBaseURL 判断网关地址是否指向硅基流动官方域名。
+func IsSiliconFlowBaseURL(baseURL string) bool {
+	u, err := url.Parse(strings.TrimSpace(baseURL))
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	return host == "api.siliconflow.cn" || strings.HasSuffix(host, ".siliconflow.cn")
+}
+
+// EffectiveProvider 归一协议标识：空值按 OpenAI 兼容处理；
+// 旧配置 provider=openai_compatible + 硅基流动地址视为 siliconflow（兼容历史行）。
+func EffectiveProvider(provider, baseURL string) string {
+	p := strings.ToLower(strings.TrimSpace(provider))
+	if p == "" {
+		p = ProviderOpenAICompatible
+	}
+	if p == ProviderOpenAICompatible && IsSiliconFlowBaseURL(baseURL) {
+		return ProviderSiliconFlow
+	}
+	return p
+}
+
+// NormalizeProvider 是写入管理面时的规整：TTS 的硅基流动旧行落库为 siliconflow。
+func NormalizeProvider(provider, baseURL string) string {
+	return EffectiveProvider(provider, baseURL)
+}
+
+// SupportsRemoteVoiceClone 判断协议是否支持把参考音频注册成远端克隆音色。
+func SupportsRemoteVoiceClone(provider, baseURL string) bool {
+	return EffectiveProvider(provider, baseURL) == ProviderSiliconFlow
+}
+
+// SupportsVoiceClone 判断网关是否支持声音克隆：
+// 硅基流动（远端自定义音色）与本地 CosyVoice（zero-shot 参考音频）支持；
+// 其他 OpenAI 兼容网关仅能使用预置音色。
+func SupportsVoiceClone(provider, baseURL string) bool {
+	p := EffectiveProvider(provider, baseURL)
+	return p == ProviderSiliconFlow || p == ProviderCosyVoice
+}
+
 // NewTTSProvider 从运行时配置构建 TTS 供应商。
 func NewTTSProvider(cfg *Config) tts.TTSProvider {
-	if strings.EqualFold(strings.TrimSpace(cfg.Provider), ProviderCosyVoice) {
+	provider := EffectiveProvider(cfg.Provider, cfg.BaseURL)
+	if provider == ProviderCosyVoice {
 		return tts.NewCosyVoiceProvider(tts.CosyVoiceConfig{
 			BaseURL:    cfg.BaseURL,
 			PromptWAV:  cosyVoicePromptWAV(),
@@ -43,6 +91,9 @@ func NewTTSProvider(cfg *Config) tts.TTSProvider {
 		Model:      cfg.Model,
 		Voice:      cfg.Voice,
 		SampleRate: cfg.SampleRate,
+		// 只有硅基流动官方协议支持 /v1/uploads/audio/voice；其他 OpenAI 兼容网关
+		// 仍走同一合成适配器，但不声称具备克隆能力，避免创建音色时误发上传请求。
+		VoiceClone: provider == ProviderSiliconFlow,
 	})
 }
 
@@ -97,8 +148,8 @@ func NewProviderCache() *ProviderCache {
 }
 
 func cfgKey(cfg *Config) string {
-	return fmt.Sprintf("%s|%s|%s|%s|%s|%s|%d|%d",
-		cfg.Kind, cfg.BaseURL, cfg.APIKey, cfg.Model, cfg.VisionModel, cfg.Voice, cfg.SampleRate, cfg.Version)
+	return fmt.Sprintf("%s|%s|%s|%s|%s|%s|%s|%d|%d",
+		cfg.Kind, cfg.Provider, cfg.BaseURL, cfg.APIKey, cfg.Model, cfg.VisionModel, cfg.Voice, cfg.SampleRate, cfg.Version)
 }
 
 // TTS 返回（缓存的）TTS 供应商实例。

@@ -8,8 +8,10 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"mime/multipart"
 	"net"
 	"net/http"
+	"net/textproto"
 	"net/url"
 	"strings"
 	"time"
@@ -22,6 +24,9 @@ type SiliconFlowConfig struct {
 	Model      string // 缺省 FunAudioLLM/CosyVoice2-0.5B
 	Voice      string // 缺省读取请求 voice；此处为兜底
 	SampleRate int
+	// VoiceClone 表示该网关按硅基流动协议支持上传参考音频注册自定义音色
+	// （POST /v1/uploads/audio/voice）；OpenAI 兼容的其他网关未声明该能力，保持 false。
+	VoiceClone bool
 	HTTPClient *http.Client
 }
 
@@ -67,6 +72,106 @@ func NewSiliconFlowProvider(cfg SiliconFlowConfig) *SiliconFlowProvider {
 		cfg.HTTPClient = &http.Client{Timeout: timeout}
 	}
 	return &SiliconFlowProvider{cfg: cfg}
+}
+
+// SupportsVoiceClone 报告本网关是否支持上传参考音频注册远端克隆音色。
+func (p *SiliconFlowProvider) SupportsVoiceClone() bool { return p.cfg.VoiceClone }
+
+// CloneVoice 调用硅基流动自定义音色接口 POST /v1/uploads/audio/voice，
+// 上传参考音频 + 参考文本，返回后续 /v1/audio/speech 可直接作为 voice 使用的 uri（speech:...）。
+func (p *SiliconFlowProvider) CloneVoice(ctx context.Context, req VoiceCloneRequest) (string, error) {
+	if !p.cfg.VoiceClone {
+		return "", errors.New("tts: this gateway does not support voice cloning")
+	}
+	if strings.TrimSpace(p.cfg.APIKey) == "" && !IsLoopbackBaseURL(p.cfg.BaseURL) {
+		return "", errors.New("tts: siliconflow api key not configured")
+	}
+	model := strings.TrimSpace(req.Model)
+	if model == "" {
+		model = p.cfg.Model
+	}
+	if model == "" {
+		model = "FunAudioLLM/CosyVoice2-0.5B"
+	}
+	name := strings.TrimSpace(req.Name)
+	if name == "" {
+		name = "ppts-voice"
+	}
+	text := strings.TrimSpace(req.Text)
+	if text == "" {
+		return "", errors.New("tts: clone voice reference text is required")
+	}
+	if len(req.Audio) == 0 {
+		return "", errors.New("tts: clone voice sample audio is required")
+	}
+	filename := strings.TrimSpace(req.Filename)
+	if filename == "" {
+		filename = "sample.wav"
+	}
+	contentType := strings.TrimSpace(req.ContentType)
+	if contentType == "" {
+		contentType = "audio/wav"
+	}
+
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	_ = mw.WriteField("model", model)
+	_ = mw.WriteField("customName", name)
+	_ = mw.WriteField("text", text)
+	h := make(textproto.MIMEHeader)
+	h.Set("Content-Disposition", fmt.Sprintf(`form-data; name="file"; filename="%s"`, strings.ReplaceAll(filename, `"`, "")))
+	h.Set("Content-Type", contentType)
+	part, err := mw.CreatePart(h)
+	if err != nil {
+		return "", fmt.Errorf("tts: build clone upload: %w", err)
+	}
+	if _, err := part.Write(req.Audio); err != nil {
+		return "", fmt.Errorf("tts: build clone upload: %w", err)
+	}
+	if err := mw.Close(); err != nil {
+		return "", fmt.Errorf("tts: build clone upload: %w", err)
+	}
+
+	endpoint := strings.TrimSuffix(p.cfg.BaseURL, "/") + "/v1/uploads/audio/voice"
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, &body)
+	if err != nil {
+		return "", err
+	}
+	if key := strings.TrimSpace(p.cfg.APIKey); key != "" {
+		httpReq.Header.Set("Authorization", "Bearer "+key)
+	}
+	httpReq.Header.Set("Content-Type", mw.FormDataContentType())
+	resp, err := p.cfg.HTTPClient.Do(httpReq)
+	if err != nil {
+		return "", &RetryableError{Err: err}
+	}
+	defer resp.Body.Close()
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return "", &RetryableError{Err: err}
+	}
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
+		return "", siliconFlowError(resp.StatusCode, respBody, name)
+	}
+	var parsed struct {
+		URI  string `json:"uri"`
+		ID   string `json:"id"`
+		Data struct {
+			URI string `json:"uri"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal(respBody, &parsed)
+	uri := strings.TrimSpace(parsed.URI)
+	if uri == "" {
+		uri = strings.TrimSpace(parsed.Data.URI)
+	}
+	if uri == "" {
+		uri = strings.TrimSpace(parsed.ID)
+	}
+	if uri == "" {
+		return "", fmt.Errorf("tts: siliconflow clone response missing uri: %s", strings.TrimSpace(string(respBody)))
+	}
+	return uri, nil
 }
 
 func (p *SiliconFlowProvider) Capabilities(_ context.Context, voiceID string) (VoiceCapabilities, error) {

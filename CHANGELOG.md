@@ -1,5 +1,20 @@
 # 变更说明
 
+## v0.6.12
+
+模型服务 TTS 网关支持声音克隆配置与硅基流动远端自定义音色。
+
+### 新增与变化
+
+- 「设置 → 模型服务」TTS 新增 Provider 下拉：硅基流动（支持声音克隆）、本地 CosyVoice（零样本参考音频）、OpenAI 兼容（仅预置音色）；新建 TTS 默认硅基流动 `https://api.siliconflow.cn` / `FunAudioLLM/CosyVoice2-0.5B`，切到 CosyVoice 自动填入本地地址与 `Fun-CosyVoice3-0.5B`，并显示协议说明。列表卡片增加「支持声音克隆 / 仅预置音色」标签，探活结果附带克隆能力。
+- 使用硅基流动网关创建克隆音色时，调用 `/v1/uploads/audio/voice` 注册远端自定义音色，保存返回的 `speech:...` uri；试听与合成直接作为 `voice` 传入。本地 CosyVoice 保持零样本参考音频模式。
+- 当前网关不支持克隆时，克隆页面与向导显示提示与「去模型服务」入口；创建返回 `clone_unsupported`，上传失败返回 `clone_upload_failed`，不再静默回退预置音色。
+
+### API 与数据
+
+- 新增迁移 `0059_voice_clone_remote.sql` / sqlite `0025_voice_clone_remote.sql`：`voice_clones` 增加 `remote_voice_id`；`model_gateways` 中指向硅基流动地址的 TTS 行 provider 归一为 `siliconflow`。
+- `GET /api/voice-clones` 新增 `capability: {supported, provider, mode}`；`VoiceClone` 新增可选 `remoteVoiceId`。
+
 ## v0.6.11
 
 声音克隆向导参考文本交互修正：不再预置示例句、识别等待更短、失败提示更明确。

@@ -13,7 +13,7 @@ import {
 } from './api';
 import { useDialogA11y } from './a11y';
 import { useConfirmDialog } from './components/ConfirmDialog';
-import { gatewayHealth, gatewayKey, hasUsableCredential, healthKeySuffix, inheritedOnly, isLoopbackBaseURL, isPlatformShared, serviceKeySuffix, serviceState } from './gatewayState';
+import { effectiveGatewayProvider, gatewayHealth, gatewayKey, gatewaySupportsVoiceClone, hasUsableCredential, healthKeySuffix, inheritedOnly, isLoopbackBaseURL, isPlatformShared, serviceKeySuffix, serviceState } from './gatewayState';
 import { probeHasSpecificAdvice, probeResultText } from './gatewayProbeError';
 import { useI18n } from './i18n';
 
@@ -30,11 +30,17 @@ type FormState = {
 };
 
 const defaultProvider = 'openai_compatible';
+const defaultTtsProvider = 'siliconflow';
+
+const defaultTtsBaseUrl = 'https://api.siliconflow.cn';
+const defaultTtsModel = 'FunAudioLLM/CosyVoice2-0.5B';
+const cosyVoiceBaseUrl = 'http://127.0.0.1:50000';
+const cosyVoiceModel = 'Fun-CosyVoice3-0.5B';
 
 const emptyForm: FormState = {
   kind: 'tts',
   name: '',
-  provider: defaultProvider,
+  provider: defaultTtsProvider,
   baseUrl: 'https://api.siliconflow.cn',
   apiKey: '',
   model: 'FunAudioLLM/CosyVoice2-0.5B',
@@ -138,12 +144,44 @@ function ScopedGatewaySettings({
     }
   };
 
+  const providerLabelOf = (provider: string): string => {
+    if (provider === 'siliconflow') return t('gateway.providerSiliconFlow');
+    if (provider === 'cosyvoice') return t('gateway.providerCosyVoice');
+    return t('gateway.providerOpenAI');
+  };
+
+  const providerHintOf = (provider: string): string => {
+    if (provider === 'siliconflow') return t('gateway.providerSiliconFlowHint');
+    if (provider === 'cosyvoice') return t('gateway.providerCosyVoiceHint');
+    return t('gateway.providerOpenAIHint');
+  };
+
+  // 切换 TTS 协议时联动预填默认地址与模型；用户自定义过的地址/模型不覆盖。
+  const selectTtsProvider = (provider: string) => {
+    setForm((f) => {
+      if (!f) return f;
+      const currentBase = f.baseUrl.trim().replace(/\/+$/, '');
+      const knownBases = ['', defaultTtsBaseUrl, cosyVoiceBaseUrl, 'http://localhost:50000'];
+      const currentModel = f.model.trim();
+      const knownModels = ['', defaultTtsModel, cosyVoiceModel];
+      const next = { ...f, provider };
+      if (provider === 'siliconflow') {
+        if (knownBases.includes(currentBase)) next.baseUrl = defaultTtsBaseUrl;
+        if (knownModels.includes(currentModel)) next.model = defaultTtsModel;
+      } else if (provider === 'cosyvoice') {
+        if (knownBases.includes(currentBase)) next.baseUrl = cosyVoiceBaseUrl;
+        if (knownModels.includes(currentModel)) next.model = cosyVoiceModel;
+      }
+      return next;
+    });
+  };
+
   const startEdit = (gw: ModelGateway) => {
     setEditing({ kind: gw.kind, name: gw.name, version: gw.version });
     setForm({
       kind: gw.kind,
       name: gw.name,
-      provider: gw.provider,
+      provider: gw.kind === 'tts' ? effectiveGatewayProvider(gw) : (gw.provider || defaultProvider),
       baseUrl: gw.baseUrl,
       apiKey: '',
       model: gw.model,
@@ -212,7 +250,8 @@ function ScopedGatewaySettings({
                 setForm((f) => f && {
                   ...f,
                   kind,
-                  model: kind === 'tts' ? 'FunAudioLLM/CosyVoice2-0.5B' : 'Qwen/Qwen2.5-7B-Instruct'
+                  provider: kind === 'tts' ? defaultTtsProvider : defaultProvider,
+                  model: kind === 'tts' ? defaultTtsModel : 'Qwen/Qwen2.5-7B-Instruct'
                 });
               }}
             >
@@ -235,11 +274,25 @@ function ScopedGatewaySettings({
         <div className="form-row">
           <label>
             {t('gateway.providerLabel')}
-            <input
-              value={form.provider}
-              placeholder={defaultProvider}
-              onChange={(e) => setForm((f) => f && { ...f, provider: e.target.value })}
-            />
+            {form.kind === 'tts' ? (
+              <>
+                <select
+                  value={form.provider === 'siliconflow' || form.provider === 'cosyvoice' ? form.provider : 'openai_compatible'}
+                  onChange={(e) => selectTtsProvider(e.target.value)}
+                >
+                  <option value="siliconflow">{t('gateway.providerSiliconFlow')}</option>
+                  <option value="cosyvoice">{t('gateway.providerCosyVoice')}</option>
+                  <option value="openai_compatible">{t('gateway.providerOpenAI')}</option>
+                </select>
+                <span className="form-hint">{providerHintOf(form.provider)}</span>
+              </>
+            ) : (
+              <input
+                value={form.provider}
+                placeholder={defaultProvider}
+                onChange={(e) => setForm((f) => f && { ...f, provider: e.target.value })}
+              />
+            )}
           </label>
           <label>
             {t('gateway.baseUrlLabel')}
@@ -279,6 +332,9 @@ function ScopedGatewaySettings({
                 placeholder={t('gateway.voicePlaceholder')}
                 onChange={(e) => setForm((f) => f && { ...f, voice: e.target.value })}
               />
+              {form.provider === 'siliconflow' && (
+                <span className="form-hint">{t('gateway.voiceCloneHint')}</span>
+              )}
             </label>
           ) : (
             <label>
@@ -358,6 +414,8 @@ function ScopedGatewaySettings({
               const key = gatewayKey(gw);
               const result = testResult[key];
               const health = gatewayHealth(gw, result);
+              const effProvider = gw.kind === 'tts' ? effectiveGatewayProvider(gw) : (gw.provider || defaultProvider);
+              const cloneCapable = gw.kind === 'tts' && gatewaySupportsVoiceClone(gw);
               const shared = isPlatformShared(gw);
               // 平台行只在平台作用域可编辑；租户作用域点编辑会被后端 404。
               const isEditingThis = !shared && !!editing && editing.kind === gw.kind && editing.name === gw.name;
@@ -370,6 +428,11 @@ function ScopedGatewaySettings({
                   <div className="gateway-head">
                     <strong>{gw.name}</strong>
                     <span className={`kind-tag ${gw.kind}`}>{gw.kind === 'tts' ? t('gateway.kindTts') : t('gateway.kindLlm')}</span>
+                    {gw.kind === 'tts' && (
+                      <span className={`clone-cap-tag ${cloneCapable ? 'yes' : 'no'}`}>
+                        {cloneCapable ? t('gateway.cloneSupported') : t('gateway.cloneUnsupported')}
+                      </span>
+                    )}
                     {shared && <span className="shared-tag">{t('gateway.sharedFromPlatform')}</span>}
                     {gw.isDefault && <span className="default-tag">{t('gateway.default')}</span>}
                     <span className={`health-tag ${health}`}>{t(`gateway.health${healthKeySuffix[health]}`)}</span>
@@ -378,7 +441,7 @@ function ScopedGatewaySettings({
                       {gw.kind === 'llm' && gw.visionModel ? ` · ${gw.visionModel}` : ''}
                     </small>
                     <small>
-                      {t('gateway.providerLabel')}: {gw.provider || defaultProvider}
+                      {t('gateway.providerLabel')}: {gw.kind === 'tts' ? providerLabelOf(effProvider) : (gw.provider || defaultProvider)}
                     </small>
                     <small>{gw.keyUnreadable ? t('gateway.keyUnreadable') : gw.hasKey ? t('gateway.keyMasked', { masked: gw.keyMasked }) : isLoopbackBaseURL(gw.baseUrl) ? t('gateway.localNoAuth') : t('gateway.noKey')}</small>
                   </div>
@@ -424,6 +487,9 @@ function ScopedGatewaySettings({
                     <>
                       <p className={`test-result ${result.ok ? 'ok' : 'fail'}`}>
                         {probeResultText(result, t)}
+                        {result.ok && gw.kind === 'tts'
+                          ? ` · ${cloneCapable ? t('gateway.cloneSupported') : t('gateway.cloneUnsupported')}`
+                          : ''}
                       </p>
                       {!result.ok && (
                         probeHasSpecificAdvice(result.probeCode) ? (
