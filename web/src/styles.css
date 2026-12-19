@@ -1789,3 +1789,22 @@ html[data-theme="light"] .user-menu-note { color: #64748b; }
 .asr-pending { color: var(--text-muted); }
 .asr-ok { color: var(--ok, #86efac); }
 .asr-retry { margin-left: 6px; font-size: 12px; }
+.clone-ref-field textarea {
+  width: 100%;
+  min-height: 78px;
+  padding: 9px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--bg-input);
+  color: var(--text-strong);
+  font-size: 13px;
+  line-height: 1.6;
+  resize: vertical;
+  transition: border-color .15s ease, box-shadow .15s ease;
+}
+.clone-ref-field textarea::placeholder { color: var(--text-dim); }
+.clone-ref-field textarea:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-tint);
+}
