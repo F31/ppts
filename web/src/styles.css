@@ -1780,3 +1780,12 @@ html[data-theme="light"] .user-menu-note { color: #64748b; }
 /* 配音面板：管理我的音色入口 */
 .voice-manage-link { display: inline-block; margin-top: 6px; padding: 0; border: 0; background: none; color: var(--accent); font-size: 12px; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
 .voice-manage-link:hover { color: var(--link-info, var(--accent)); }
+
+/* 声音克隆：第一步内嵌的参考文本与自动识别状态 */
+.clone-ref-field { display: grid; gap: 6px; text-align: left; margin-top: 2px; }
+.clone-ref-meta { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+.clone-ref-meta .counter { flex: none; }
+.clone-ref-meta .form-hint, .clone-ref-meta .form-error { margin: 0; }
+.asr-pending { color: var(--text-muted); }
+.asr-ok { color: var(--ok, #86efac); }
+.asr-retry { margin-left: 6px; font-size: 12px; }

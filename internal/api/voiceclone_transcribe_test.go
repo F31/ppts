@@ -1,0 +1,142 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/F31/ppts/internal/gateway"
+)
+
+type transcribeGatewayStore struct {
+	*fakeGatewayStore
+	cfgs map[gateway.Kind]*gateway.Config
+}
+
+func (s *transcribeGatewayStore) Resolve(_ context.Context, _ string, kind gateway.Kind) (*gateway.Config, error) {
+	if c, ok := s.cfgs[kind]; ok && c != nil {
+		return c, nil
+	}
+	return nil, gateway.ErrNotFound
+}
+
+func multipartAudioRequest(t *testing.T, data []byte, filename, contentType string) *http.Request {
+	t.Helper()
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	part, err := mw.CreateFormFile("sample", filename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := part.Write(data); err != nil {
+		t.Fatal(err)
+	}
+	if err := mw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/voice-clones/transcribe", &buf)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	_ = contentType
+	return req.WithContext(context.WithValue(req.Context(), principalKey{}, Principal{TenantID: "tenant-1", UserID: "user-1"}))
+}
+
+func TestVoiceCloneTranscribeReturnsText(t *testing.T) {
+	var gotAudio, gotFilename, gotContentType, gotTenant string
+	deps := voiceCloneDeps{
+		transcriber: func(_ context.Context, tenantID string, audio []byte, filename, contentType string) (string, error) {
+			gotTenant, gotAudio, gotFilename, gotContentType = tenantID, string(audio), filename, contentType
+			return "你好，这是一段测试录音。", nil
+		},
+	}
+	req := multipartAudioRequest(t, []byte("fake-audio-bytes"), "sample.webm", "audio/webm")
+	rr := httptest.NewRecorder()
+	voiceCloneTranscribe(rr, req, deps)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", rr.Code, rr.Body.String())
+	}
+	var out struct {
+		Text string `json:"text"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Text != "你好，这是一段测试录音。" {
+		t.Fatalf("text = %q", out.Text)
+	}
+	if gotTenant != "tenant-1" || gotAudio != "fake-audio-bytes" || gotFilename != "sample.webm" {
+		t.Fatalf("stub got tenant=%q file=%q audio=%q", gotTenant, gotFilename, gotAudio)
+	}
+	if gotContentType == "" {
+		t.Fatal("content type should be forwarded")
+	}
+}
+
+func TestVoiceCloneTranscribeFailureIs502(t *testing.T) {
+	deps := voiceCloneDeps{
+		transcriber: func(context.Context, string, []byte, string, string) (string, error) {
+			return "", errors.New("asr: upstream status 500: boom")
+		},
+	}
+	rr := httptest.NewRecorder()
+	voiceCloneTranscribe(rr, multipartAudioRequest(t, []byte("x"), "a.webm", "audio/webm"), deps)
+	if rr.Code != http.StatusBadGateway {
+		t.Fatalf("status = %d body=%s", rr.Code, rr.Body.String())
+	}
+	if !strings.Contains(rr.Body.String(), "asr_failed") {
+		t.Fatalf("want asr_failed code, got %s", rr.Body.String())
+	}
+}
+
+func TestVoiceCloneTranscribeRejectsEmptySample(t *testing.T) {
+	called := false
+	deps := voiceCloneDeps{
+		transcriber: func(context.Context, string, []byte, string, string) (string, error) {
+			called = true
+			return "x", nil
+		},
+	}
+	rr := httptest.NewRecorder()
+	voiceCloneTranscribe(rr, multipartAudioRequest(t, nil, "a.webm", "audio/webm"), deps)
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d", rr.Code)
+	}
+	if called {
+		t.Fatal("empty sample must not call transcriber")
+	}
+}
+
+func TestASRCandidateConfigs(t *testing.T) {
+	store := &transcribeGatewayStore{
+		fakeGatewayStore: newFakeGatewayStore(),
+		cfgs: map[gateway.Kind]*gateway.Config{
+			// 本地 CosyVoice 协议不支持 OpenAI 转写接口，应跳过。
+			gateway.KindTTS: {Provider: gateway.ProviderCosyVoice, BaseURL: "http://127.0.0.1:50000", APIKey: "x"},
+			gateway.KindLLM: {BaseURL: "https://llm.example.com", APIKey: "k-llm"},
+		},
+	}
+	got := asrCandidateConfigs(context.Background(), store, "t1")
+	if len(got) != 1 || got[0].BaseURL != "https://llm.example.com" || got[0].APIKey != "k-llm" {
+		t.Fatalf("cosyvoice tts should be skipped, got %+v", got)
+	}
+
+	// OpenAI 兼容 TTS 与 LLM 同源同 key 时去重，只保留 TTS 一个候选。
+	store.cfgs[gateway.KindTTS] = &gateway.Config{Provider: "openai_compatible", BaseURL: "https://api.siliconflow.cn", APIKey: "k-sf"}
+	store.cfgs[gateway.KindLLM] = &gateway.Config{BaseURL: "https://api.siliconflow.cn", APIKey: "k-sf"}
+	got = asrCandidateConfigs(context.Background(), store, "t1")
+	if len(got) != 1 || got[0].APIKey != "k-sf" {
+		t.Fatalf("same base+key should dedupe, got %+v", got)
+	}
+
+	// 不同 key 时 TTS 优先、LLM 兜底。
+	store.cfgs[gateway.KindLLM] = &gateway.Config{BaseURL: "https://api.siliconflow.cn", APIKey: "k-other"}
+	got = asrCandidateConfigs(context.Background(), store, "t1")
+	if len(got) != 2 || got[0].APIKey != "k-sf" || got[1].APIKey != "k-other" {
+		t.Fatalf("expected TTS then LLM, got %+v", got)
+	}
+}

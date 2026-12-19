@@ -5,6 +5,7 @@ import {
   listVoiceClones,
   previewVoiceClone,
   renameVoiceClone,
+  transcribeVoiceSample,
   type ClientIdentity,
   type VoiceClone
 } from '../api';
@@ -24,7 +25,7 @@ const DEFAULT_QUOTA = 5;
 const PREVIEW_TEXT_ZH = '你好，这是用我的声音生成的讲解语音。';
 const PREVIEW_TEXT_EN = 'Hello, this is a sample narration in my own voice.';
 
-type WizardStep = 1 | 2 | 3 | 4;
+type WizardStep = 1 | 2;
 
 /**
  * 我的音色（声音克隆）设置页。
@@ -238,6 +239,11 @@ function CloneWizard({ identity, t, lang, quota, onClose, onCreated }: WizardPro
   const [sample, setSample] = useState<File | null>(null);
   const [sampleSec, setSampleSec] = useState(0);
   const [sampleError, setSampleError] = useState('');
+  // 自动语音识别（ASR）：样本就绪后自动转写参考文本，失败时保留手动编辑。
+  const [transcribing, setTranscribing] = useState(false);
+  const [asrError, setAsrError] = useState('');
+  const [asrDone, setAsrDone] = useState(false);
+  const asrSeqRef = useRef(0);
   const [refText, setRefText] = useState(lang === 'zh' ? '你好，这是我录制的一段声音样本，希望它能准确还原我的发音和语气。' : 'Hello, this is a voice sample I recorded to capture my pronunciation and tone.');
   const [name, setName] = useState(t('voiceclone.defaultName'));
   const [note, setNote] = useState('');
@@ -375,12 +381,43 @@ function CloneWizard({ identity, t, lang, quota, onClose, onCreated }: WizardPro
     };
   }, []);
 
+  const invalidateAsr = () => {
+    asrSeqRef.current += 1;
+    setTranscribing(false);
+    setAsrError('');
+    setAsrDone(false);
+  };
+
+  // runTranscribe 调后端自动语音识别填参考文本；seq 防止旧请求覆盖新样本的结果。
+  const runTranscribe = async (file: File) => {
+    const seq = ++asrSeqRef.current;
+    setTranscribing(true);
+    setAsrError('');
+    setAsrDone(false);
+    try {
+      const text = await transcribeVoiceSample(identity, file);
+      if (seq !== asrSeqRef.current) return;
+      if (text) {
+        setRefText(text);
+        setAsrDone(true);
+      } else {
+        setAsrError(t('voiceclone.asrEmpty'));
+      }
+    } catch (err) {
+      if (seq !== asrSeqRef.current) return;
+      setAsrError(describeApiError(err, t('voiceclone.asrFailed'), t));
+    } finally {
+      if (seq === asrSeqRef.current) setTranscribing(false);
+    }
+  };
+
   const acceptSample = (file: File, seconds?: number) => {
     setSampleError('');
     if (file.size > SAMPLE_MAX_BYTES) {
       setSampleError(t('voiceclone.sampleTooLarge'));
       setSample(null);
       setSamplePreview(null);
+      invalidateAsr();
       return;
     }
     const ext = (file.name.split('.').pop() ?? '').toLowerCase();
@@ -388,11 +425,13 @@ function CloneWizard({ identity, t, lang, quota, onClose, onCreated }: WizardPro
       setSampleError(t('voiceclone.sampleFormat'));
       setSample(null);
       setSamplePreview(null);
+      invalidateAsr();
       return;
     }
     setSample(file);
     setSamplePreview(file);
     setSampleSec(seconds ?? 0);
+    void runTranscribe(file);
   };
 
   const startRecording = async () => {
@@ -408,6 +447,7 @@ function CloneWizard({ identity, t, lang, quota, onClose, onCreated }: WizardPro
       // 重新录制时清掉上一段样本与回放地址，避免旧样本残留。
       setSample(null);
       setSamplePreview(null);
+      invalidateAsr();
       resetWaveBars();
       // 各浏览器支持容器不同（Chrome/Firefox: webm/ogg，Safari: mp4），
       // 不传 mimeType 让浏览器选默认，文件名按实际类型决定。
@@ -424,6 +464,7 @@ function CloneWizard({ identity, t, lang, quota, onClose, onCreated }: WizardPro
         if (seconds < SAMPLE_MIN_SEC) {
           setSample(null);
           setSamplePreview(null);
+          invalidateAsr();
           setSampleSec(seconds);
           setSampleError(t('voiceclone.sampleTooShort', { min: SAMPLE_MIN_SEC }));
           return;
@@ -478,9 +519,8 @@ function CloneWizard({ identity, t, lang, quota, onClose, onCreated }: WizardPro
   const sampleValid = Boolean(sample) && !sampleError && (method === 'upload' || sampleSec >= SAMPLE_MIN_SEC);
   const refValid = refText.trim().length >= 5 && refText.trim().length <= 200;
   const canNext =
-    step === 1 ? sampleValid :
-    step === 2 ? refValid :
-    step === 3 ? consent1 && consent2 && name.trim().length > 0 : true;
+    step === 1 ? sampleValid && refValid && !transcribing :
+    step === 2 ? consent1 && consent2 && name.trim().length > 0 : true;
 
   const submit = async () => {
     if (!sample) return;
@@ -501,12 +541,12 @@ function CloneWizard({ identity, t, lang, quota, onClose, onCreated }: WizardPro
   };
 
   const next = () => {
-    if (step === 3) {
-      // 进入生成步：用真实 API 创建音色；成功后向导直接关闭回到列表。
+    if (step === 2) {
+      // 创建音色；成功后向导直接关闭回到列表。
       void submit();
       return;
     }
-    if (step < 4) setStep((step + 1) as WizardStep);
+    setStep(2);
   };
 
   return (
@@ -521,7 +561,7 @@ function CloneWizard({ identity, t, lang, quota, onClose, onCreated }: WizardPro
         </header>
 
         <ol className="wizard-steps" aria-label={t('voiceclone.steps')}>
-          {[1, 2, 3].map((n) => (
+          {[1, 2].map((n) => (
             <li key={n} className={n < step ? 'done' : n === step ? 'current' : ''}>
               <span>{n}</span>
               {t(`voiceclone.step${n}`)}
@@ -586,22 +626,36 @@ function CloneWizard({ identity, t, lang, quota, onClose, onCreated }: WizardPro
                   {sampleError && <p className="form-error" role="alert">{sampleError}</p>}
                 </div>
               )}
+              <div className="clone-ref-field">
+                <label className="field-label">
+                  {t('voiceclone.refTextLabel')}
+                  <textarea rows={3} value={refText} onChange={(e) => setRefText(e.currentTarget.value)} placeholder={t('voiceclone.refTextPlaceholder')} />
+                </label>
+                <div className="clone-ref-meta">
+                  {transcribing ? (
+                    <span className="form-hint asr-pending" role="status">{t('voiceclone.asrTranscribing')}</span>
+                  ) : asrError ? (
+                    <span className="form-error" role="alert">
+                      {asrError}
+                      {sample && (
+                        <button type="button" className="voice-manage-link asr-retry" onClick={() => void runTranscribe(sample)}>
+                          {t('voiceclone.asrRetry')}
+                        </button>
+                      )}
+                    </span>
+                  ) : asrDone ? (
+                    <span className="form-hint asr-ok" role="status">{t('voiceclone.asrDone')}</span>
+                  ) : (
+                    <span className="form-hint">{t('voiceclone.refTextHint')}</span>
+                  )}
+                  <span className="counter">{refText.trim().length} / 200</span>
+                </div>
+                {sample && !refValid && <p className="form-error" role="alert">{t('voiceclone.refTextInvalid')}</p>}
+              </div>
             </div>
           )}
 
           {step === 2 && (
-            <div className="wizard-step">
-              <label className="field-label">
-                {t('voiceclone.refTextLabel')}
-                <textarea rows={5} value={refText} onChange={(e) => setRefText(e.currentTarget.value)} placeholder={t('voiceclone.refTextPlaceholder')} />
-              </label>
-              <div className="counter">{refText.trim().length} / 200</div>
-              <p className="form-hint">{t('voiceclone.refTextHint')}</p>
-              {!refValid && <p className="form-error" role="alert">{t('voiceclone.refTextInvalid')}</p>}
-            </div>
-          )}
-
-          {step === 3 && (
             <div className="wizard-step">
               <label className="field-label">
                 {t('voiceclone.nameLabel')}
@@ -633,7 +687,7 @@ function CloneWizard({ identity, t, lang, quota, onClose, onCreated }: WizardPro
           <div className="row-actions">
             {step > 1 && <button type="button" onClick={() => setStep((step - 1) as WizardStep)}>{t('common.back')}</button>}
             <button type="button" className="button-primary" disabled={!canNext || busy} onClick={next}>
-              {busy ? t('voiceclone.creating') : step === 3 ? t('voiceclone.startClone') : step === 2 ? t('voiceclone.nextName') : t('voiceclone.nextText')}
+              {busy ? t('voiceclone.creating') : step === 2 ? t('voiceclone.startClone') : t('voiceclone.nextName')}
             </button>
           </div>
         </footer>

@@ -30,6 +30,7 @@ import (
 	"github.com/F31/ppts/internal/app"
 	"github.com/F31/ppts/internal/audit"
 	"github.com/F31/ppts/internal/gateway"
+	"github.com/F31/ppts/internal/integrations/asr"
 	"github.com/F31/ppts/internal/integrations/objectstore"
 	"github.com/F31/ppts/internal/integrations/tts"
 	"github.com/F31/ppts/internal/membership"
@@ -48,8 +49,10 @@ type voiceCloneDeps struct {
 	gateways gateway.StoreResolver
 	// provider 覆盖合成供应商（测试/离线）；nil 时按租户 TTS 网关构造 CosyVoice。
 	provider tts.TTSProvider
-	members  membership.Reader
-	recorder audit.Recorder
+	// transcriber 覆盖语音识别（测试/离线）；nil 时按环境变量或 OpenAI 兼容网关解析。
+	transcriber func(ctx context.Context, tenantID string, audio []byte, filename, contentType string) (string, error)
+	members     membership.Reader
+	recorder    audit.Recorder
 }
 
 // registerVoiceCloneRoutes 挂载"我的音色"路由。store 未配置时不挂载（能力探测隐藏入口）。
@@ -62,6 +65,9 @@ func registerVoiceCloneRoutes(mux *http.ServeMux, deps voiceCloneDeps, auth func
 	})))
 	mux.Handle("POST /api/voice-clones", auth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		voiceCloneCreate(w, r, deps)
+	})))
+	mux.Handle("POST /api/voice-clones/transcribe", auth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		voiceCloneTranscribe(w, r, deps)
 	})))
 	mux.Handle("POST /api/voice-clones/{id}/preview", auth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		voiceClonePreview(w, r, deps)
@@ -348,6 +354,103 @@ func (d voiceCloneDeps) cloneProvider(ctx context.Context, tenantID string, clon
 		return nil, errors.New("voice clone: configured TTS model does not support voice cloning (requires CosyVoice zero-shot runtime)")
 	}
 	return provider, nil
+}
+
+// voiceCloneTranscribe 用自动语音识别把样本音频转写为参考文本。
+// 只做转写，不落对象存储；识别失败不阻断流程，前端仍可手动填写。
+func voiceCloneTranscribe(w http.ResponseWriter, r *http.Request, deps voiceCloneDeps) {
+	principal, ok := voiceClonePrincipal(w, r, deps)
+	if !ok {
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, voiceCloneMaxSampleBytes+(1<<20))
+	file, header, err := r.FormFile("sample")
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"code": "invalid_argument", "message": "sample audio is required"})
+		return
+	}
+	defer file.Close()
+	if header.Size > voiceCloneMaxSampleBytes {
+		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"code": "sample_too_large", "message": "sample exceeds 10 MB"})
+		return
+	}
+	raw, err := io.ReadAll(io.LimitReader(file, voiceCloneMaxSampleBytes+1))
+	if err != nil || len(raw) == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"code": "invalid_argument", "message": "empty sample audio"})
+		return
+	}
+	if len(raw) > voiceCloneMaxSampleBytes {
+		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"code": "sample_too_large", "message": "sample exceeds 10 MB"})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
+	defer cancel()
+	text, err := deps.transcribeSample(ctx, principal.TenantID, raw, header.Filename, header.Header.Get("Content-Type"))
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"code": "asr_failed", "message": sanitizeProviderError(err)})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"text": text})
+}
+
+func (d voiceCloneDeps) transcribeSample(ctx context.Context, tenantID string, audio []byte, filename, contentType string) (string, error) {
+	if d.transcriber != nil {
+		return d.transcriber(ctx, tenantID, audio, filename, contentType)
+	}
+	var lastErr error
+	for _, cfg := range asrCandidateConfigs(ctx, d.gateways, tenantID) {
+		provider, err := asr.NewOpenAICompatible(cfg)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		text, err := provider.Transcribe(ctx, audio, filename, contentType)
+		if err == nil {
+			return text, nil
+		}
+		lastErr = err
+	}
+	if lastErr == nil {
+		lastErr = errors.New("asr: no OpenAI-compatible gateway configured")
+	}
+	return "", lastErr
+}
+
+// asrCandidateConfigs 按优先级收集可用的 OpenAI 兼容语音识别配置，不引入任何本地模型：
+//  1. 租户/平台的 OpenAI 兼容 TTS 网关（如 SiliconFlow，同一把 key 可直接调 /v1/audio/transcriptions）；
+//  2. LLM 网关兜底（部分部署只把 SiliconFlow/OpenAI 配在 LLM 网关）。
+//
+// 本地 CosyVoice 网关协议不同，不参与转写候选；都不可用时由前端回退为手动填写参考文本。
+func asrCandidateConfigs(ctx context.Context, store gateway.StoreResolver, tenantID string) []asr.Config {
+	if store == nil {
+		return nil
+	}
+	var cfgs []asr.Config
+	seen := map[string]bool{}
+	add := func(cfg *gateway.Config) {
+		if cfg == nil {
+			return
+		}
+		baseURL := strings.TrimSpace(cfg.BaseURL)
+		apiKey := strings.TrimSpace(cfg.APIKey)
+		if baseURL == "" || apiKey == "" {
+			return
+		}
+		key := baseURL + "\x00" + apiKey
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		cfgs = append(cfgs, asr.Config{BaseURL: baseURL, APIKey: apiKey})
+	}
+	if cfg, err := store.Resolve(ctx, tenantID, gateway.KindTTS); err == nil &&
+		!strings.EqualFold(strings.TrimSpace(cfg.Provider), gateway.ProviderCosyVoice) {
+		add(cfg)
+	}
+	if cfg, err := store.Resolve(ctx, tenantID, gateway.KindLLM); err == nil {
+		add(cfg)
+	}
+	return cfgs
 }
 
 func (d voiceCloneDeps) record(r *http.Request, principal Principal, action, id string, meta map[string]any) {

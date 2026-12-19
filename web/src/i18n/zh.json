@@ -1729,8 +1729,7 @@
   "voiceclone.wizardTitle": "克隆我的声音",
   "voiceclone.steps": "克隆步骤",
   "voiceclone.step1": "声音样本",
-  "voiceclone.step2": "参考文本",
-  "voiceclone.step3": "命名授权",
+  "voiceclone.step2": "命名授权",
   "voiceclone.record": "录制声音",
   "voiceclone.upload": "上传文件",
   "voiceclone.recordHint": "建议朗读一段 {min}–{max} 秒、情绪平稳的文字",
@@ -1745,7 +1744,7 @@
   "voiceclone.dropFormats": "支持 wav / mp3 / m4a，≤ 10 MB，3–30 秒",
   "voiceclone.refTextLabel": "参考文本",
   "voiceclone.refTextPlaceholder": "请输入样本音频对应的文字内容",
-  "voiceclone.refTextHint": "这段文本用于让模型对齐您的发音。可手动输入，无需语音识别。",
+  "voiceclone.refTextHint": "参考文本是样本录音对应的文字。录音或上传后会自动识别填写，也可手动改成与录音完全一致的内容。",
   "voiceclone.refTextInvalid": "参考文本需为 5–200 个字",
   "voiceclone.nameLabel": "音色名称",
   "voiceclone.noteLabel": "用途备注（可选）",
@@ -1754,7 +1753,6 @@
   "voiceclone.consent1": "我确认这段声音是我本人的，我有权将其用于语音合成。",
   "voiceclone.consent2": "我了解克隆音色仅在本账号/租户内可用，可随时删除。",
   "voiceclone.quotaNote": "创建与删除记录会写入审计日志 · 当前还可创建，总上限 {quota} 个",
-  "voiceclone.nextText": "下一步：确认文本",
   "voiceclone.nextName": "下一步：命名与授权",
   "voiceclone.startClone": "开始克隆",
   "voiceclone.creating": "正在克隆…",
@@ -1764,5 +1762,10 @@
   "voiceclone.micNotFound": "未检测到可用的麦克风设备，请连接麦克风后重试，或改用上传文件",
   "voiceclone.micBusy": "麦克风被其他应用占用或暂时无法启动，请关闭占用它的应用后重试，或改用上传文件",
   "voiceclone.sampleTooShort": "录音时间太短（至少 {min} 秒），请重新录制",
-  "voiceclone.playbackLabel": "试听样本"
+  "voiceclone.playbackLabel": "试听样本",
+  "voiceclone.asrTranscribing": "正在自动识别参考文本…",
+  "voiceclone.asrDone": "已通过语音识别自动填写，可对照录音修改",
+  "voiceclone.asrFailed": "自动识别失败，请手动填写录音对应的文字",
+  "voiceclone.asrEmpty": "未识别到文字，请手动填写录音对应的文字",
+  "voiceclone.asrRetry": "重试识别"
 }

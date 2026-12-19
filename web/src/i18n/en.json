@@ -1729,8 +1729,7 @@
   "voiceclone.wizardTitle": "Clone my voice",
   "voiceclone.steps": "Clone steps",
   "voiceclone.step1": "Voice sample",
-  "voiceclone.step2": "Reference text",
-  "voiceclone.step3": "Name & consent",
+  "voiceclone.step2": "Name & consent",
   "voiceclone.record": "Record",
   "voiceclone.upload": "Upload file",
   "voiceclone.recordHint": "Read a calm passage for {min}–{max} seconds",
@@ -1745,7 +1744,7 @@
   "voiceclone.dropFormats": "wav / mp3 / m4a, ≤ 10 MB, 3–30 seconds",
   "voiceclone.refTextLabel": "Reference text",
   "voiceclone.refTextPlaceholder": "Enter the words spoken in your sample",
-  "voiceclone.refTextHint": "This text helps the model align your pronunciation. Type it manually; no speech recognition needed.",
+  "voiceclone.refTextHint": "Reference text is the transcript of your sample. It is filled in automatically after recording/upload, and you can edit it to match the recording exactly.",
   "voiceclone.refTextInvalid": "Reference text must be 5–200 characters",
   "voiceclone.nameLabel": "Voice name",
   "voiceclone.noteLabel": "Note (optional)",
@@ -1754,7 +1753,6 @@
   "voiceclone.consent1": "I confirm this is my own voice and I have the right to use it for speech synthesis.",
   "voiceclone.consent2": "I understand the cloned voice is private to my account/tenant and can be deleted anytime.",
   "voiceclone.quotaNote": "Create and delete actions are audited · voice limit is {quota}",
-  "voiceclone.nextText": "Next: reference text",
   "voiceclone.nextName": "Next: name & consent",
   "voiceclone.startClone": "Start cloning",
   "voiceclone.creating": "Cloning…",
@@ -1764,5 +1762,10 @@
   "voiceclone.micNotFound": "No microphone detected. Connect one and try again, or upload a file instead.",
   "voiceclone.micBusy": "The microphone is busy or could not start. Close other apps using it, or upload a file instead.",
   "voiceclone.sampleTooShort": "Recording is too short (at least {min} seconds). Please record again.",
-  "voiceclone.playbackLabel": "Preview sample"
+  "voiceclone.playbackLabel": "Preview sample",
+  "voiceclone.asrTranscribing": "Recognizing reference text…",
+  "voiceclone.asrDone": "Filled in by speech recognition — edit if needed",
+  "voiceclone.asrFailed": "Automatic recognition failed. Please type the words in your recording.",
+  "voiceclone.asrEmpty": "No speech recognized. Please type the words in your recording.",
+  "voiceclone.asrRetry": "Retry recognition"
 }
