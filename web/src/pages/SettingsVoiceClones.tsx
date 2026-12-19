@@ -346,6 +346,9 @@ function CloneWizard({ identity, t, lang, quota, capability, onClose, onCreated 
   const [transcribing, setTranscribing] = useState(false);
   const [asrError, setAsrError] = useState('');
   const [asrDone, setAsrDone] = useState(false);
+  // asrNeedsConfig 标记失败原因是否为「ASR 网关未配置 / 鉴权未通过」，
+  // 此时在错误旁边额外给出直达模型服务的入口。
+  const [asrNeedsConfig, setAsrNeedsConfig] = useState(false);
   const asrSeqRef = useRef(0);
   // 参考文本只由语音识别结果或用户手动输入填充，不再预置示例句，避免被误认为识别结果。
   const [refText, setRefText] = useState('');
@@ -490,6 +493,7 @@ function CloneWizard({ identity, t, lang, quota, capability, onClose, onCreated 
     setTranscribing(false);
     setAsrError('');
     setAsrDone(false);
+    setAsrNeedsConfig(false);
     setRefText('');
   };
 
@@ -499,6 +503,7 @@ function CloneWizard({ identity, t, lang, quota, capability, onClose, onCreated 
     setTranscribing(true);
     setAsrError('');
     setAsrDone(false);
+    setAsrNeedsConfig(false);
     try {
       const text = await transcribeVoiceSample(identity, file);
       if (seq !== asrSeqRef.current) return;
@@ -510,9 +515,19 @@ function CloneWizard({ identity, t, lang, quota, capability, onClose, onCreated 
       }
     } catch (err) {
       if (seq !== asrSeqRef.current) return;
-      // asr_failed 是上游不可用/识别为空的统一错误码，对用户只呈现可操作的提示，不暴露技术码。
+      // 按错误码给出可操作提示，不暴露技术细节：
+      //   asr_auth_failed    上游 401/403，ASR 网关 API Key 失效 → 去模型服务更新密钥；
+      //   asr_not_configured 没有可用 ASR 网关 → 去模型服务配置；
+      //   asr_failed         其它上游/识别失败 → 手动填写或重试。
       const code = err instanceof ConnectError ? err.code : '';
-      setAsrError(code === 'asr_failed' ? t('voiceclone.asrFailed') : describeApiError(err, t('voiceclone.asrFailed'), t));
+      if (code === 'asr_auth_failed' || code === 'asr_not_configured') {
+        setAsrNeedsConfig(true);
+        setAsrError(t(code === 'asr_auth_failed' ? 'voiceclone.asrAuthFailed' : 'voiceclone.asrNotConfigured'));
+      } else if (code === 'asr_failed') {
+        setAsrError(t('voiceclone.asrFailed'));
+      } else {
+        setAsrError(describeApiError(err, t('voiceclone.asrFailed'), t));
+      }
     } finally {
       if (seq === asrSeqRef.current) setTranscribing(false);
     }
@@ -778,6 +793,11 @@ function CloneWizard({ identity, t, lang, quota, capability, onClose, onCreated 
                       {sample && (
                         <button type="button" className="voice-manage-link asr-retry" onClick={() => void runTranscribe(sample)}>
                           {t('voiceclone.asrRetry')}
+                        </button>
+                      )}
+                      {asrNeedsConfig && (
+                        <button type="button" className="voice-manage-link asr-config" onClick={() => navigate('/settings/models')}>
+                          {t('voiceclone.goModelServices')}
                         </button>
                       )}
                     </span>

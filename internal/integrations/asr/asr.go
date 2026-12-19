@@ -44,6 +44,25 @@ type Config struct {
 	Options *customhttp.Config
 }
 
+// UpstreamStatusError 记录上游非 2xx 响应。
+// 保留状态码供 API 层区分鉴权失败（401/403）等可操作故障，不必解析错误文本。
+type UpstreamStatusError struct {
+	StatusCode int
+	Body       string
+}
+
+func (e *UpstreamStatusError) Error() string {
+	return fmt.Sprintf("asr: upstream status %d: %s", e.StatusCode, e.Body)
+}
+
+// IsAuthError 判断错误是否来自上游鉴权失败（401/403），对应
+// 「ASR 网关 API Key 无效/过期」这类需要到 设置 → 模型服务 修正的配置问题。
+func IsAuthError(err error) bool {
+	var up *UpstreamStatusError
+	return errors.As(err, &up) &&
+		(up.StatusCode == http.StatusUnauthorized || up.StatusCode == http.StatusForbidden)
+}
+
 // Provider 调用语音识别接口做语音转写。
 type Provider struct {
 	baseURL string
@@ -199,7 +218,7 @@ func (p *Provider) transcribeCustom(ctx context.Context, audio []byte, filename,
 		return "", fmt.Errorf("asr: read response: %w", err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", fmt.Errorf("asr: upstream status %d: %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
+		return "", &UpstreamStatusError{StatusCode: resp.StatusCode, Body: strings.TrimSpace(string(respBody))}
 	}
 	text, err := customhttp.StringAt(respBody, opts.ResponsePath)
 	if err != nil {

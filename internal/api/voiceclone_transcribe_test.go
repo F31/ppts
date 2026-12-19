@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/F31/ppts/internal/gateway"
+	"github.com/F31/ppts/internal/integrations/asr"
 	"github.com/F31/ppts/internal/integrations/customhttp"
 )
 
@@ -95,6 +96,44 @@ func TestVoiceCloneTranscribeFailureIs502(t *testing.T) {
 	}
 }
 
+func TestVoiceCloneTranscribeClassifiesASRErrors(t *testing.T) {
+	cases := []struct {
+		name       string
+		err        error
+		wantStatus int
+		wantCode   string
+	}{
+		{"auth401", &asr.UpstreamStatusError{StatusCode: 401, Body: `{"message":"Token is invalid."}`}, http.StatusBadGateway, "asr_auth_failed"},
+		{"auth403", &asr.UpstreamStatusError{StatusCode: 403, Body: "forbidden"}, http.StatusBadGateway, "asr_auth_failed"},
+		{"not_configured", errASRNotConfigured, http.StatusServiceUnavailable, "asr_not_configured"},
+		{"upstream_other", errors.New("asr: upstream status 500: boom"), http.StatusBadGateway, "asr_failed"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			deps := voiceCloneDeps{
+				transcriber: func(context.Context, string, []byte, string, string) (string, error) {
+					return "", tc.err
+				},
+			}
+			rr := httptest.NewRecorder()
+			voiceCloneTranscribe(rr, multipartAudioRequest(t, []byte("x"), "a.webm", "audio/webm"), deps)
+			if rr.Code != tc.wantStatus {
+				t.Fatalf("status = %d want %d body=%s", rr.Code, tc.wantStatus, rr.Body.String())
+			}
+			var env struct {
+				Code    string `json:"code"`
+				Message string `json:"message"`
+			}
+			if err := json.Unmarshal(rr.Body.Bytes(), &env); err != nil {
+				t.Fatalf("decode body: %v (%s)", err, rr.Body.String())
+			}
+			if env.Code != tc.wantCode || env.Message == "" {
+				t.Fatalf("envelope = %+v want code %q", env, tc.wantCode)
+			}
+		})
+	}
+}
+
 func TestVoiceCloneTranscribeRejectsEmptySample(t *testing.T) {
 	called := false
 	deps := voiceCloneDeps{
@@ -152,8 +191,8 @@ func TestTranscribeSampleDoesNotBorrowTTSOrLLMGateway(t *testing.T) {
 		},
 	}
 	deps := voiceCloneDeps{gateways: store}
-	if _, err := deps.transcribeSample(context.Background(), "t1", []byte("audio"), "sample.wav", "audio/wav"); err == nil {
-		t.Fatal("no ASR gateway must fail instead of borrowing TTS/LLM credentials")
+	if _, err := deps.transcribeSample(context.Background(), "t1", []byte("audio"), "sample.wav", "audio/wav"); !errors.Is(err, errASRNotConfigured) {
+		t.Fatalf("no ASR gateway must fail with errASRNotConfigured instead of borrowing credentials, got %v", err)
 	}
 }
 

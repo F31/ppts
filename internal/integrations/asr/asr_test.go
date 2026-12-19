@@ -2,6 +2,7 @@ package asr
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -96,5 +97,38 @@ func TestNewOpenAICompatibleRequiresCreds(t *testing.T) {
 	}
 	if _, err := NewOpenAICompatible(Config{BaseURL: "http://x"}); err == nil {
 		t.Fatal("empty api key should fail")
+	}
+}
+
+func TestUpstreamStatusErrorAndAuthClassification(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"code":30014,"message":"Token is invalid."}`))
+	}))
+	defer srv.Close()
+	p, err := NewOpenAICompatible(Config{BaseURL: srv.URL, APIKey: "bad-key"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = p.Transcribe(context.Background(), []byte("x"), "a.wav", "audio/wav")
+	var up *UpstreamStatusError
+	if !errors.As(err, &up) || up.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("want typed 401 upstream error, got %#v", err)
+	}
+	if !strings.Contains(err.Error(), "Token is invalid.") {
+		t.Fatalf("upstream body should be preserved: %v", err)
+	}
+	if !IsAuthError(err) {
+		t.Fatal("401 must be classified as auth error")
+	}
+	if !IsAuthError(&UpstreamStatusError{StatusCode: http.StatusForbidden}) {
+		t.Fatal("403 must be classified as auth error")
+	}
+	if IsAuthError(&UpstreamStatusError{StatusCode: http.StatusInternalServerError}) {
+		t.Fatal("500 must not be classified as auth error")
+	}
+	// 只靠文本匹配不能误判为鉴权失败（分类必须依赖类型化状态码）。
+	if IsAuthError(errors.New("asr: upstream status 401: Token is invalid.")) {
+		t.Fatal("plain text error must not be classified as auth error")
 	}
 }

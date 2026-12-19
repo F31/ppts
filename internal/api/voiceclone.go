@@ -648,7 +648,16 @@ func voiceCloneTranscribe(w http.ResponseWriter, r *http.Request, deps voiceClon
 	defer cancel()
 	text, err := deps.transcribeSample(ctx, principal.TenantID, raw, header.Filename, header.Header.Get("Content-Type"))
 	if err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]any{"code": "asr_failed", "message": sanitizeProviderError(err)})
+		// 区分「未配置可用 ASR 网关」与「上游鉴权失败」，让界面给出可操作指引，
+		// 而不是一律笼统提示识别失败（用户只会以为是录音或网络问题）。
+		status, code := http.StatusBadGateway, "asr_failed"
+		switch {
+		case errors.Is(err, errASRNotConfigured):
+			status, code = http.StatusServiceUnavailable, "asr_not_configured"
+		case asr.IsAuthError(err):
+			code = "asr_auth_failed"
+		}
+		writeJSON(w, status, map[string]any{"code": code, "message": sanitizeProviderError(err)})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"text": text})
@@ -661,13 +670,17 @@ const (
 	asrFallbackTimeout = 5 * time.Second
 )
 
+// errASRNotConfigured 表示没有可用的独立 ASR 网关（未配置、缺密钥或缺少自定义映射）。
+// API 层据此返回 asr_not_configured，提示用户到 设置 → 模型服务 修复而不是笼统报识别失败。
+var errASRNotConfigured = errors.New("asr: no usable ASR gateway configured")
+
 func (d voiceCloneDeps) transcribeSample(ctx context.Context, tenantID string, audio []byte, filename, contentType string) (string, error) {
 	if d.transcriber != nil {
 		return d.transcriber(ctx, tenantID, audio, filename, contentType)
 	}
 	cfgs := asrCandidateConfigs(ctx, d.gateways, tenantID)
 	if len(cfgs) == 0 {
-		return "", errors.New("asr: no OpenAI-compatible gateway configured")
+		return "", errASRNotConfigured
 	}
 	type asrAttempt struct {
 		idx     int
@@ -716,7 +729,7 @@ func (d voiceCloneDeps) transcribeSample(ctx context.Context, tenantID string, a
 	if otherErr != nil {
 		return "", otherErr
 	}
-	return "", errors.New("asr: no OpenAI-compatible gateway configured")
+	return "", errASRNotConfigured
 }
 
 // asrCandidateConfigs 只使用独立的 kind=asr 网关做参考文本转写。

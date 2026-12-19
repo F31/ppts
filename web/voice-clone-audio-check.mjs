@@ -82,3 +82,17 @@ test('克隆提交前转换样本格式并处理转换失败', () => {
   assert.match(helper, /ext === 'wav' \|\| ext === 'mp3'/, '上游已支持的 wav/mp3 应原样上传');
   assert.match(helper, /new File\(\[wavBuffer\], 'sample\.wav', \{ type: 'audio\/wav' \}\)/, '转换结果必须是 .wav');
 });
+
+test('自动识别失败按错误码区分鉴权失败与未配置，并给出模型服务入口', () => {
+  const src = readFileSync(new URL('./src/pages/SettingsVoiceClones.tsx', import.meta.url), 'utf8');
+  assert.match(src, /code === 'asr_auth_failed' \|\| code === 'asr_not_configured'/, '鉴权失败/未配置必须单独分支');
+  assert.match(src, /voiceclone\.asrAuthFailed/, '鉴权失败必须提示去更新 ASR 网关 API Key');
+  assert.match(src, /voiceclone\.asrNotConfigured/, '未配置必须提示添加 ASR 网关');
+  assert.match(src, /asrNeedsConfig && \([\s\S]*?navigate\('\/settings\/models'\)/, '配置类失败必须提供直达模型服务入口');
+  for (const lang of ['zh', 'en']) {
+    const dict = JSON.parse(readFileSync(new URL(`./src/i18n/${lang}.json`, import.meta.url), 'utf8'));
+    for (const key of ['voiceclone.asrAuthFailed', 'voiceclone.asrNotConfigured']) {
+      assert.ok(dict[key] && dict[key].length > 0, `${lang}.json 缺少 ${key}`);
+    }
+  }
+});

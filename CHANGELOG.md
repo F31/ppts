@@ -1,5 +1,23 @@
 # 变更说明
 
+## v0.6.20
+
+修复录音后自动识别失败时提示过于笼统、无法定位 ASR 网关配置问题的情况，并对线上 ASR 网关密钥做同步修复。
+
+### 新增与变化
+
+- ASR 适配器新增类型化 `UpstreamStatusError`（保留上游 HTTP 状态码与响应体）与 `IsAuthError`（401/403 判定），不再依赖错误文本匹配。
+- 参考文本转写接口 `/api/voice-clones/transcribe` 按错误原因返回明确错误码：
+  - `asr_auth_failed`（502）：ASR 网关鉴权失败（API Key 无效/过期）；
+  - `asr_not_configured`（503）：没有可用独立 ASR 网关（未配置、缺密钥或缺少自定义映射）；
+  - `asr_failed`（502）：其它上游或识别失败。
+- 声音克隆向导按错误码展示可操作提示，并在鉴权失败/未配置时额外提供「去模型服务」直达入口；新增中英文文案 `voiceclone.asrAuthFailed` / `voiceclone.asrNotConfigured`。
+- 补充 ASR 错误分类、API 错误码映射与前端门禁断言。
+
+### 运维说明
+
+- 本次无需数据库迁移。线上平台 `env` 的 ASR 网关密钥此前沿用了旧环境变量中的已失效 SiliconFlow Key，导致转写上游返回 401 `Token is invalid.`；已同步为当前 TTS 网关可用的密钥并同步更新 `/etc/ppts/config.env` 中的 `PPTS_TTS_API_KEY`。
+
 ## v0.6.19
 
 环境变量播种通用化、旧协议文档清理，以及 custom_http 分块并发与可观测性增强。

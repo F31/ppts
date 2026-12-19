@@ -1803,6 +1803,8 @@
   "voiceclone.asrTranscribing": "Recognizing reference text…",
   "voiceclone.asrDone": "Filled in by speech recognition — edit if needed",
   "voiceclone.asrFailed": "Automatic recognition failed. Please type the words in your recording.",
+  "voiceclone.asrAuthFailed": "Automatic recognition failed: the ASR gateway rejected its API key. Update the API key for the ASR gateway in Settings → Model services and retry, or type the words in your recording.",
+  "voiceclone.asrNotConfigured": "Automatic recognition failed: no usable ASR gateway is configured. Add an ASR gateway in Settings → Model services, or type the words in your recording.",
   "voiceclone.asrEmpty": "No speech recognized. Please type the words in your recording.",
   "voiceclone.asrRetry": "Retry recognition",
   "voiceclone.unsupportedTitle": "The current TTS gateway does not support voice cloning",

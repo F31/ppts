@@ -1803,6 +1803,8 @@
   "voiceclone.asrTranscribing": "正在自动识别参考文本…",
   "voiceclone.asrDone": "已通过语音识别自动填写，可对照录音修改",
   "voiceclone.asrFailed": "自动识别失败，请手动填写录音对应的文字",
+  "voiceclone.asrAuthFailed": "自动识别失败：语音识别网关鉴权未通过，请到 设置 → 模型服务 更新 ASR 网关的 API Key 后重试，或手动填写录音对应的文字",
+  "voiceclone.asrNotConfigured": "自动识别失败：未配置可用的语音识别网关，请到 设置 → 模型服务 添加 ASR 网关，或手动填写录音对应的文字",
   "voiceclone.asrEmpty": "未识别到文字，请手动填写录音对应的文字",
   "voiceclone.asrRetry": "重试识别",
   "voiceclone.unsupportedTitle": "当前 TTS 网关不支持声音克隆",
