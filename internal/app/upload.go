@@ -49,7 +49,47 @@ var (
 	ErrUploadAborted       = errors.New("upload: session aborted")
 	ErrUploadTooLarge      = errors.New("upload: file exceeds size limit")
 	ErrUploadStateConflict = errors.New("upload: concurrent state transition")
+	// ErrUploadUnsupportedFormat 表示扩展名不在受支持的演示文稿格式内。
+	ErrUploadUnsupportedFormat = errors.New("upload: unsupported presentation format (supported: .pptx, .pptm, .ppsx, .potx)")
 )
+
+// allowedPresentationExts 是导入入口接受的 OOXML 演示文稿扩展名。
+// .pptm/.ppsx/.potx 与 .pptx 同构；ppts 只读不执行宏，.pptm 的 vbaProject.bin 会被忽略。
+var allowedPresentationExts = map[string]bool{
+	".pptx": true,
+	".pptm": true,
+	".ppsx": true,
+	".potx": true,
+}
+
+// SupportedUploadFilename 报告文件名扩展名是否属于受支持的演示文稿格式。
+func SupportedUploadFilename(name string) bool {
+	name = strings.TrimSpace(name)
+	// 取最后一个路径分隔符之后的部分，避免目录名里的点干扰扩展名判断。
+	if i := strings.LastIndexAny(name, `/\`); i >= 0 {
+		name = name[i+1:]
+	}
+	dot := strings.LastIndexByte(name, '.')
+	if dot < 0 {
+		return false
+	}
+	return allowedPresentationExts[strings.ToLower(name[dot:])]
+}
+
+// PresentationContentType 按扩展名返回对应的 OOXML 演示文稿 MIME；未知/缺省按 .pptx。
+func PresentationContentType(name string) string {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	switch {
+	case strings.HasSuffix(lower, ".pptm"):
+		return "application/vnd.ms-powerpoint.presentation.macroEnabled.12"
+	case strings.HasSuffix(lower, ".ppsx"):
+		return "application/vnd.openxmlformats-officedocument.presentationml.slideshow"
+	case strings.HasSuffix(lower, ".potx"):
+		return "application/vnd.openxmlformats-officedocument.presentationml.template"
+	default:
+		return "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+	}
+}
 
 // JobCreator 是上传用例所需的窄任务创建能力（与 API transport 的 JobCreator 一致）。
 type JobCreator interface {
@@ -90,6 +130,9 @@ type UploadResult struct {
 func (s *UploadService) CreateUpload(ctx context.Context, tenantID string, in UploadRequest) (*UploadResult, error) {
 	if in.ProjectID == "" || in.Filename == "" {
 		return nil, ErrUploadInvalid
+	}
+	if !SupportedUploadFilename(in.Filename) {
+		return nil, fmt.Errorf("%w: %s", ErrUploadUnsupportedFormat, in.Filename)
 	}
 	if in.SizeBytes <= 0 {
 		return nil, ErrUploadInvalid
@@ -169,7 +212,7 @@ func (s *UploadService) CompleteUpload(ctx context.Context, tenantID, uploadID, 
 		Revision: "src", AssetType: "source", AssetID: actualHash, Ext: "pptx",
 	}
 	if err := s.objects.Put(ctx, srcKey, bytes.NewReader(data), objectstore.ObjectMeta{
-		ContentType: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+		ContentType: PresentationContentType(ses.Filename),
 		ContentHash: actualHash, Size: int64(len(data)),
 	}); err != nil {
 		return "", "", fmt.Errorf("upload: store source: %w", err)
@@ -184,7 +227,7 @@ func (s *UploadService) CompleteUpload(ctx context.Context, tenantID, uploadID, 
 	}
 	snap := ParseSnapshot{
 		SourceRevisionID: rev.ID, TenantID: tenantID, ProjectID: ses.ProjectID, ObjectKey: srcKey.String(),
-		RevisionNo: rev.RevisionNo, ParserVersion: ParserVersion,
+		RevisionNo: rev.RevisionNo, ParserVersion: ParserVersion, Filename: ses.Filename,
 	}
 	snapBytes, _ := marshalSnapshot(snap)
 	job, err := s.jobs.Create(ctx, tenantID, ses.ProjectID, string(pipeline.KindParse), uploadID, snapBytes, time.Time{})

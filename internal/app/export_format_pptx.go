@@ -39,7 +39,7 @@ func (h *ExportHandler) renderAudioPPTX(ctx context.Context, job *pipeline.Job, 
 		return nil, fmt.Errorf("export job: read source pptx: %w", err)
 	}
 	// go-pptx 的严格 OPC 校验不接受反斜杠目录条目；与导入解析同一套规范化后再写旁白。
-	if normalized, err := project.NormalizePackage(src, project.DefaultLimits.MaxBytes); err != nil {
+	if normalized, err := project.NormalizePackage(src, UploadLimit()); err != nil {
 		return nil, fmt.Errorf("export job: normalize source pptx: %w", err)
 	} else if normalized != nil {
 		src = normalized

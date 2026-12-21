@@ -7,8 +7,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"regexp"
 	"strings"
 	"testing"
+
+	pptx "github.com/F31/go-pptx/v2/pptx"
 
 	"github.com/F31/ppts/internal/animation"
 	"github.com/F31/ppts/internal/animation/animdefault"
@@ -340,21 +343,61 @@ func TestDocumentGeometrySlideSizeFallsBackToSourcePPTX(t *testing.T) {
 	}
 }
 
+// sldSzZipForTest 生成一份结构完整的 PPTX，并把 p:sldSz 改成给定尺寸。
+// 页尺寸读取走 go-pptx Presentation.SlideSize()（按关系发现主 Part），因此夹具必须是
+// 有效 OPC 包，不能再像以前那样只塞一个 `ppt/presentation.xml`。
 func sldSzZipForTest(t *testing.T, cx, cy int64) []byte {
 	t.Helper()
-	var buf bytes.Buffer
-	zw := zip.NewWriter(&buf)
-	w, err := zw.Create("ppt/presentation.xml")
+	p, err := pptx.New()
 	if err != nil {
-		t.Fatalf("create: %v", err)
+		t.Fatalf("New: %v", err)
 	}
-	if _, err := fmt.Fprintf(w, `<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:sldSz cx="%d" cy="%d" type="screen16x9"/></p:presentation>`, cx, cy); err != nil {
-		t.Fatalf("write xml: %v", err)
+	defer p.Close()
+	layouts, err := p.Layouts()
+	if err != nil || len(layouts) == 0 {
+		t.Fatalf("Layouts: %v", err)
+	}
+	if _, err := p.AddSlide(layouts[0]); err != nil {
+		t.Fatalf("AddSlide: %v", err)
+	}
+	var deck bytes.Buffer
+	if _, err := p.Write(context.Background(), &deck); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+
+	zr, err := zip.NewReader(bytes.NewReader(deck.Bytes()), int64(deck.Len()))
+	if err != nil {
+		t.Fatalf("zip: %v", err)
+	}
+	var out bytes.Buffer
+	zw := zip.NewWriter(&out)
+	re := regexp.MustCompile(`<(?:[a-zA-Z0-9]+:)?sldSz\b[^>]*/>`)
+	repl := []byte(fmt.Sprintf(`<p:sldSz cx="%d" cy="%d" type="screen16x9"/>`, cx, cy))
+	for _, f := range zr.File {
+		rc, err := f.Open()
+		if err != nil {
+			t.Fatalf("open %s: %v", f.Name, err)
+		}
+		body, err := io.ReadAll(rc)
+		rc.Close()
+		if err != nil {
+			t.Fatalf("read %s: %v", f.Name, err)
+		}
+		if f.Name == "ppt/presentation.xml" {
+			body = re.ReplaceAll(body, repl)
+		}
+		w, err := zw.Create(f.Name)
+		if err != nil {
+			t.Fatalf("create %s: %v", f.Name, err)
+		}
+		if _, err := w.Write(body); err != nil {
+			t.Fatalf("write %s: %v", f.Name, err)
+		}
 	}
 	if err := zw.Close(); err != nil {
 		t.Fatalf("close: %v", err)
 	}
-	return buf.Bytes()
+	return out.Bytes()
 }
 
 // TestFocusBarBoxExpandsLabelBand 守「焦点框 = 柱体 + 这根的数字」。

@@ -1,39 +1,32 @@
 package project
 
 import (
-	"archive/zip"
-	"encoding/xml"
 	"fmt"
 	"io"
 	"math"
-	"strconv"
+
+	pptx "github.com/F31/go-pptx/v2/pptx"
 )
 
-// ReadSlideSize 从 PPTX 的 ppt/presentation.xml 读 p:sldSz（EMU）。
+// ReadSlideSize 读取 PPTX 的页面尺寸（EMU）。
 //
-// 不走 go-pptx：Presentation.slideSize 未导出，发行包钉的是 v2.0.3。
-// 找不到或无效时返回 0,0,nil——缺尺寸按标准页高推断，不当成文件损坏。
+// go-pptx v2.6 起走 Presentation.SlideSize()：它按关系发现主 Part（不再硬编码
+// ppt/presentation.xml），并复用 xmlstore 的编码容错（UTF-16/GBK 转码后可读）。
+// 缺失 p:sldSz 时返回默认 16:9；包本身打不开或属性非法时返回错误。
 func ReadSlideSize(r io.ReaderAt, size int64) (widthEMU, heightEMU int64, err error) {
 	if r == nil || size <= 0 {
 		return 0, 0, nil
 	}
-	zr, err := zip.NewReader(r, size)
+	p, err := pptx.OpenReader(r, size)
 	if err != nil {
-		return 0, 0, fmt.Errorf("project: slide size zip: %w", err)
+		return 0, 0, fmt.Errorf("project: open for slide size: %w", err)
 	}
-	for _, f := range zr.File {
-		if f.Name != "ppt/presentation.xml" {
-			continue
-		}
-		rc, err := f.Open()
-		if err != nil {
-			return 0, 0, fmt.Errorf("project: open presentation.xml: %w", err)
-		}
-		w, h, err := parseSldSz(rc)
-		_ = rc.Close()
-		return w, h, err
+	defer p.Close()
+	sz, err := p.SlideSize()
+	if err != nil {
+		return 0, 0, fmt.Errorf("project: slide size: %w", err)
 	}
-	return 0, 0, nil
+	return int64(sz.Width), int64(sz.Height), nil
 }
 
 // FillSlideSizeFromPPTX 在 Document 没有页尺寸时从源 PPTX 补上。只读 sldSz，不重跑 Inspect。
@@ -96,34 +89,4 @@ func RasterSize(widthEMU, heightEMU int64, dpi int) (width, height int) {
 		h = 1
 	}
 	return w, h
-}
-
-func parseSldSz(r io.Reader) (int64, int64, error) {
-	dec := xml.NewDecoder(r)
-	for {
-		tok, err := dec.Token()
-		if err == io.EOF {
-			return 0, 0, nil
-		}
-		if err != nil {
-			return 0, 0, fmt.Errorf("project: parse presentation.xml: %w", err)
-		}
-		se, ok := tok.(xml.StartElement)
-		if !ok || se.Name.Local != "sldSz" {
-			continue
-		}
-		var w, h int64
-		for _, a := range se.Attr {
-			switch a.Name.Local {
-			case "cx":
-				w, _ = strconv.ParseInt(a.Value, 10, 64)
-			case "cy":
-				h, _ = strconv.ParseInt(a.Value, 10, 64)
-			}
-		}
-		if w <= 0 || h <= 0 {
-			return 0, 0, nil
-		}
-		return w, h, nil
-	}
 }

@@ -131,6 +131,8 @@ func uploadError(err error) error {
 		return connect.NewError(connect.CodeInvalidArgument, err)
 	case errors.Is(err, app.ErrUploadTooLarge):
 		return connect.NewError(connect.CodeInvalidArgument, err)
+	case errors.Is(err, app.ErrUploadUnsupportedFormat):
+		return connect.NewError(connect.CodeInvalidArgument, err)
 	case errors.Is(err, app.ErrUploadSizeMismatch):
 		return connect.NewError(connect.CodeInvalidArgument, err)
 	case errors.Is(err, app.ErrUploadHashMismatch):

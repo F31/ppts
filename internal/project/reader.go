@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 
@@ -12,13 +13,69 @@ import (
 
 // GoPPTXVersion 是本二进制链接的 go-pptx 版本，写入每次解析结果。
 // internal/project 的测试会对照 go.mod 的 require，升库时这里必须一起改。
-const GoPPTXVersion = "v2.0.3"
+const GoPPTXVersion = "v2.6.0"
+
+// 解析失败原因码（稳定字符串，写入 pipeline.JobError.Code 供界面与排障使用）。
+const (
+	CodeNotZip           = "not_zip"
+	CodeIncomplete       = "incomplete"
+	CodeEncrypted        = "encrypted"
+	CodeLegacyPPT        = "legacy_ppt"
+	CodeLockFile         = "lock_file"
+	CodeUnsupported      = "unsupported_format"
+	CodeXMLMalformed     = "xml_malformed"
+	CodeEncoding         = "encoding"
+	CodeDupEntry         = "dup_entry"
+	CodeMalformedPackage = "malformed_package"
+	CodeTooLarge         = "too_large"
+	CodeTooManyPages     = "too_many_pages"
+)
+
+// ParseError 是带稳定原因码的解析错误。
+// Unwrap 返回底层哨兵错误，errors.Is(err, ErrUnsupportedFormat/ErrMalformedPackage/ErrTooLarge)
+// 的判断语义不变；pipeline 通过 ErrorCode() 把 Code 写入 JobError.
+type ParseError struct {
+	Code    string
+	Message string
+	Err     error
+}
+
+func (e *ParseError) Error() string {
+	if e.Message != "" {
+		return e.Message
+	}
+	if e.Err != nil {
+		return e.Err.Error()
+	}
+	return e.Code
+}
+
+func (e *ParseError) Unwrap() error { return e.Err }
+
+// ErrorCode 实现 pipeline 识别的原因码接口。
+func (e *ParseError) ErrorCode() string { return e.Code }
+
+// ErrorCodeOf 返回错误链上的原因码；没有则返回空串。
+func ErrorCodeOf(err error) string {
+	var ce interface{ ErrorCode() string }
+	if errors.As(err, &ce) {
+		return ce.ErrorCode()
+	}
+	return ""
+}
 
 // DocumentReader 读适配器端口（V4.0 §5.1）。页序、正文、备注、表格、图片与特性清单。
 // 由 go-pptx 适配实现；渲染与播放能力不在此端口（分别由 integrations 的渲染/TTS 适配承担）。
 type DocumentReader interface {
 	// Inspect 只做结构与特性扫描，产出领域 Document（含逐页报告）。
 	Inspect(ctx context.Context, r io.ReaderAt, size int64) (*Document, error)
+}
+
+// NamedDocumentReader 是 DocumentReader 的可选扩展：额外接收原始文件名，
+// 用于识别 Office 锁文件（~$ 前缀）等仅凭内容无法区分的类别。
+type NamedDocumentReader interface {
+	DocumentReader
+	InspectNamed(ctx context.Context, r io.ReaderAt, size int64, name string) (*Document, error)
 }
 
 var (
@@ -54,14 +111,27 @@ func NewGoPPTXReader(limits Limits) *GoPPTXReader {
 
 // Inspect 打开 OOXML 包并提取领域视图。
 func (g *GoPPTXReader) Inspect(ctx context.Context, r io.ReaderAt, size int64) (*Document, error) {
+	return g.InspectNamed(ctx, r, size, "")
+}
+
+// InspectNamed 与 Inspect 同语义，额外接收原始文件名用于入口嗅探（锁文件识别）。
+func (g *GoPPTXReader) InspectNamed(ctx context.Context, r io.ReaderAt, size int64, name string) (*Document, error) {
 	if size > g.limits.MaxBytes {
-		return nil, ErrTooLarge
+		return nil, &ParseError{
+			Code: CodeTooLarge, Err: ErrTooLarge,
+			Message: fmt.Sprintf("文件大小 %s 超过当前上限 %s，请压缩或拆分后重试（too_large）", humanBytes(size), humanBytes(g.limits.MaxBytes)),
+		}
+	}
+	// 入口嗅探（go-pptx v2.6 Sniff/ADR-098）：把锁文件、截断包、加密/旧版 .ppt
+	// 与未知内容分开并给出可读原因，而不是统一落成 "not a valid zip file"。
+	if format := pptx.Sniff(r, size, name); format != pptx.FormatZip {
+		return nil, sniffParseError(format, r, size)
 	}
 	// 真实世界 PPTX 的 ZIP 目录条目可能带反斜杠（如 `ppt\slides/`），严格 OPC 校验会拒整包。
 	// 仅在检测到这类条目时重写为规范包；正常包零拷贝、零额外开销。
 	normalized, err := normalizePackageReader(r, size, g.limits.MaxBytes)
 	if err != nil {
-		return nil, err
+		return nil, ClassifyPackageError(err, g.limits.MaxBytes)
 	}
 	if normalized != nil {
 		r = bytes.NewReader(normalized)
@@ -69,7 +139,7 @@ func (g *GoPPTXReader) Inspect(ctx context.Context, r io.ReaderAt, size int64) (
 	}
 	p, err := pptx.OpenReader(r, size)
 	if err != nil {
-		return nil, mapOpenError(err)
+		return nil, classifyOpenError(err)
 	}
 	defer p.Close()
 
@@ -77,17 +147,55 @@ func (g *GoPPTXReader) Inspect(ctx context.Context, r io.ReaderAt, size int64) (
 	if err != nil {
 		return nil, err
 	}
-	if w, h, szErr := ReadSlideSize(r, size); szErr != nil {
+	if len(doc.Pages) > g.limits.MaxPages {
+		return nil, &ParseError{
+			Code: CodeTooManyPages, Err: ErrTooLarge,
+			Message: fmt.Sprintf("文档共 %d 页，超过当前上限 %d 页；可在服务端调整 PPTS_MAX_PARSE_PAGES 后重试（too_many_pages）",
+				len(doc.Pages), g.limits.MaxPages),
+		}
+	}
+	// go-pptx v2.6 起 SlideSize 走关系发现主 Part，能覆盖主 Part 非标准命名
+	// 与经转码的 UTF-16 presentation.xml；缺失时返回默认 16:9。
+	if sz, szErr := p.SlideSize(); szErr != nil {
 		doc.Diagnostics = append(doc.Diagnostics, "IR_SLDSZ_READ: "+szErr.Error())
-	} else if w > 0 && h > 0 {
-		doc.SlideWidthEMU, doc.SlideHeightEMU = w, h
+	} else if sz.Width > 0 && sz.Height > 0 {
+		doc.SlideWidthEMU, doc.SlideHeightEMU = int64(sz.Width), int64(sz.Height)
 	} else {
 		doc.Diagnostics = append(doc.Diagnostics, "IR_SLDSZ_MISSING")
 	}
-	if len(doc.Pages) > g.limits.MaxPages {
-		return nil, ErrTooLarge
-	}
+	// 兼容性诊断（ADR-098，均为 Warning，不阻断打开）：把 go-pptx Validate 的结果
+	// 写入 Document.Diagnostics 供排查，上限截断避免大包把诊断清单撑爆。
+	doc.Diagnostics = append(doc.Diagnostics, collectValidateDiagnostics(ctx, p)...)
 	return doc, nil
+}
+
+// maxCompatDiagnostics 是写入 Document.Diagnostics 的兼容性诊断上限。
+const maxCompatDiagnostics = 64
+
+// collectValidateDiagnostics 把 go-pptx Validate 的 Warning 级诊断投影为诊断字符串。
+func collectValidateDiagnostics(ctx context.Context, p *pptx.Presentation) []string {
+	if p == nil {
+		return nil
+	}
+	report := p.Validate(ctx)
+	var out []string
+	for _, d := range report.Diagnostics {
+		if d.Severity != pptx.SeverityWarning {
+			continue
+		}
+		line := "OPC " + d.Code
+		if d.Part != "" {
+			line += " " + d.Part
+		}
+		if d.Message != "" {
+			line += ": " + d.Message
+		}
+		out = append(out, line)
+		if len(out) >= maxCompatDiagnostics {
+			break
+		}
+	}
+	return out
 }
 
 func (g *GoPPTXReader) extract(p *pptx.Presentation) (*Document, error) {
@@ -96,7 +204,7 @@ func (g *GoPPTXReader) extract(p *pptx.Presentation) (*Document, error) {
 	// 页序遍历、SpeakerNotesText、HasTiming、PartName，组合形状子项平铺到页级。
 	slides, err := p.Slides()
 	if err != nil {
-		return nil, mapOpenError(err)
+		return nil, classifyOpenError(err)
 	}
 	doc := &Document{
 		SchemaVersion: SchemaVersion,
@@ -419,16 +527,143 @@ func uint32String(v uint32) string {
 	return string(buf[i:])
 }
 
-func mapOpenError(err error) error {
+// sniffParseError 把 go-pptx 嗅探类别映射为带原因码的解析错误。
+func sniffParseError(format pptx.Format, r io.ReaderAt, size int64) error {
+	switch format {
+	case pptx.FormatLockFile:
+		return &ParseError{
+			Code: CodeLockFile, Err: ErrUnsupportedFormat,
+			Message: "这是 Office 打开文件时生成的临时锁文件（~$ 开头），请关闭 Office 后上传正式文件（lock_file）",
+		}
+	case pptx.FormatCFB:
+		code, message := classifyCFB(r, size)
+		return &ParseError{Code: code, Err: ErrUnsupportedFormat, Message: message}
+	case pptx.FormatIncomplete:
+		return &ParseError{
+			Code: CodeIncomplete, Err: ErrMalformedPackage,
+			Message: "文件不完整或已损坏（可能复制或下载中断），请重新导出后重试（incomplete）",
+		}
+	default:
+		return &ParseError{
+			Code: CodeNotZip, Err: ErrUnsupportedFormat,
+			Message: "文件不是受支持的演示文稿（不是有效的 PPTX 包）（not_zip）",
+		}
+	}
+}
+
+// classifyCFB 区分加密 OOXML 与旧版二进制 .ppt：两者都是 OLE2 复合文档，
+// 但目录流里分别带 "EncryptedPackage" 与 "PowerPoint Document"（UTF-16LE）。
+// 识别不到时按"加密或旧版"合并提示。
+func classifyCFB(r io.ReaderAt, size int64) (code, message string) {
+	const sniffLimit = 1 << 20
+	buf := make([]byte, sniffLimit)
+	n := size
+	if n > sniffLimit {
+		n = sniffLimit
+	}
+	got, _ := r.ReadAt(buf[:n], 0)
+	buf = buf[:got]
+	if containsUTF16LE(buf, "EncryptedPackage") {
+		return CodeEncrypted, "文件已加密，请在 PowerPoint 中解除密码后再上传（encrypted）"
+	}
+	if containsUTF16LE(buf, "PowerPoint Document") {
+		return CodeLegacyPPT, "文件是旧版二进制 .ppt 格式，请在 PowerPoint 中另存为 .pptx 后重试（legacy_ppt）"
+	}
+	return CodeEncrypted, "文件已加密或为旧版 .ppt，请在 PowerPoint 中解除密码或另存为 .pptx 后重试（encrypted）"
+}
+
+func containsUTF16LE(data []byte, s string) bool {
+	needle := make([]byte, 0, len(s)*2)
+	for _, r := range s {
+		needle = append(needle, byte(r), 0)
+	}
+	return bytes.Contains(data, needle)
+}
+
+// classifyOpenError 把 go-pptx 的打开/读取错误映射为带原因码的 ParseError。
+// 保留原始错误文本到 Message 末尾（诊断日志可见），Unwrap 保持哨兵判断语义。
+func classifyOpenError(err error) error {
 	if err == nil {
 		return nil
 	}
-	msg := err.Error()
-	switch {
-	case strings.Contains(msg, "not a zip"), strings.Contains(msg, "malformed"),
-		strings.Contains(msg, "office document"), strings.Contains(msg, "content types"):
-		return ErrUnsupportedFormat
-	default:
+	var pe *ParseError
+	if errors.As(err, &pe) {
 		return err
 	}
+	msg := err.Error()
+	lower := strings.ToLower(msg)
+	code, message := CodeMalformedPackage, "文件包结构异常，无法解析"
+	base := error(ErrMalformedPackage)
+	switch {
+	case errors.Is(err, pptx.ErrLimitExceeded) || strings.Contains(lower, "budget") || strings.Contains(lower, "limit exceeded"):
+		code, message = CodeTooLarge, "文件内部结构过大，超过解析预算限制"
+	case errors.Is(err, pptx.ErrUnsupportedFormat):
+		code, message, base = CodeUnsupported, "文件类型不受支持", ErrUnsupportedFormat
+	case strings.Contains(lower, "incomplete zip archive"):
+		code, message = CodeIncomplete, "文件不完整或已损坏（可能复制或下载中断），请重新导出后重试"
+	case strings.Contains(lower, "office lock file"):
+		code, message, base = CodeLockFile, "这是 Office 打开文件时生成的临时锁文件（~$ 开头），请关闭 Office 后上传正式文件", ErrUnsupportedFormat
+	case strings.Contains(lower, "ole2 compound"):
+		code, message, base = CodeEncrypted, "文件已加密或为旧版 .ppt，请在 PowerPoint 中解除密码或另存为 .pptx 后重试", ErrUnsupportedFormat
+	case strings.Contains(lower, "not a zip"):
+		code, message, base = CodeNotZip, "文件不是受支持的演示文稿（不是有效的 PPTX 包）", ErrUnsupportedFormat
+	case strings.Contains(lower, "encoding") || strings.Contains(lower, "utf-8") || strings.Contains(lower, "utf-16") ||
+		strings.Contains(lower, "gbk") || strings.Contains(lower, "gb18030"):
+		code, message = CodeEncoding, "文件包含不支持的 XML 编码，请在 PowerPoint 中重新保存后再试"
+	case strings.Contains(lower, "part name") || strings.Contains(lower, "collide") || strings.Contains(lower, "duplicate"):
+		code, message = CodeDupEntry, "文件包内存在冲突或重名条目，无法可靠解析"
+	case strings.Contains(lower, "content types") || strings.Contains(lower, "xml") || strings.Contains(lower, "namespace") ||
+		strings.Contains(lower, "unexpected") || strings.Contains(lower, "syntax"):
+		code, message = CodeXMLMalformed, "文件内部的 XML 内容损坏或不规范，无法解析"
+	}
+	return &ParseError{
+		Code:    code,
+		Err:     base,
+		Message: fmt.Sprintf("%s（%s）", message, msg),
+	}
+}
+
+// ClassifyPackageError 把 NormalizePackage 的错误映射为带原因码的 ParseError。
+// limit 是本次规范化使用的字节上限，仅用于生成可读提示。
+func ClassifyPackageError(err error, limit int64) error {
+	if err == nil {
+		return nil
+	}
+	var pe *ParseError
+	if errors.As(err, &pe) {
+		return err
+	}
+	detail := err.Error()
+	if errors.Is(err, ErrTooLarge) {
+		return &ParseError{
+			Code: CodeTooLarge, Err: ErrTooLarge,
+			Message: fmt.Sprintf("文件内容解压后超过当前上限 %s，无法安全处理（%s）", humanBytes(limit), detail),
+		}
+	}
+	if strings.Contains(detail, "duplicate") {
+		return &ParseError{
+			Code: CodeDupEntry, Err: ErrMalformedPackage,
+			Message: "文件包内存在冲突或重名条目，无法安全处理（" + detail + "）",
+		}
+	}
+	return &ParseError{
+		Code: CodeMalformedPackage, Err: ErrMalformedPackage,
+		Message: "文件包结构异常，无法安全处理（" + detail + "）",
+	}
+}
+
+// humanBytes 把字节数格式化为易读单位（B / KiB / MiB / GiB）。
+func humanBytes(n int64) string {
+	const unit = 1024
+	if n < unit {
+		return fmt.Sprintf("%d B", n)
+	}
+	units := []string{"KiB", "MiB", "GiB", "TiB"}
+	v := float64(n)
+	i := -1
+	for v >= unit && i < len(units)-1 {
+		v /= unit
+		i++
+	}
+	return fmt.Sprintf("%.1f %s", v, units[i])
 }

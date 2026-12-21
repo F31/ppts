@@ -1,5 +1,23 @@
 # 变更说明
 
+## v0.6.23
+
+升级到 go-pptx v2.6.0，补齐 PPTX 入口错误分类、页尺寸读取与导入边界配置化。
+
+### 新增与变化
+
+- **依赖真实化**：`go.mod` 固定 `github.com/F31/go-pptx/v2 v2.6.0`（不再依赖 `go.work` 指向本地目录），`GoPPTXVersion` 同步为 `v2.6.0`；`go mod tidy` 清理旧版本残留。
+- **导入失败原因分类**：`GoPPTXReader.InspectNamed` 先用 `pptx.Sniff` 判断容器类别，失败时返回带稳定原因码的 `project.ParseError`：
+  - `not_zip`（不是有效 ZIP/演示文稿）、`incomplete`（截断或复制/下载中断）、`lock_file`（`~$` 临时锁文件）、`encrypted`（加密 OOXML）、`legacy_ppt`（旧版二进制 `.ppt`，按 OLE2 复合文档流名区分）；
+  - `xml_malformed`、`encoding`（不支持的 XML 编码）、`dup_entry`（冲突/重名条目）、`malformed_package`、`unsupported_format`、`too_large`、`too_many_pages`。
+  - 原因码经 `pipeline.TryMarshalJobError` 写入 `JobError.Code` 并在任务列表/详情透出；可读提示保留原始底层错误文本。`errors.Is` 对 `ErrUnsupportedFormat` / `ErrMalformedPackage` / `ErrTooLarge` 的哨兵判断保持不变。
+  - 超限提示带实际值与上限（如「文档共 273 页，超过当前上限 100 页」「文件大小 X 超过当前上限 Y」）。
+- **页尺寸读取复用 go-pptx**：`ReadSlideSize` / `Inspect` 改用 `Presentation.SlideSize()`（按关系发现主 Part，支持经转码的 UTF-16 XML），删除硬编码 `ppt/presentation.xml` 的 ZIP 解析；`FillSlideSizeFromPPTX` 保留。
+- **兼容性诊断入文档**：`Inspect` 把 `Presentation.Validate` 的 Warning 级诊断（`OPC_*`，如重名条目、关系空 Target、孤儿关系流、大小写不匹配、编码转码）写入 `Document.Diagnostics`（最多 64 条），不影响导入。
+- **导入格式面放宽**：后端 `SupportedUploadFilename` 与前端导入对话框改为接受 `.pptx` / `.pptm` / `.ppsx` / `.potx`（含对应 MIME）；`.pptm` 导入时界面提示「不执行宏」，后端仍只读解析（忽略 `vbaProject.bin`）；新增 `ErrUploadUnsupportedFormat` 映射为 `InvalidArgument`。
+- **上传/解析预算联动**：解析前包规范化、旁白写回与 300DPI 重渲的字节预算统一使用 `UploadLimit()`（`PPTS_MAX_UPLOAD_BYTES`，默认 100 MiB），避免调大上传上限后被旧的 100 MiB 常量误拒；页数上限仍由 `PPTS_MAX_PARSE_PAGES`（默认 100）控制。
+- **测试**：新增 `parse_errors_test.go`、`job_error_test.go`、`ingest_classify_test.go`、`upload_format_test.go`；页尺寸测试与 `animation_geometry_test.go` 夹具改为结构完整的 OPC 包；i18n 中英文新增 `import.macroNote` 并更新导入提示文案。
+
 ## v0.6.22
 
 修复 v0.6.21 中规范化重写包导致页面渲染失败的问题：go-pptx 可以解析，LibreOffice 却拒绝加载（`source file could not be loaded`）。

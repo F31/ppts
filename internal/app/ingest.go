@@ -28,6 +28,9 @@ type ParseSnapshot struct {
 	ObjectKey        string `json:"objectKey"`
 	RevisionNo       int    `json:"revisionNo"`
 	ParserVersion    string `json:"parserVersion"`
+	// Filename 是上传时的原始文件名，用于入口嗅探识别 Office 锁文件（~$ 前缀）。
+	// 旧快照没有该字段时为空串，嗅探按内容判定。
+	Filename string `json:"filename,omitempty"`
 }
 
 // PageEntry 是渲染后单页与源页面的对应关系（页序与 slideId 对齐）。
@@ -111,14 +114,21 @@ func (h *ParseHandler) Handle(ctx context.Context, job *pipeline.Job) error {
 	}
 	// 解析与渲染共用同一份规范化后的包：含反斜杠目录条目的真实世界 PPTX
 	// 既不挡在 OPC 校验外，也不把不合规结构原样交给渲染器。
-	normalized, err := project.NormalizePackage(data, project.DefaultLimits.MaxBytes)
+	// 规范化预算与上传/解析共用同一个字节上限（PPTS_MAX_UPLOAD_BYTES），
+	// 避免调大上传上限后文件在解压重写阶段被旧的 100 MiB 常量拒绝。
+	normalized, err := project.NormalizePackage(data, UploadLimit())
 	if err != nil {
-		return err
+		return project.ClassifyPackageError(err, UploadLimit())
 	}
 	if normalized != nil {
 		data = normalized
 	}
-	doc, err := h.reader.Inspect(ctx, bytes.NewReader(data), int64(len(data)))
+	var doc *project.Document
+	if named, ok := h.reader.(project.NamedDocumentReader); ok {
+		doc, err = named.InspectNamed(ctx, bytes.NewReader(data), int64(len(data)), snap.Filename)
+	} else {
+		doc, err = h.reader.Inspect(ctx, bytes.NewReader(data), int64(len(data)))
+	}
 	if err != nil {
 		return err
 	}

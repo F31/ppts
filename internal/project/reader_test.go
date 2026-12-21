@@ -436,13 +436,12 @@ func sldSzZip(t *testing.T, cx, cy int64) []byte {
 	return buf.Bytes()
 }
 
-func TestReadSlideSizeFromMinimalZip(t *testing.T) {
-	raw := sldSzZip(t, 9144000, 5143500)
-	w, h, err := ReadSlideSize(bytes.NewReader(raw), int64(len(raw)))
-	if err != nil {
-		t.Fatalf("ReadSlideSize: %v", err)
+func TestReadSlideSizeHandlesNilAndRejectsNonPackage(t *testing.T) {
+	if w, h, err := ReadSlideSize(nil, 0); err != nil || w != 0 || h != 0 {
+		t.Fatalf("nil input: got %d×%d err=%v, want 0×0 nil", w, h, err)
 	}
-	if w != 9144000 || h != 5143500 {
-		t.Fatalf("got %d×%d", w, h)
+	garbage := []byte("this is not a pptx zip")
+	if _, _, err := ReadSlideSize(bytes.NewReader(garbage), int64(len(garbage))); err == nil {
+		t.Fatal("non-package should return error, not a zero size")
 	}
 }

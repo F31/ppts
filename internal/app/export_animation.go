@@ -412,7 +412,7 @@ func (h *ExportHandler) rerenderHiResPages(ctx context.Context, job *pipeline.Jo
 		}
 		return
 	}
-	if normalized, nerr := project.NormalizePackage(src, project.DefaultLimits.MaxBytes); nerr != nil {
+	if normalized, nerr := project.NormalizePackage(src, UploadLimit()); nerr != nil {
 		if h.logger != nil {
 			h.logger.Warn("export: 300dpi re-render skipped: normalize source pptx failed", "error", nerr)
 		}

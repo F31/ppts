@@ -251,9 +251,23 @@ func AsUnknownResult(err error) *UnknownResultError {
 	return nil
 }
 
+// codedError 是带稳定原因码的错误（如 project.ParseError）。
+// 这里用最小接口而不是导入具体领域包，保持 pipeline 不依赖 project。
+type codedError interface {
+	ErrorCode() string
+}
+
 // TryMarshalJobError 将 error 转为 JobError JSON（供 last_error 存储）。
+// 错误链上带 ErrorCode() 时写入 Code（经 fmt.Errorf("...: %w") 包装仍可识别），
+// 否则沿用 "internal"。
 func TryMarshalJobError(err error) []byte {
 	je := JobError{Code: "internal", Message: err.Error()}
+	var ce codedError
+	if errors.As(err, &ce) {
+		if code := ce.ErrorCode(); code != "" {
+			je.Code = code
+		}
+	}
 	b, _ := json.Marshal(je)
 	return b
 }

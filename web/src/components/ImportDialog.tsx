@@ -17,7 +17,20 @@ import { useDialogA11y } from '../a11y';
 // 与服务器缺省 PPTS_MAX_UPLOAD_BYTES（100 MiB）一致。调大环境变量时这里也要改。
 const MAX_BYTES = 100 * 1024 * 1024; // 100 MB
 const MAX_LABEL = '100 MB';
-const PPTX_MIME = 'application/vnd.openxmlformats-officedocument.presentationml.presentation';
+// 支持的 OOXML 演示文稿格式：.pptm/.ppsx/.potx 与 .pptx 同构；
+// ppts 只读不执行宏，.pptm 的 vbaProject.bin 会被忽略。
+const PPTX_MIMES = [
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  'application/vnd.ms-powerpoint.presentation.macroEnabled.12',
+  'application/vnd.openxmlformats-officedocument.presentationml.slideshow',
+  'application/vnd.openxmlformats-officedocument.presentationml.template'
+];
+const PPTX_ACCEPT = ['.pptx', '.pptm', '.ppsx', '.potx', ...PPTX_MIMES].join(',');
+
+function hasSupportedExtension(name: string): boolean {
+  const lower = name.toLowerCase();
+  return lower.endsWith('.pptx') || lower.endsWith('.pptm') || lower.endsWith('.ppsx') || lower.endsWith('.potx');
+}
 
 type Phase =
   | 'idle'
@@ -65,8 +78,8 @@ export function ImportDialog({ identity, project, onClose, onCompleted }: Props)
 
   const handleFile = async (file: File | null | undefined) => {
     if (!file || busy) return;
-    // 格式校验：仅允许 .pptx。
-    const isPptx = file.name.toLowerCase().endsWith('.pptx') || file.type === PPTX_MIME;
+    // 格式校验：允许 OOXML 演示文稿（.pptx/.pptm/.ppsx/.potx）。
+    const isPptx = hasSupportedExtension(file.name) || PPTX_MIMES.includes(file.type);
     if (!isPptx) {
       setFileName(file.name);
       setPhase('error');
@@ -172,7 +185,7 @@ export function ImportDialog({ identity, project, onClose, onCompleted }: Props)
           <input
             type="file"
             disabled={busy}
-            accept=".pptx,application/vnd.openxmlformats-officedocument.presentationml.presentation"
+            accept={PPTX_ACCEPT}
             onChange={(e) => {
               void handleFile(e.currentTarget.files?.[0]);
               e.currentTarget.value = '';
@@ -181,6 +194,9 @@ export function ImportDialog({ identity, project, onClose, onCompleted }: Props)
         </label>
 
         {fileName && <p className="upload-note">{t('import.chosen', { name: fileName })}</p>}
+        {fileName.toLowerCase().endsWith('.pptm') && (
+          <p className="upload-note">{t('import.macroNote')}</p>
+        )}
 
         {phase === 'uploading' && (
           <div
