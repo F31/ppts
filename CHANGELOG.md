@@ -1,5 +1,17 @@
 # 变更说明
 
+## v0.6.25
+
+升级到 go-pptx v2.6.2（ADR-100）：演示文稿层容忍项、ZIP64 夹具与语料统计门禁；ppts 解析预算显式配置化。
+
+### 新增与变化
+
+- **依赖升级**：`go.mod` 固定 `github.com/F31/go-pptx/v2 v2.6.2`，`GoPPTXVersion = "v2.6.2"`。
+- **解析预算显式传入**：`GoPPTXReader` 通过 `pptx.WithBudget` 显式传入条目预算，不再依赖库默认值；新增配置项 `PPTS_PARSE_MAX_ENTRIES`（默认 `20000`，含目录条目，非正数退回 20000），由 worker 的 `parseLimits()` 透传。条目数超限归类为 `too_large`（`ErrTooLarge` 哨兵），提示指向 `PPTS_PARSE_MAX_ENTRIES`。
+- **演示文稿层容忍（继承自 go-pptx v2.6.2）**：`p:sldId@id` 越界按不透明标识接受（`PRES_SLDID_RANGE` Warning）；`p:sldSz` 缺失按 OOXML 缺省 4:3 处理（`PRES_SLDSZ_MISSING` Warning），页尺寸读取随之为 9144000×6858000。
+- **诊断投影**：`Document.Diagnostics` 直接使用 go-pptx 诊断码（此前加了重复的 `OPC ` 前缀），新增 `PRES_*` 码可与 `OPC_*` 并列识别。
+- **测试**：新增 `internal/project/budget_test.go`（显式预算超限原因码/哨兵/提示、默认条目预算联动）。
+
 ## v0.6.24
 
 升级到 go-pptx v2.6.1（ADR-099）：Strict OOXML 只读导入、GBK 条目名回退、ZIP 加密条目原因码。

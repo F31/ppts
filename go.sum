@@ -1,9 +1,7 @@
 connectrpc.com/connect v1.21.0 h1:LhqSJt7jHf5NJBo9Jq/t/9FjcYAideif0mg+qe2jCUs=
 connectrpc.com/connect v1.21.0/go.mod h1:A2ygJrukXwWy32vkCAAHNVguZrqZ+jeZ9rGRnGR4dN4=
-github.com/F31/go-pptx/v2 v2.6.0 h1:lc0no8JHzaSJ0WGxMjv968gZhmuqlcacXz6Ur404pqA=
-github.com/F31/go-pptx/v2 v2.6.0/go.mod h1:1dLWVHFbeTahSjriC0/lcbXIxuTlVttGWDpzp3CPh5k=
-github.com/F31/go-pptx/v2 v2.6.1 h1:P8f1zgyI6OeNwREZLZUdNMgMqYvAZiYOPXXR4yGCdtQ=
-github.com/F31/go-pptx/v2 v2.6.1/go.mod h1:1dLWVHFbeTahSjriC0/lcbXIxuTlVttGWDpzp3CPh5k=
+github.com/F31/go-pptx/v2 v2.6.2 h1:OQrg8eYnsRlnRvEywwvVmfqDBywJAYvQoBf00Fy7mtI=
+github.com/F31/go-pptx/v2 v2.6.2/go.mod h1:1dLWVHFbeTahSjriC0/lcbXIxuTlVttGWDpzp3CPh5k=
 github.com/F31/textnorm v0.2.2 h1:IZDOaanuOcR+DCHpQvAZBlTzVOm0y+ua7OxkAdVaohw=
 github.com/F31/textnorm v0.2.2/go.mod h1:45qQb0RnXdCvDH+39JfSPxAB9UAfIcDBi3wfCF/cOW8=
 github.com/cenkalti/backoff/v5 v5.0.3 h1:ZN+IMa753KfX5hd8vVaMixjnqRZ3y8CuJKRKj1xcsSM=

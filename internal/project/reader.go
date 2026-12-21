@@ -13,7 +13,7 @@ import (
 
 // GoPPTXVersion 是本二进制链接的 go-pptx 版本，写入每次解析结果。
 // internal/project 的测试会对照 go.mod 的 require，升库时这里必须一起改。
-const GoPPTXVersion = "v2.6.1"
+const GoPPTXVersion = "v2.6.2"
 
 // 解析失败原因码（稳定字符串，写入 pipeline.JobError.Code 供界面与排障使用）。
 const (
@@ -85,13 +85,27 @@ var (
 	ErrTooLarge = errors.New("project: document exceeds protection limits")
 )
 
+// DefaultParseMaxEntries 是 ZIP 条目数预算的缺省值（含目录条目），与 go-pptx
+// 默认预算一致；服务端可用 PPTS_PARSE_MAX_ENTRIES 调整。
+const DefaultParseMaxEntries = 20000
+
 // DefaultLimits 是解析保护阈值（V4.0 §3.4 默认边界；压测后调整）。
-var DefaultLimits = Limits{MaxPages: 100, MaxBytes: 100 << 20}
+var DefaultLimits = Limits{MaxPages: 100, MaxBytes: 100 << 20, MaxEntries: DefaultParseMaxEntries}
 
 // Limits 解析保护阈值。
 type Limits struct {
 	MaxPages int
 	MaxBytes int64
+	// MaxEntries 限制包内 ZIP 条目总数（含目录条目），显式传给 go-pptx 预算，
+	// 不依赖库默认值；<=0 时回退 DefaultParseMaxEntries。
+	MaxEntries int
+}
+
+func (l Limits) maxEntries() int {
+	if l.MaxEntries > 0 {
+		return l.MaxEntries
+	}
+	return DefaultParseMaxEntries
 }
 
 // GoPPTXReader 以 go-pptx 实现 DocumentReader。版本见 GoPPTXVersion。
@@ -103,7 +117,7 @@ type GoPPTXReader struct {
 
 // NewGoPPTXReader 创建读适配器。limits 为零值时使用 DefaultLimits。
 func NewGoPPTXReader(limits Limits) *GoPPTXReader {
-	if limits.MaxPages == 0 && limits.MaxBytes == 0 {
+	if limits.MaxPages == 0 && limits.MaxBytes == 0 && limits.MaxEntries == 0 {
 		limits = DefaultLimits
 	}
 	return &GoPPTXReader{limits: limits, parser: "go-pptx", version: GoPPTXVersion}
@@ -137,7 +151,11 @@ func (g *GoPPTXReader) InspectNamed(ctx context.Context, r io.ReaderAt, size int
 		r = bytes.NewReader(normalized)
 		size = int64(len(normalized))
 	}
-	p, err := pptx.OpenReader(r, size)
+	// 显式传入资源预算（ADR-100）：条目上限由 ppts 自己的配置决定，
+	// 不依赖 go-pptx 默认值的漂移；其余字段取库基线。
+	budget := pptx.DefaultBudget()
+	budget.MaxEntries = g.limits.maxEntries()
+	p, err := pptx.OpenReader(r, size, pptx.WithBudget(budget))
 	if err != nil {
 		return nil, classifyOpenError(err)
 	}
@@ -155,7 +173,8 @@ func (g *GoPPTXReader) InspectNamed(ctx context.Context, r io.ReaderAt, size int
 		}
 	}
 	// go-pptx v2.6 起 SlideSize 走关系发现主 Part，能覆盖主 Part 非标准命名
-	// 与经转码的 UTF-16 presentation.xml；缺失时返回默认 16:9。
+	// 与经转码的 UTF-16 presentation.xml；缺失时按 OOXML 缺省 4:3（go-pptx
+	// v2.6.2 起；Validate 的 PRES_SLDSZ_MISSING 告警会进入诊断）。
 	if sz, szErr := p.SlideSize(); szErr != nil {
 		doc.Diagnostics = append(doc.Diagnostics, "IR_SLDSZ_READ: "+szErr.Error())
 	} else if sz.Width > 0 && sz.Height > 0 {
@@ -163,7 +182,7 @@ func (g *GoPPTXReader) InspectNamed(ctx context.Context, r io.ReaderAt, size int
 	} else {
 		doc.Diagnostics = append(doc.Diagnostics, "IR_SLDSZ_MISSING")
 	}
-	// 兼容性诊断（ADR-098，均为 Warning，不阻断打开）：把 go-pptx Validate 的结果
+	// 兼容性诊断（ADR-098/099/100，均为 Warning，不阻断打开）：把 go-pptx Validate 的结果
 	// 写入 Document.Diagnostics 供排查，上限截断避免大包把诊断清单撑爆。
 	doc.Diagnostics = append(doc.Diagnostics, collectValidateDiagnostics(ctx, p)...)
 	return doc, nil
@@ -183,7 +202,7 @@ func collectValidateDiagnostics(ctx context.Context, p *pptx.Presentation) []str
 		if d.Severity != pptx.SeverityWarning {
 			continue
 		}
-		line := "OPC " + d.Code
+		line := d.Code
 		if d.Part != "" {
 			line += " " + d.Part
 		}
@@ -596,7 +615,12 @@ func classifyOpenError(err error) error {
 	base := error(ErrMalformedPackage)
 	switch {
 	case errors.Is(err, pptx.ErrLimitExceeded) || strings.Contains(lower, "budget") || strings.Contains(lower, "limit exceeded"):
-		code, message = CodeTooLarge, "文件内部结构过大，超过解析预算限制"
+		base = ErrTooLarge
+		if strings.Contains(lower, "entries") {
+			code, message = CodeTooLarge, "文件内部条目数超过解析预算上限，可在服务端调整 PPTS_PARSE_MAX_ENTRIES 后重试"
+		} else {
+			code, message = CodeTooLarge, "文件内部结构过大，超过解析预算限制"
+		}
 	case strings.Contains(lower, "is encrypted") || strings.Contains(lower, "password-protected zip"):
 		code, message, base = CodeEncrypted, "文件已加密（ZIP 密码保护），请在 PowerPoint 中解除密码或重新导出后再上传", ErrUnsupportedFormat
 	case errors.Is(err, pptx.ErrUnsupportedFormat):

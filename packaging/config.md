@@ -64,6 +64,7 @@
 | `PPTS_MAX_EXPORT_DURATION_MINUTES` | int | `60` | `60` | 单工程成品时长上限（分钟）。0 不限。超限在写出产物前失败。 |
 | `PPTS_MAX_PARSE_PAGES` | int | `100` | `100` | 单个 PPT 的页数上限。非正数退回 100。 |
 | `PPTS_MAX_UPLOAD_BYTES` | int64 | `104857600` | `104857600` | 上传与解析共用的文件上限，缺省 100 MiB。大于此值的文件前端会拒绝，解析也会拒绝。调大后浏览器里的 100 MB 提示仍是前端常量，需要一并改。 |
+| `PPTS_PARSE_MAX_ENTRIES` | int | `20000` | `20000` | 单个 PPTX 包内 ZIP 条目数上限（含目录条目），显式传给 go-pptx 资源预算。非正数退回 20000。 |
 | `PPTS_PRICE_BOOK` | string | `（空）` | （空） | 定价表 JSON。留空使用内置占位价。非法 JSON 拒绝加载定价。 |
 | `PPTS_DEBUG_VARS_PUBLIC` | bool | `false` | `false` | 允许匿名读 /debug/vars。该端点会带出启动命令行，只用于本机。 |
 | `PPTS_METRICS_TENANT_LABELS` | bool | `false` | `false` | 指标是否带租户标签。默认关，避免高基数。 |

@@ -722,7 +722,11 @@ func parseLimits() project.Limits {
 	if pages <= 0 {
 		pages = 100
 	}
-	return project.Limits{MaxPages: pages, MaxBytes: app.UploadLimit()}
+	entries := config.Int("PPTS_PARSE_MAX_ENTRIES", project.DefaultParseMaxEntries)
+	if entries <= 0 {
+		entries = project.DefaultParseMaxEntries
+	}
+	return project.Limits{MaxPages: pages, MaxBytes: app.UploadLimit(), MaxEntries: entries}
 }
 
 func animationMinutesKind(job *pipeline.Job) usage.Kind {

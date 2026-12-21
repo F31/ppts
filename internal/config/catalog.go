@@ -136,6 +136,8 @@ var catalog = []Spec{
 		Note: "上传与解析共用的文件上限，缺省 100 MiB。大于此值的文件前端会拒绝，解析也会拒绝。调大后浏览器里的 100 MB 提示仍是前端常量，需要一并改。"},
 	{Key: "PPTS_MAX_PARSE_PAGES", Kind: KindInt, Category: "quota", DefaultText: "100", Install: true,
 		Note: "单个 PPT 的页数上限。非正数退回 100。"},
+	{Key: "PPTS_PARSE_MAX_ENTRIES", Kind: KindInt, Category: "quota", DefaultText: "20000", Install: true,
+		Note: "单个 PPTX 包内 ZIP 条目数上限（含目录条目），显式传给 go-pptx 资源预算。非正数退回 20000。"},
 	{Key: "PPTS_PRICE_BOOK", Kind: KindString, Category: "quota", Install: true, ExampleSet: true,
 		Note: "定价表 JSON。留空使用内置占位价。非法 JSON 拒绝加载定价。"},
 
