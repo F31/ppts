@@ -8,6 +8,9 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"unicode/utf8"
+
+	"golang.org/x/text/encoding/simplifiedchinese"
 )
 
 // readTestDeck 返回 buildTestDeck 生成的干净 PPTX 字节。
@@ -222,5 +225,51 @@ func TestNormalizePackageRejectsOversizedRewrite(t *testing.T) {
 	data := buildEntryZip(t, map[string][]byte{`ppt\a.xml`: bytes.Repeat([]byte("a"), 1024)}, []string{`ppt\a.xml`})
 	if _, err := NormalizePackage(data, 100); !errors.Is(err, ErrTooLarge) {
 		t.Fatalf("err = %v, want ErrTooLarge", err)
+	}
+}
+
+// TestNormalizePackageDecodesGBKEntryName：中文 Windows 打包工具写出的
+// GBK/GB18030 条目名被解码为 UTF-8 并重写（置 UTF-8 标志位），LibreOffice
+// 才能按关系目标名找到部件；无法解码的非法字节仍拒绝。
+func TestNormalizePackageDecodesGBKEntryName(t *testing.T) {
+	clean := readTestDeck(t)
+	gbk, err := simplifiedchinese.GBK.NewEncoder().Bytes([]byte("ppt/中文/备注.xml"))
+	if err != nil {
+		t.Fatalf("encode GBK: %v", err)
+	}
+	dirty := addZipEntries(t, clean, string(gbk))
+	fixed, err := NormalizePackage(dirty, 0)
+	if err != nil {
+		t.Fatalf("NormalizePackage: %v", err)
+	}
+	if fixed == nil {
+		t.Fatal("GBK entry name should trigger rewrite")
+	}
+	zr, err := zip.NewReader(bytes.NewReader(fixed), int64(len(fixed)))
+	if err != nil {
+		t.Fatalf("read fixed zip: %v", err)
+	}
+	found := false
+	for _, f := range zr.File {
+		if !utf8.ValidString(f.Name) {
+			t.Errorf("fixed zip still has non-UTF-8 entry %q", f.Name)
+		}
+		if f.Name == "ppt/中文/备注.xml" {
+			found = true
+			if f.Flags&0x800 == 0 {
+				t.Errorf("decoded entry %q missing UTF-8 flag (flags=%#x)", f.Name, f.Flags)
+			}
+		}
+		if f.Flags&0x8 != 0 {
+			t.Errorf("entry %q has data descriptor flag", f.Name)
+		}
+	}
+	if !found {
+		t.Fatal("decoded GBK entry ppt/中文/备注.xml not found in normalized zip")
+	}
+
+	bad := addZipEntries(t, clean, "ppt/\xff\xfe.xml")
+	if _, err := NormalizePackage(bad, 0); !errors.Is(err, ErrMalformedPackage) {
+		t.Fatalf("undecodable entry name err = %v, want ErrMalformedPackage", err)
 	}
 }

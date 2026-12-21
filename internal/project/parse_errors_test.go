@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
+
+	pptx "github.com/F31/go-pptx/v2/pptx"
 )
 
 // TestInspectClassifiesContainerErrors 钉住入口嗅探的原因码与可读提示：
@@ -61,6 +64,19 @@ func TestInspectClassifiesLimits(t *testing.T) {
 	assertParseCode(t, err, CodeTooManyPages, ErrTooLarge)
 	if !strings.Contains(err.Error(), "共 1 页") || !strings.Contains(err.Error(), "上限 0 页") {
 		t.Fatalf("too_many_pages message should carry actual and limit, got %q", err.Error())
+	}
+}
+
+// TestClassifyEncryptedZipEntry：v2.6.1 起 ZIP 加密条目由 Open 直接以
+// ErrUnsupportedFormat 报出（可读提示含 encrypted），这里归类为 encrypted
+// 原因码而非泛化的 unsupported_format。
+func TestClassifyEncryptedZipEntry(t *testing.T) {
+	raw := fmt.Errorf("%w: zip entry %q is encrypted; password-protected zip packages are not supported",
+		pptx.ErrUnsupportedFormat, "ppt/presentation.xml")
+	err := classifyOpenError(raw)
+	assertParseCode(t, err, CodeEncrypted, ErrUnsupportedFormat)
+	if !strings.Contains(err.Error(), "ZIP 密码保护") {
+		t.Fatalf("message = %q, want readable encrypted hint", err.Error())
 	}
 }
 

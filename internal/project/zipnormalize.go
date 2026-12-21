@@ -9,6 +9,9 @@ import (
 	"hash/crc32"
 	"io"
 	"strings"
+	"unicode/utf8"
+
+	"golang.org/x/text/encoding/simplifiedchinese"
 )
 
 // ErrMalformedPackage 表示 PPTX 包结构本身不可信（路径穿越、重名条目等），
@@ -25,7 +28,8 @@ const maxNormalizedEntries = 20000
 // go-pptx 的 OPC 校验会因单个反斜杠条目拒绝整包（backslash in entry name），
 // 即使这些目录条目并不承载任何 Part 数据、PowerPoint 与 LibreOffice 都能正常打开。
 //
-// 触发条件：存在含反斜杠的条目名。无需重写时返回 (nil, nil)，调用方沿用原字节；
+// 触发条件：存在含反斜杠的条目名，或条目名不是合法 UTF-8（中文 Windows
+// 打包工具写出的 GBK/GB18030 字节，golang.org/x/text 解码回退）。无需重写时返回 (nil, nil)，调用方沿用原字节；
 // 需要重写时返回一份新包：
 //   - 条目名中的 "\" 替换为 "/"；
 //   - 目录条目（以 "/" 结尾）丢弃——目录条目不是 Part，不承载数据；
@@ -57,7 +61,7 @@ func normalizePackageReader(r io.ReaderAt, size int64, maxBytes int64) ([]byte, 
 func rewriteZipIfNeeded(zr *zip.Reader, maxBytes int64) ([]byte, error) {
 	needsRewrite := false
 	for _, f := range zr.File {
-		if strings.Contains(f.Name, `\`) {
+		if strings.Contains(f.Name, `\`) || !utf8.ValidString(f.Name) {
 			needsRewrite = true
 			break
 		}
@@ -77,7 +81,18 @@ func rewriteZipIfNeeded(zr *zip.Reader, maxBytes int64) ([]byte, error) {
 	seen := make(map[string]struct{}, len(zr.File))
 	remaining := maxBytes
 	for _, f := range zr.File {
-		name, err := normalizeEntryName(f.Name)
+		rawName := f.Name
+		if !utf8.ValidString(rawName) {
+			// 非 UTF-8 条目名（GBK/GB18030）：解码为 UTF-8 后再规范化，使
+			// LibreOffice 能按关系里的 UTF-8 目标名找到部件（往返校验拒绝乱码）。
+			decoded, ok := decodeGBKEntryName(rawName)
+			if !ok {
+				_ = zw.Close()
+				return nil, fmt.Errorf("%w: entry name is not valid UTF-8 and not decodable as GBK/GB18030 (%q)", ErrMalformedPackage, rawName)
+			}
+			rawName = decoded
+		}
+		name, err := normalizeEntryName(rawName)
 		if err != nil {
 			_ = zw.Close()
 			return nil, err
@@ -138,10 +153,14 @@ func rewriteZipIfNeeded(zr *zip.Reader, maxBytes int64) ([]byte, error) {
 			}
 			payload = cb.Bytes()
 		}
+		flags := f.Flags &^ 0x8 // 清除 data descriptor 位；其余（如 UTF-8 位）沿用
+		if !isASCII(name) {
+			flags |= 0x800 // 解码后的非 ASCII 名是 UTF-8，需显式置 UTF-8 标志位
+		}
 		hdr := &zip.FileHeader{
 			Name:               name,
 			Method:             method,
-			Flags:              f.Flags &^ 0x8, // 清除 data descriptor 位；其余（如 UTF-8 位）沿用
+			Flags:              flags,
 			CRC32:              crc32.ChecksumIEEE(raw),
 			CompressedSize64:   uint64(len(payload)),
 			UncompressedSize64: uint64(len(raw)),
@@ -165,6 +184,30 @@ func rewriteZipIfNeeded(zr *zip.Reader, maxBytes int64) ([]byte, error) {
 		return nil, fmt.Errorf("%w: close normalized zip: %v", ErrMalformedPackage, err)
 	}
 	return out.Bytes(), nil
+}
+
+// decodeGBKEntryName 对非法 UTF-8 条目名按 GB18030（覆盖 GBK/GB2312/CP936）
+// 解码，要求能无损回编码为原字节；失败返回 false。
+func decodeGBKEntryName(name string) (string, bool) {
+	out, err := simplifiedchinese.GB18030.NewDecoder().Bytes([]byte(name))
+	if err != nil || len(out) == 0 || !utf8.Valid(out) {
+		return "", false
+	}
+	back, err := simplifiedchinese.GB18030.NewEncoder().Bytes(out)
+	if err != nil || !bytes.Equal(back, []byte(name)) {
+		return "", false
+	}
+	return string(out), true
+}
+
+// isASCII 报告字符串是否全部为 ASCII 字节。
+func isASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
 }
 
 // normalizeEntryName 规范化单个条目名：反斜杠转 "/" 后按 OPC 的保守子集校验。

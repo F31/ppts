@@ -13,7 +13,7 @@ import (
 
 // GoPPTXVersion 是本二进制链接的 go-pptx 版本，写入每次解析结果。
 // internal/project 的测试会对照 go.mod 的 require，升库时这里必须一起改。
-const GoPPTXVersion = "v2.6.0"
+const GoPPTXVersion = "v2.6.1"
 
 // 解析失败原因码（稳定字符串，写入 pipeline.JobError.Code 供界面与排障使用）。
 const (
@@ -597,6 +597,8 @@ func classifyOpenError(err error) error {
 	switch {
 	case errors.Is(err, pptx.ErrLimitExceeded) || strings.Contains(lower, "budget") || strings.Contains(lower, "limit exceeded"):
 		code, message = CodeTooLarge, "文件内部结构过大，超过解析预算限制"
+	case strings.Contains(lower, "is encrypted") || strings.Contains(lower, "password-protected zip"):
+		code, message, base = CodeEncrypted, "文件已加密（ZIP 密码保护），请在 PowerPoint 中解除密码或重新导出后再上传", ErrUnsupportedFormat
 	case errors.Is(err, pptx.ErrUnsupportedFormat):
 		code, message, base = CodeUnsupported, "文件类型不受支持", ErrUnsupportedFormat
 	case strings.Contains(lower, "incomplete zip archive"):

@@ -1,5 +1,17 @@
 # 变更说明
 
+## v0.6.24
+
+升级到 go-pptx v2.6.1（ADR-099）：Strict OOXML 只读导入、GBK 条目名回退、ZIP 加密条目原因码。
+
+### 新增与变化
+
+- **依赖升级**：`go.mod` 固定 `github.com/F31/go-pptx/v2 v2.6.1`，`GoPPTXVersion = "v2.6.1"`。
+- **Strict OOXML 只读导入**：PowerPoint「严格开放 XML 演示文稿」可由 go-pptx 只读打开与解析（命名空间/关系类型归一为 Transitional）；`Validate` 的 `OPC_STRICT_OOXML` Warning 进入 `Document.Diagnostics`。pptx 写回（如导出路径）不适用于 Strict 源包。
+- **非 UTF-8 ZIP 条目名**：go-pptx 侧按 GBK/GB18030 解码回退（带无损往返校验）；ppts 的 `NormalizePackage` 同步把 GBK 条目名解码为 UTF-8 并置 UTF-8 标志位后重写，确保 LibreOffice 渲染能按关系目标找到部件；无法解码的非法字节仍拒绝。
+- **加密 ZIP 条目原因码**：ZIP 条目加密标志位（bit 0）由 go-pptx 显式报 `ErrUnsupportedFormat`，ppts 归类为 `encrypted` 原因码并提示「ZIP 密码保护」。
+- **测试**：新增 `TestClassifyEncryptedZipEntry`、`TestNormalizePackageDecodesGBKEntryName`。
+
 ## v0.6.23
 
 升级到 go-pptx v2.6.0，补齐 PPTX 入口错误分类、页尺寸读取与导入边界配置化。
