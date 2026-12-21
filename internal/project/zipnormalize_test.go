@@ -8,8 +8,6 @@ import (
 	"io"
 	"strings"
 	"testing"
-
-	pptx "github.com/F31/go-pptx/v2/pptx"
 )
 
 // readTestDeck 返回 buildTestDeck 生成的干净 PPTX 字节。
@@ -67,13 +65,11 @@ func TestGoPPTXReaderAcceptsBackslashDirectoryEntries(t *testing.T) {
 	}
 
 	// 复现线上样本：文件条目全为正斜杠，目录条目写成 `ppt\slides/` 这类反斜杠形式。
+	//
+	// 注：go-pptx v2.5.1（ADR-097）起读取侧已自行容忍反斜杠条目名，不再保证
+	// 原始包被拒绝；这里不再断言旧行为。NormalizePackage 仍需把包改写为
+	// 规范形式——LibreOffice 直接消费原始字节，不接受反斜杠目录条目。
 	dirty := addZipEntries(t, clean, `ppt\slides/`, `ppt\slides\media/`, `ppt\_rels/`)
-	if p, err := pptx.OpenReader(bytes.NewReader(dirty), int64(len(dirty))); err == nil {
-		p.Close()
-		t.Fatal("strict OPC reader should reject the dirty deck")
-	} else if !strings.Contains(err.Error(), "backslash") {
-		t.Fatalf("unexpected strict reader error: %v", err)
-	}
 
 	fixed, err := NormalizePackage(dirty, 0)
 	if err != nil {
