@@ -101,6 +101,10 @@ func TestGoPPTXReaderAcceptsBackslashDirectoryEntries(t *testing.T) {
 		if strings.HasSuffix(f.Name, "/") {
 			t.Errorf("fixed zip should drop directory entry %q", f.Name)
 		}
+		// data descriptor（0x8）会让 LibreOffice 拒绝整个包：解析成功但页面渲染全失败。
+		if f.Flags&0x8 != 0 {
+			t.Errorf("fixed entry %q uses a data descriptor; LibreOffice rejects such packages", f.Name)
+		}
 	}
 }
 

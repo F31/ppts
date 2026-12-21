@@ -1,5 +1,14 @@
 # 变更说明
 
+## v0.6.22
+
+修复 v0.6.21 中规范化重写包导致页面渲染失败的问题：go-pptx 可以解析，LibreOffice 却拒绝加载（`source file could not be loaded`）。
+
+### 新增与变化
+
+- `NormalizePackage` 重写 ZIP 条目改用 `zip.Writer.CreateRaw`：自行按原条目方法压缩（Store / Deflate），预填 CRC32、压缩与解压大小，并清除通用标志位 0x8（data descriptor）。`CreateHeader` 会强制给所有非目录条目写 data descriptor，而 LibreOffice 的 ZIP 读取器不接受这类包——此前表现为解析 16 页成功、页面渲染步骤失败。
+- 回归测试补断言：重写后的条目不得带 data descriptor 标志位。
+
 ## v0.6.21
 
 修复导入部分真实世界 PPTX 时提示处理失败的问题：文件本身完整可打开，但 ZIP 目录条目名使用了反斜杠，被严格的 OPC 校验整包拒绝。

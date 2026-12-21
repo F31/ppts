@@ -3,8 +3,10 @@ package project
 import (
 	"archive/zip"
 	"bytes"
+	"compress/flate"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"io"
 	"strings"
 )
@@ -97,26 +99,67 @@ func rewriteZipIfNeeded(zr *zip.Reader, maxBytes int64) ([]byte, error) {
 			_ = zw.Close()
 			return nil, fmt.Errorf("%w: open %q: %v", ErrMalformedPackage, f.Name, err)
 		}
-		hdr := &zip.FileHeader{Name: name, Method: f.Method, Modified: f.Modified}
-		w, err := zw.CreateHeader(hdr)
-		if err != nil {
-			_ = rc.Close()
-			_ = zw.Close()
-			return nil, fmt.Errorf("%w: write %q: %v", ErrMalformedPackage, name, err)
-		}
-		// 头部声明的大小可能撒谎，复制时按实际字节再计一次。
+		// 头部声明的大小可能撒谎，按实际解压字节再计一次。
 		lr := &io.LimitedReader{R: rc, N: remaining + 1}
-		n, copyErr := io.Copy(w, lr)
+		raw, readErr := io.ReadAll(lr)
 		_ = rc.Close()
-		if n > remaining {
+		if int64(len(raw)) > remaining {
 			_ = zw.Close()
 			return nil, ErrTooLarge
 		}
-		if copyErr != nil {
+		if readErr != nil {
 			_ = zw.Close()
-			return nil, fmt.Errorf("%w: copy %q: %v", ErrMalformedPackage, name, copyErr)
+			return nil, fmt.Errorf("%w: read %q: %v", ErrMalformedPackage, f.Name, readErr)
 		}
-		remaining -= n
+		remaining -= int64(len(raw))
+
+		// 必须用 CreateRaw 预填大小与 CRC：CreateHeader 一律给非目录条目加 data descriptor
+		// （标志位 0x8），而 LibreOffice 的 ZIP 读取器不接受这种包（source file could not be loaded），
+		// 解析能过、页面渲染却全失败。这里自行压缩并写确定的头部，与常见 ZIP 工具产出一致。
+		method := f.Method
+		if method != zip.Store && method != zip.Deflate {
+			method = zip.Deflate
+		}
+		payload := raw
+		if method == zip.Deflate {
+			var cb bytes.Buffer
+			fw, err := flate.NewWriter(&cb, flate.DefaultCompression)
+			if err != nil {
+				_ = zw.Close()
+				return nil, fmt.Errorf("%w: init compressor for %q: %v", ErrMalformedPackage, name, err)
+			}
+			if _, err := fw.Write(raw); err != nil {
+				_ = zw.Close()
+				return nil, fmt.Errorf("%w: compress %q: %v", ErrMalformedPackage, name, err)
+			}
+			if err := fw.Close(); err != nil {
+				_ = zw.Close()
+				return nil, fmt.Errorf("%w: compress %q: %v", ErrMalformedPackage, name, err)
+			}
+			payload = cb.Bytes()
+		}
+		hdr := &zip.FileHeader{
+			Name:               name,
+			Method:             method,
+			Flags:              f.Flags &^ 0x8, // 清除 data descriptor 位；其余（如 UTF-8 位）沿用
+			CRC32:              crc32.ChecksumIEEE(raw),
+			CompressedSize64:   uint64(len(payload)),
+			UncompressedSize64: uint64(len(raw)),
+			CreatorVersion:     20,
+			ReaderVersion:      20,
+		}
+		if !f.Modified.IsZero() {
+			hdr.SetModTime(f.Modified)
+		}
+		w, err := zw.CreateRaw(hdr)
+		if err != nil {
+			_ = zw.Close()
+			return nil, fmt.Errorf("%w: write header %q: %v", ErrMalformedPackage, name, err)
+		}
+		if _, err := w.Write(payload); err != nil {
+			_ = zw.Close()
+			return nil, fmt.Errorf("%w: write %q: %v", ErrMalformedPackage, name, err)
+		}
 	}
 	if err := zw.Close(); err != nil {
 		return nil, fmt.Errorf("%w: close normalized zip: %v", ErrMalformedPackage, err)
