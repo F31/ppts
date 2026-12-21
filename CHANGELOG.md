@@ -1,5 +1,16 @@
 # 变更说明
 
+## v0.6.21
+
+修复导入部分真实世界 PPTX 时提示处理失败的问题：文件本身完整可打开，但 ZIP 目录条目名使用了反斜杠，被严格的 OPC 校验整包拒绝。
+
+### 新增与变化
+
+- 新增 `project.NormalizePackage`（及 `normalizePackageReader`）：仅在检测到条目名含反斜杠时重写 ZIP 包，把 `\` 统一为 `/` 并丢弃不承载数据的目录条目；正常包零拷贝、零额外开销。
+- 规范化只做分隔符替换，不折叠路径：绝对路径、空段、`.`/`..` 段、盘符段、规范化后重名或累计解压超限一律拒绝（新增 `ErrMalformedPackage`，超限沿用 `ErrTooLarge`），不静默覆盖或丢弃可疑条目。
+- 解析与渲染共用同一份规范化包：`GoPPTXReader.Inspect`、`ParseHandler.Handle`、带音频 PPTX 导出写回（`renderAudioPPTX`）与动画 300DPI 重渲（`rerenderHiResPages`）均先规范化再交给 go-pptx / 渲染器。
+- 补充 `internal/project/zipnormalize_test.go` 与 `internal/app/ingest_zipnormalize_test.go` 回归测试（含原文件复现、内容保留、不安全条目拒绝与超限保护）。
+
 ## v0.6.20
 
 修复录音后自动识别失败时提示过于笼统、无法定位 ASR 网关配置问题的情况，并对线上 ASR 网关密钥做同步修复。

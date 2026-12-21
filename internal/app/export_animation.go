@@ -11,6 +11,7 @@ import (
 	"github.com/F31/ppts/internal/design"
 	sliderenderer "github.com/F31/ppts/internal/integrations/render"
 	"github.com/F31/ppts/internal/pipeline"
+	"github.com/F31/ppts/internal/project"
 	"github.com/F31/ppts/internal/render"
 	"github.com/F31/ppts/internal/share"
 )
@@ -410,6 +411,14 @@ func (h *ExportHandler) rerenderHiResPages(ctx context.Context, job *pipeline.Jo
 			h.logger.Warn("export: 300dpi re-render skipped: read source pptx failed", "error", err)
 		}
 		return
+	}
+	if normalized, nerr := project.NormalizePackage(src, project.DefaultLimits.MaxBytes); nerr != nil {
+		if h.logger != nil {
+			h.logger.Warn("export: 300dpi re-render skipped: normalize source pptx failed", "error", nerr)
+		}
+		return
+	} else if normalized != nil {
+		src = normalized
 	}
 	result, err := h.slideRenderer.Render(ctx, bytes.NewReader(src), int64(len(src)), sliderenderer.RenderOptions{DPI: 300})
 	if err != nil {

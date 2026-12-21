@@ -1,6 +1,7 @@
 package project
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -55,6 +56,16 @@ func NewGoPPTXReader(limits Limits) *GoPPTXReader {
 func (g *GoPPTXReader) Inspect(ctx context.Context, r io.ReaderAt, size int64) (*Document, error) {
 	if size > g.limits.MaxBytes {
 		return nil, ErrTooLarge
+	}
+	// 真实世界 PPTX 的 ZIP 目录条目可能带反斜杠（如 `ppt\slides/`），严格 OPC 校验会拒整包。
+	// 仅在检测到这类条目时重写为规范包；正常包零拷贝、零额外开销。
+	normalized, err := normalizePackageReader(r, size, g.limits.MaxBytes)
+	if err != nil {
+		return nil, err
+	}
+	if normalized != nil {
+		r = bytes.NewReader(normalized)
+		size = int64(len(normalized))
 	}
 	p, err := pptx.OpenReader(r, size)
 	if err != nil {

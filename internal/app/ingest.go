@@ -109,6 +109,15 @@ func (h *ParseHandler) Handle(ctx context.Context, job *pipeline.Job) error {
 	if err != nil {
 		return err
 	}
+	// 解析与渲染共用同一份规范化后的包：含反斜杠目录条目的真实世界 PPTX
+	// 既不挡在 OPC 校验外，也不把不合规结构原样交给渲染器。
+	normalized, err := project.NormalizePackage(data, project.DefaultLimits.MaxBytes)
+	if err != nil {
+		return err
+	}
+	if normalized != nil {
+		data = normalized
+	}
 	doc, err := h.reader.Inspect(ctx, bytes.NewReader(data), int64(len(data)))
 	if err != nil {
 		return err

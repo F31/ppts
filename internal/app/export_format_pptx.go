@@ -11,6 +11,7 @@ import (
 	"github.com/F31/ppts/internal/integrations"
 	"github.com/F31/ppts/internal/media"
 	"github.com/F31/ppts/internal/pipeline"
+	"github.com/F31/ppts/internal/project"
 )
 
 // renderAudioPPTX 在源 PPTX 副本上按页嵌入音频并设置自动切页。
@@ -36,6 +37,12 @@ func (h *ExportHandler) renderAudioPPTX(ctx context.Context, job *pipeline.Job, 
 	src, err := h.readTenantObject(ctx, job.TenantID, rev.ObjectKey)
 	if err != nil {
 		return nil, fmt.Errorf("export job: read source pptx: %w", err)
+	}
+	// go-pptx 的严格 OPC 校验不接受反斜杠目录条目；与导入解析同一套规范化后再写旁白。
+	if normalized, err := project.NormalizePackage(src, project.DefaultLimits.MaxBytes); err != nil {
+		return nil, fmt.Errorf("export job: normalize source pptx: %w", err)
+	} else if normalized != nil {
+		src = normalized
 	}
 	clips := map[string][]byte{}
 	for _, slide := range bundle.Timeline.Slides {
