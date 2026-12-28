@@ -17,15 +17,20 @@ export function useSlideNotes(identity: ClientIdentity, projectId: string, t: Tr
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const loadSeq = useRef(0);
 
   const load = useCallback(
     async (sid: string, revNo: number) => {
+      const seq = ++loadSeq.current;
       setError('');
       try {
         const notes = await getSlideNotes(identity, projectId, sid, revNo);
+        // 快速连点切页时旧请求晚返回不得覆盖新页备注或把 slideID 回写成旧页。
+        if (seq !== loadSeq.current) return;
         setText(notes ?? '');
         setSlideID(sid);
       } catch (err) {
+        if (seq !== loadSeq.current) return;
         setError(err instanceof Error ? err.message : '');
       }
     },

@@ -156,7 +156,7 @@ export function ProjectEditor({
     new URLSearchParams(window.location.search).get('mode') === 'preview' ? 'preview' : 'edit'
   );
   const [stageZoom, setStageZoom] = useState(100);
-  const [notesOpen, setNotesOpen] = useState(false);
+  const [notesOpen, setNotesOpen] = useState(true);
   const [realScripts, setRealScripts] = useState<Record<string, ScriptRevision>>({});
   // scriptsLoaded：已有讲稿是否已加载完成。用于避免加载窗口内误判"该页没有讲稿"而自动补建。
   const [scriptsLoaded, setScriptsLoaded] = useState(false);
@@ -2444,18 +2444,24 @@ export function ProjectEditor({
           </div>
 
           {notesOpen && slidesState.mode === 'real' && activeSlideID && (
-            <section className="ws-notes-pop" aria-label={t('editor.notesAria')}>
-              <header>
-                <span>{t('editor.notesEyebrow')}</span>
-                <span>{notesSaving ? t('common.saving') : ''}</span>
+            <section className="ws-notes-panel" aria-label={t('editor.notesAria')}>
+              <header className="ws-notes-panel-head">
+                <span className="ws-notes-panel-title">
+                  {t('editor.notesEyebrow')}
+                  <small>{t('editor.pageOfLabel', { current: activeIndex >= 0 ? activeIndex + 1 : 0, total: pageCount })}</small>
+                </span>
+                <span className="ws-notes-panel-status">{notesSaving ? t('common.saving') : ''}</span>
               </header>
-<textarea
+              <textarea
                 className="notes-textarea"
-                value={slideNotesText}
+                value={notesSlideID === activeSlideID ? slideNotesText : ''}
+                readOnly={notesSlideID !== activeSlideID}
                 onChange={(e) => setSlideNotesText(e.currentTarget.value)}
-                onBlur={() => scheduleSaveNotes(slideNotesText, activeSlideID, initRevisionNo ?? currentRevision)}
+                onBlur={() => {
+                  if (notesSlideID === activeSlideID) scheduleSaveNotes(slideNotesText, activeSlideID, initRevisionNo ?? currentRevision);
+                }}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.nativeEvent.isComposing) {
+                  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.nativeEvent.isComposing && notesSlideID === activeSlideID) {
                     e.preventDefault();
                     scheduleSaveNotes(slideNotesText, activeSlideID, initRevisionNo ?? currentRevision);
                   }
