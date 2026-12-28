@@ -1,6 +1,7 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { useI18n } from './i18n';
+import { Icon } from './components/Icon';
 import type { FocusSuggestion, FocusTarget, PronunciationRule, ScriptMode, ScriptRevision, ScriptSegment, SegmentFocus } from './types';
 import type { RewriteAction } from './api';
 import { segmentReviewReason, summarizeAnchors } from './sourceAnchors';
@@ -60,8 +61,6 @@ export type ScriptEditorHandle = {
 
 type Props = {
   script: ScriptRevision;
-  // slideTitle：展示给用户看的页标题，来自左侧缩略图/页清单；不要暴露内部 slideId。
-  slideTitle?: string;
   onChange: (script: ScriptRevision) => void;
   // commit：把指定页（slideId）的讲稿提交到服务端。**必须支持提交非当前显示页** ——
   // 提交在途时用户可能已切到别的页，原页在途期间的编辑仍须能落库（R-13）。
@@ -144,7 +143,7 @@ const SAVE_DEBOUNCE_MS = 700;
 const SAVE_RETRY_MS = 300;
 
 export const ScriptEditor = forwardRef<ScriptEditorHandle, Props>(function ScriptEditor(
-  { script, slideTitle, onChange, commit, onCommitError, onStatusChange, canEdit = true, onEdited, onRegenerateScript, scriptBusy, scriptStatusText, scriptError, onRegenerateVoice, voiceBusy, voiceProgress = -1, voiceStatusText, voiceNeedsUpdate, onRewriteText, onRewriteError, onCompareScript, onAddToDictionary, pronunciationRules = [], onNeedPronunciationRules, onEditDictionary, onRemoveDictionary, focusTargets, focusTargetsNote, focusTargetsStatus = 'ready', focusSuggestions, focusSuggestionsStatus = 'idle', focusSuggestionsBand = '', focusSuggestionsError, onNeedFocusSuggestions, segmentStartUs },
+  { script, onChange, commit, onCommitError, onStatusChange, canEdit = true, onEdited, onRegenerateScript, scriptBusy, scriptStatusText, scriptError, onRegenerateVoice, voiceBusy, voiceProgress = -1, voiceStatusText, voiceNeedsUpdate, onRewriteText, onRewriteError, onCompareScript, onAddToDictionary, pronunciationRules = [], onNeedPronunciationRules, onEditDictionary, onRemoveDictionary, focusTargets, focusTargetsNote, focusTargetsStatus = 'ready', focusSuggestions, focusSuggestionsStatus = 'idle', focusSuggestionsBand = '', focusSuggestionsError, onNeedFocusSuggestions, segmentStartUs },
   ref
 ) {
   const { t } = useI18n();
@@ -172,6 +171,7 @@ export const ScriptEditor = forwardRef<ScriptEditorHandle, Props>(function Scrip
   const [rewriteNote, setRewriteNote] = useState<string | null>(null);
   // M4 ⑤ 读音调整 popover 状态。
   const [popoverOpen, setPopoverOpen] = useState(false);
+  const [toolsOpen, setToolsOpen] = useState(false);
   const popoverRef = useRef<HTMLDivElement | null>(null);
   const [popoverTarget, setPopoverTarget] = useState<{ segmentId: string; start: number; end: number } | null>(null);
   const [pronounceNotice, setPronounceNotice] = useState<string | null>(null);
@@ -845,33 +845,30 @@ export const ScriptEditor = forwardRef<ScriptEditorHandle, Props>(function Scrip
   const anchorTypes = [...new Set(anchors.map((anchor) => anchorTypeLabel(anchor.kind)))];
 
   return (
-    <section className="editor-card script-editor" aria-label={t('script.aria')} onKeyDown={handleEditorKeyDown}>
-      <header>
-        <div>
-          <span className="eyebrow">{t('script.currentSlide')}</span>
-          <h2>{slideTitle || script.slideId}</h2>
-        </div>
-        <div className="script-header-right">
+    <section className="script-editor proto-script-editor" aria-label={t('script.aria')} onKeyDown={handleEditorKeyDown}>
+      <div className="script-meta">
+        <div className="script-meta-left">
+          <span>{t('script.segmentCount', { count: script.segments.length })}</span>
+          <span>·</span>
           <span className={`save-state ${saveState}`}>
-            {saveState === 'saved'
-              ? t('script.saved')
-              : saveState === 'saving'
-                ? t('script.saving')
-                : saveState === 'error'
-                  ? t('script.saveError')
-                  : saveState === 'conflict'
-                    ? t('script.conflict')
-                    : t('script.dirty')}
+            {saveState === 'saved' ? t('script.saved') : saveState === 'saving' ? t('script.saving') : saveState === 'error' ? t('script.saveError') : saveState === 'conflict' ? t('script.conflict') : t('script.dirty')}
           </span>
         </div>
-      </header>
+        <button
+          type="button"
+          className="p-btn p-btn-text script-tools-toggle"
+          data-action="toggle-script-tools"
+          aria-expanded={toolsOpen}
+          onClick={() => setToolsOpen((v) => !v)}
+        >
+          <Icon name="sparkles" size={14} />{t('editor.aiOptimize')}
+        </button>
+      </div>
 
-      {/* B4-M1：只读说明（Viewer/Reviewer 可审阅但不可改稿，服务端 Update 要求 EDITOR）。 */}
       {!canEdit && <p className="perm-hint">{t('script.readOnlyNote')}</p>}
 
-      {/* 段落工具栏：缩短/润色/衔接 → LLM 改写选中/当前段落（串行防突发）并本地落库；
-          发音/停顿 → 插入朗读标记。改写进行中整条禁用，防止重复频繁点击产生重复 LLM 调用。
-          B4-M1：无编辑权限（EDITOR 以下）时整体禁用，避免出现必然 403 的假能力（A22）。 */}
+      {(toolsOpen || selected.size > 0) && (
+        <div className="script-tools-collapse">
       <div className="paragraph-toolbar" role="toolbar" aria-label={t('editor.toolbar')}>
         <button type="button" disabled={!canEdit || !onRewriteText || rewritingRef.current || targetIds().length === 0} onClick={() => { setPopoverOpen(false); handleRewrite('shorten'); }} title={t('editor.shortenHint')}>
           {t('editor.shorten')}
@@ -914,6 +911,8 @@ export const ScriptEditor = forwardRef<ScriptEditorHandle, Props>(function Scrip
           </button>
         )}
       </div>
+        </div>
+      )}
       {pronounceNotice && !popoverOpen && (
         <p className="pronounce-notice">
           {pronounceNotice}
@@ -976,30 +975,37 @@ export const ScriptEditor = forwardRef<ScriptEditorHandle, Props>(function Scrip
         </div>
       )}
 
-      {/* 分段编辑（M3 ②）：每段独立卡片，可勾选、独立状态徽标。 */}
       <div className="segment-list">
         {script.segments.map((segment, index) => {
           const segRewrite = rewritingSegs.has(segment.segmentId);
           const reviewReason = segmentReviewReason(segment);
           return (
-            <article key={segment.segmentId} className={`segment-card ${selected.has(segment.segmentId) ? 'selected' : ''} ${segRewrite ? 'regenerating' : ''}`}>
-              <span className="seg-time-col" aria-hidden="true">{segmentStartUs?.[segment.segmentId] != null ? formatShortClock(segmentStartUs[segment.segmentId]) : String(index + 1).padStart(2, '0')}</span>
-              <div className="seg-card-body">
-              <label className="segment-head">
+            <article
+              key={segment.segmentId}
+              className={`segment-card script-block ${selected.has(segment.segmentId) ? 'selected' : ''} ${segRewrite ? 'regenerating' : ''}`}
+            >
+              <div className="seg-time-col script-time">
+                <span>{segmentStartUs?.[segment.segmentId] != null ? formatShortClock(segmentStartUs[segment.segmentId]) : String(index + 1).padStart(2, '0')}</span>
                 <input
                   type="checkbox"
+                  className="seg-select-check"
                   checked={selected.has(segment.segmentId)}
                   disabled={!canEdit || segRewrite || rewritingRef.current}
+                  aria-label={t('editor.selectSegment', { n: index + 1 })}
                   onChange={() => toggleSelect(segment.segmentId)}
                 />
-                <span className="segment-index">{index + 1}</span>
-                {segRewrite && <span className="seg-badge regen">{t('editor.rewriting')}</span>}
-                {reviewReason && (
-                  <span className="anchor-review-badge" title={t(`script.reviewReason.${reviewReason}`)}>
-                    {t('script.anchorNeedsReview')}
-                  </span>
+              </div>
+              <div className="seg-card-body">
+                {(segRewrite || reviewReason) && (
+                  <div className="seg-inline-badges">
+                    {segRewrite && <span className="seg-badge regen">{t('editor.rewriting')}</span>}
+                    {reviewReason && (
+                      <span className="anchor-review-badge" title={t(`script.reviewReason.${reviewReason}`)}>
+                        {t('script.anchorNeedsReview')}
+                      </span>
+                    )}
+                  </div>
                 )}
-              </label>
               <SegmentRichTextEditor
                 ref={getSegmentRefCallback(segment.segmentId)}
                 segmentId={segment.segmentId}
@@ -1017,8 +1023,6 @@ export const ScriptEditor = forwardRef<ScriptEditorHandle, Props>(function Scrip
                 onCompositionEnd={handleSegmentCompositionEnd}
                 onCompositionCancel={handleSegmentPlainEdit}
               />
-              {/* 「这一段指谁」：只在有候选时才有意义，但**永远**显示当前状态——
-                  已经指着的段落在列表加载失败时也不能看起来像"没指"。 */}
               {(() => {
                 const chosen = focusBySegment[segment.segmentId] ?? null;
                 const hasFocus = Boolean(chosen && chosen.shapeId);
@@ -1133,15 +1137,18 @@ export const ScriptEditor = forwardRef<ScriptEditorHandle, Props>(function Scrip
                   </div>
                 );
               })()}
+
               </div>
             </article>
           );
         })}
       </div>
 
-      {/* 焦点规则建议：只读拉取 + 人工确认。
-          用户不点就什么都不请求，也不在后台静默预填；采纳写的是本地 FocusMap，
-          再由 applyFocusMap 走与手选完全相同的自动保存通道。 */}
+      <div className="focus-note script-focus-note">
+        <span className="focus-icon"><Icon name="sparkles" size={15} /></span>
+        <div className="focus-note-body">
+          <strong>{t('editor.focusNoteTitle')}</strong>
+          <span>{t('editor.focusNoteSummary', { count: Object.values(focusBySegment).filter((f) => Boolean(f && f.shapeId)).length, total: script.segments.length })}</span>
       {onNeedFocusSuggestions && (
         <div className="focus-suggest-bar" role="group" aria-label={t('editor.focusSuggestTitle')}>
           <div className="focus-suggest-actions">
@@ -1187,10 +1194,11 @@ export const ScriptEditor = forwardRef<ScriptEditorHandle, Props>(function Scrip
           )}
         </div>
       )}
+        </div>
+      </div>
 
-      {/* 讲稿随时可编辑、自动保存。
-          操作顺序：先「重新生成讲稿」（选模式），改动后再出现「重新生成语音」。 */}
-      <footer className="review-actions">
+      <footer className="review-actions script-footer-clean">
+        <div className="script-actions">
         <div className="script-regen" ref={modeMenuRef}>
           <div className="script-regen-split">
             <button
@@ -1240,12 +1248,30 @@ export const ScriptEditor = forwardRef<ScriptEditorHandle, Props>(function Scrip
             scriptStatusText && <span className={`script-regen-status${scriptError ? ' error' : ''}`}>{scriptStatusText}</span>
           )}
         </div>
-
-        {/* G2-2：原文与当前讲稿逐句对照。只读查看对 Viewer 也开放，采用按钮由面板按权限禁用。 */}
+          <button
+            type="button"
+            className="button-primary script-voice-go"
+            disabled={!canEdit || voiceBusy || !onRegenerateVoice}
+            onClick={() => onRegenerateVoice?.()}
+          >
+            <Icon name="mic" size={14} />
+            {voiceBusy ? t('editor.voiceGenerating') : voiceNeedsUpdate ? t('editor.regenerateVoice') : t('editor.goVoice')}
+          </button>
+        </div>
+        {voiceBusy && (
+          <div className="voice-progress" role="status" aria-live="polite">
+            <span className="voice-progress-track">
+              <span className="voice-progress-fill" style={{ width: `${voiceProgress >= 0 ? Math.min(100, Math.max(0, voiceProgress)) : 0}%` }} />
+            </span>
+            <span className="voice-progress-text">
+              {voiceStatusText ?? t('editor.voiceProgressRunning')}{voiceProgress >= 0 ? ` ${Math.round(voiceProgress)}%` : '…'}
+            </span>
+          </div>
+        )}
         {onCompareScript && (
           <button
             type="button"
-            className="button-ghost script-compare-open" data-action="compare-script"
+            className="button-ghost script-compare-open p-btn-text-like" data-action="compare-script"
             disabled={scriptBusy}
             onClick={() => onCompareScript()}
             title={t('editor.compareScriptHint')}
@@ -1253,30 +1279,7 @@ export const ScriptEditor = forwardRef<ScriptEditorHandle, Props>(function Scrip
             {t('editor.compareScript')}
           </button>
         )}
-
-        {(voiceNeedsUpdate || voiceBusy) && (
-          <button
-            type="button"
-            className="button-primary"
-            disabled={!canEdit || voiceBusy || !onRegenerateVoice}
-            onClick={() => onRegenerateVoice?.()}
-          >
-            {voiceBusy ? t('editor.voiceGenerating') : t('editor.regenerateVoice')}
-          </button>
-        )}
-        {voiceBusy ? (
-          <div className="voice-progress" role="status" aria-live="polite">
-            <span className="voice-progress-track">
-              <span className="voice-progress-fill" style={{ width: `${voiceProgress >= 0 ? Math.min(100, Math.max(0, voiceProgress)) : 0}%` }} />
-            </span>
-            <span className="voice-progress-text">
-              {voiceStatusText ?? t('editor.voiceProgressRunning')}
-              {voiceProgress >= 0 ? ` ${Math.round(voiceProgress)}%` : '…'}
-            </span>
-          </div>
-        ) : (
-          voiceNeedsUpdate && !voiceBusy && <span className="warn-note">{t('editor.voiceNeedsUpdate')}</span>
-        )}
+        <p className="panel-tip">{t('editor.scriptAutoSaveTip')}</p>
       </footer>
 
       {anchors.length > 0 && (

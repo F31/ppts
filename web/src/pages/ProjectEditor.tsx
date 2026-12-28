@@ -87,7 +87,6 @@ import { computeOneDraftPlan } from './projectEditor/oneClickPlan';
 import { useFocusAssist } from './projectEditor/useFocusAssist';
 import { useEditorGenerationJobs } from './projectEditor/useEditorGenerationJobs';
 import { useProbes } from './projectEditor/useProbes';
-import { useScriptPanelResize } from './projectEditor/useScriptPanelResize';
 import { OneDraftDrawer } from './projectEditor/OneDraftDrawer';
 import { VoiceSettingsPanel } from './projectEditor/VoiceSettingsPanel';
 import { useOneDraftForm } from './projectEditor/useOneDraftForm';
@@ -153,6 +152,11 @@ export function ProjectEditor({
   const [activeSlideID, setActiveSlideID] = useState('');
   // 右侧讲稿栏：可折叠为抽屉（默认展开）。
   const [scriptOpen, setScriptOpen] = useState(true);
+  const [editorMode, setEditorMode] = useState<'edit' | 'preview'>(() =>
+    new URLSearchParams(window.location.search).get('mode') === 'preview' ? 'preview' : 'edit'
+  );
+  const [stageZoom, setStageZoom] = useState(100);
+  const [notesOpen, setNotesOpen] = useState(false);
   const [realScripts, setRealScripts] = useState<Record<string, ScriptRevision>>({});
   // scriptsLoaded：已有讲稿是否已加载完成。用于避免加载窗口内误判"该页没有讲稿"而自动补建。
   const [scriptsLoaded, setScriptsLoaded] = useState(false);
@@ -331,8 +335,6 @@ export function ProjectEditor({
   // 逐页失败/降级原因（后端 job_steps.reason）。只展示前几条：面板是提示，不是日志。
   const [oneDraftReasons, setOneDraftReasons] = useState<string[]>([]);
   const [unsaved, setUnsaved] = useState(false);
-  // 编辑区网格容器 + 讲稿栏拖拽（宽度只写 CSS 变量，见 ./projectEditor/useScriptPanelResize）。
-  const { layoutRef: editorLayoutRef, resizing: scriptResizing, startResize: startScriptResize } = useScriptPanelResize();
   const scriptEditorRef = useRef<ScriptEditorHandle>(null);
   const activeSourceRevision = slidesState.mode === 'real' ? slidesState.revisionNo : 0;
 
@@ -1935,96 +1937,8 @@ export function ProjectEditor({
         : t('editor.status.scriptReady');
   }, [isReady, scriptReadyCount, pageCount, narrationStatus, narrationSlides, t]);
 
-  return (
-    <div className="workspace-v2">
-      {/* 顶栏和任务提示必须在同一个 auto 行里。工作台网格只有 auto + 1fr 两行，
-          提示条若单独占一行就会吃掉 1fr，三栏被挤到视口外，提示本身也被拉成整页。 */}
-      <div className="workspace-head">
-      <header className="editor-header">
-        <div className="editor-header-left">
-          <Link to="/projects" className="back-link" title={t('editor.backToProjectsTitle')}>
-            <Icon name="arrow-left" size={15} />
-            <span>{t('editor.backToProjects')}</span>
-          </Link>
-          <div className="editor-title-row">
-            <span className="editor-title" title={projectTitle || projectId}>{projectTitle || projectId}</span>
-            {revisions.length > 0 && (
-              <>
-                <span className="editor-title-sep">·</span>
-                <select
-                  className="version-select"
-                  value={initRevisionNo ?? currentRevision}
-                  onChange={(e) => {
-                    const v = Number(e.currentTarget.value);
-                    if (v === currentRevision) return;
-                    navigate(`/projects/${projectId}/editor${v === currentRevision ? '' : `?rev=${v}`}`);
-                  }}
-                  title={t('versions.openTitle')}
-                >
-                  {revisions.map((rv) => (
-                    <option key={rv.revisionNo} value={rv.revisionNo} disabled={rv.isCurrent}>
-                      v{rv.revisionNo} · {rv.displayName}
-                      {rv.isCurrent ? ` (${t('versions.current')})` : ''}
-                    </option>
-                  ))}
-                </select>
-              </>
-            )}
-          </div>
-        </div>
-        <div className="editor-header-right">
-          <span className={`status-marker ${unsaved ? 'unsaved' : ''} ${isReady ? '' : 'muted'}`}>
-            {unsaved ? t('editor.unsaved') : statusMarker}
-          </span>
-          {/* 主动作只有一个：把讲稿 → 配音 → 动效 → 导出成片串成一条链。其余单步入口保留，
-              但降为次级按钮——过去五个并列 ghost 按钮没有主次，用户不知道从哪开始。 */}
-          <button
-            type="button"
-            className="primary"
-            data-action="open-one-click"
-            disabled={!isReady}
-            onClick={() => setOneClickOpen(true)}
-          >
-            {oneClickRunning ? t('editor.oneClickRunning') : t('editor.oneClick')}
-          </button>
-          <button type="button" className="button-ghost" onClick={() => setOneDraftOpen(true)} disabled={!isReady || draftStatus.phase === 'generating'}>
-            {t('editor.oneDraft')}
-          </button>
-          {/* 配音与动效已移入讲稿栏的「讲稿 / 配音 / 动效」三 Tab，不再占用顶部按钮。 */}
-          {/* B4-M1：导出要求 EDITOR（export.go:39）；无配音快照时无处可导，不渲染。 */}
-          {canExport && realManifest && (
-            <button
-              type="button"
-              className="button-ghost"
-              data-action="open-export"
-              disabled={exporting}
-              onClick={() => {
-                setExportError('');
-                setExportOpen(true);
-              }}
-            >
-              {t('editor.export')}
-            </button>
-          )}
-          <button type="button" className="button-ghost" data-action="open-project-artifacts" onClick={() => setProjectArtifactsOpen(true)}>
-            {t('projectArtifacts.open')}
-          </button>
-          <button type="button" className="button-ghost" data-action="open-project-collaboration" onClick={() => setCollabOpen(true)}>
-            {t('collab.open')}
-          </button>
-          <div className="editor-utility-actions">
-            <button type="button" className="editor-icon-btn" data-action="toggle-theme" onClick={toggleTheme} title={t('shell.themeToggle')} aria-label={t('shell.themeToggle')}>
-              <Icon name={theme === 'dark' ? 'sun' : 'moon'} size={15} />
-            </button>
-            <button type="button" className="editor-lang-btn" data-action="toggle-lang" onClick={toggleLang} title={t('shell.languageToggle')} aria-label={t('shell.languageToggle')}>
-              {lang === 'zh' ? 'EN' : '中文'}
-            </button>
-          </div>
-        </div>
-      </header>
-
-
-
+  const topAlerts = (
+    <div className="ws-alerts">
       {oneClickRunning && (
         <div className="snapshot-banner" role="status" aria-live="polite">
           <span className="snapshot-dot" aria-hidden="true" />
@@ -2212,29 +2126,290 @@ export function ProjectEditor({
           </section>
         </section>
       )}
-      </div>
+    </div>
+  );
 
-      <div className={`editor-layout${scriptOpen ? '' : ' script-collapsed'}${scriptResizing ? ' script-resizing' : ''}`} ref={editorLayoutRef}>
-        <aside className="slide-rail-v2" aria-label={t('editor.pageList')}>
-          <div className="rail-title">
-            <span>{t('editor.pages')} <span className="muted-count">{pageCount || ''}</span></span>
+  if (editorMode === 'preview') {
+    return (
+      <div className="p-play-root" data-testid="project-preview-view">
+        <header className="p-play-top">
+          <div className="p-play-top-left">
+            <span className="p-play-brand" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round">
+                <path d="M4.5 7.5A2.5 2.5 0 0 1 7 5h10a2.5 2.5 0 0 1 2.5 2.5v9A2.5 2.5 0 0 1 17 19H7a2.5 2.5 0 0 1-2.5-2.5z" />
+                <path d="m10 9.2 4.6 2.8L10 14.8z" fill="currentColor" stroke="none" />
+              </svg>
+            </span>
+            <div className="p-play-crumb">
+              <span>{t('editor.playPreviewLabel')}</span><i />
+              <strong>{projectTitle || projectId}</strong><i />
+              <span>{t('editor.pageOfLabel', { current: activeIndex >= 0 ? activeIndex + 1 : 1, total: pageCount || 0 })}</span>
+            </div>
+          </div>
+          <div className="p-play-top-right">
+            <div className="utility-group utility-inline">
+              <button type="button" className="util-btn" data-action="toggle-theme" onClick={toggleTheme} title={t('shell.themeToggle')} aria-label={t('shell.themeToggle')}>
+                <Icon name={theme === 'dark' ? 'moon' : 'sun'} size={15} />
+              </button>
+              <span className="util-divider" aria-hidden="true" />
+              <button type="button" className="util-btn" data-action="toggle-lang" onClick={toggleLang} title={t('shell.languageToggle')} aria-label={t('shell.languageToggle')}>
+                <span>{lang === 'zh' ? 'EN' : '中文'}</span>
+              </button>
+            </div>
+            <button type="button" className="p-btn p-btn-ghost p-btn-sm" data-action="back-to-edit" onClick={() => setEditorMode('edit')}>
+              <Icon name="arrow-left" size={14} />{t('editor.backToEdit')}
+            </button>
+            <button type="button" className="p-btn p-btn-ghost p-btn-sm" data-action="preview-share" onClick={() => setCollabOpen(true)}>
+              {t('projectShareAction')}
+            </button>
+            {canExport && realManifest && (
+              <button type="button" className="p-btn p-btn-primary p-btn-sm" data-action="open-export" disabled={exporting} onClick={() => { setExportError(''); setExportOpen(true); }}>
+                {t('editor.exportMp4')}
+              </button>
+            )}
+          </div>
+        </header>
+        {topAlerts}
+        <div className="p-play-body">
+          {realManifest ? (
+            <Player
+              layout="stage"
+              manifest={realManifest}
+              activeSlideId={activeSlideID || undefined}
+              activeImageUrl={activeRenderURL}
+              activeImageLabel={activeSlide?.title}
+              onSlideChange={handleSlideSelect}
+              headerSlot={(
+                <div className="play-heading">
+                  <div><small>{t('editor.autoNarrationHint')}</small><h2>{activeSlide?.title || projectTitle || projectId}</h2></div>
+                  <span className="play-res">16:9</span>
+                </div>
+              )}
+            />
+          ) : (
+            <div className="p-play-empty">
+              <h2>{projectTitle || projectId}</h2>
+              <p>{t('editor.noVoicePreviewHint')}</p>
+              <div className="p-hero-actions">
+                <button type="button" className="p-btn p-btn-ghost" onClick={() => setEditorMode('edit')}>{t('editor.backToEdit')}</button>
+                <button type="button" className="p-btn p-btn-primary" disabled={!isReady} onClick={() => setOneClickOpen(true)}>{t('editor.oneClick')}</button>
+              </div>
+            </div>
+          )}
+        </div>
+
+      {oneClickOpen && (
+        <OneClickDrawer
+          dialogRef={oneClickDialogRef}
+          t={t}
+          running={oneClickRunning}
+          steps={oneClickSteps}
+          mode={oneDraftMode}
+          overwrite={oneDraftOverwrite}
+          preset={oneClickPreset}
+          filmForm={oneClickFilmForm}
+          phase={oneClickPhase}
+          error={oneClickError}
+          done={oneClickDone}
+          canRun={canEditScript}
+          onClose={() => setOneClickOpen(false)}
+          onStepsChange={setOneClickSteps}
+          onModeChange={(mode) => patchDraftForm({ mode })}
+          onOverwriteChange={(overwrite) => patchDraftForm({ overwrite })}
+          onPresetChange={setOneClickPreset}
+          onFilmFormChange={setOneClickFilmForm}
+          directBeats={oneClickDirectBeats}
+          onDirectBeatsChange={setOneClickDirectBeats}
+          onRun={() => void runOneClick()}
+        />
+      )}
+
+      {oneDraftOpen && (
+        <OneDraftDrawer
+          dialogRef={oneDraftDialogRef}
+          t={t}
+          form={draftForm}
+          onFormChange={patchDraftForm}
+          plan={oneDraftPlan}
+          progress={oneDraftProgress}
+          result={oneDraftResult}
+          resultUnavailable={oneDraftResultUnavailable}
+          reasons={oneDraftReasons}
+          running={oneDraftRunning}
+          busy={draftStatus.phase === 'generating' || oneClickRunning}
+          canSubmit={canEditScript}
+          onClose={() => setOneDraftOpen(false)}
+          onSubmit={() => void submitOneDraft()}
+        />
+      )}
+
+      <ProjectArtifactsDrawer
+        open={projectArtifactsOpen}
+        onClose={() => setProjectArtifactsOpen(false)}
+        identity={requestIdentity}
+        projectId={projectId}
+      />
+      <ProjectCollaborationPanel
+        open={collabOpen}
+        onClose={() => setCollabOpen(false)}
+        identity={requestIdentity}
+        projectId={projectId}
+        canEdit={roleReady && can(role, 'project.share')}
+        isOrgAdmin={role === 'ROLE_ADMIN' || role === 'ROLE_OWNER'}
+        personalTenant={identity?.tenantType === 'personal'}
+      />
+      {exportPreview && (
+        <ArtifactPreviewModal
+          identity={requestIdentity}
+          artifactId={exportPreview.artifactId}
+          format={exportPreview.format}
+          onClose={() => setExportPreview(null)}
+        />
+      )}
+      {exportOpen && realManifest && (
+        <ExportDialog
+          manifest={realManifest}
+          busy={exporting}
+          error={exportError}
+          dropped={exportDropped}
+          animation={exportAnimation}
+          animationLoading={exportAnimationLoading}
+          onClose={() => {
+            setExportOpen(false);
+            setExportDropped('');
+          }}
+          onSubmit={(format, options) => void runExport(format, options)}
+        />
+      )}
+      {compareOpen && (
+        <ScriptCompareDialog
+          data={compareData}
+          loading={compareLoading}
+          error={compareError}
+          canApply={canEditScript}
+          segmentCount={activeRealScript?.segments.length ?? 0}
+          onClose={() => setCompareOpen(false)}
+          onApply={applyScriptCompare}
+          onRetry={() => void openScriptCompare()}
+        />
+      )}
+      </div>
+    );
+  }
+
+  return (
+    <div className="ws-proto-root" data-testid="project-edit-view">
+      <header className="ws-top">
+        <div className="ws-top-left">
+          <Link to="/projects" className="icon-btn plain ws-back" title={t('editor.backToProjectsTitle')} aria-label={t('editor.backToProjects')}>
+            <Icon name="arrow-left" size={17} />
+          </Link>
+          <div className="ws-title-wrap">
+            <div className="ws-title" title={projectTitle || projectId}>{projectTitle || projectId}</div>
+            <div className="ws-sub">
+              {pageCount > 0 && <><span>{t('projects.pagesUnit', { n: pageCount })}</span><i /></>}
+              {revisions.length > 0 ? (
+                <select
+                  className="ws-version-select"
+                  value={initRevisionNo ?? currentRevision}
+                  onChange={(e) => {
+                    const v = Number(e.currentTarget.value);
+                    if (v === currentRevision) return;
+                    navigate(`/projects/${projectId}/editor${v === currentRevision ? '' : `?rev=${v}`}`);
+                  }}
+                  title={t('versions.openTitle')}
+                  aria-label={t('versions.openTitle')}
+                >
+                  {revisions.map((rv) => (
+                    <option key={rv.revisionNo} value={rv.revisionNo} disabled={rv.isCurrent}>
+                      v{rv.revisionNo} · {rv.displayName}{rv.isCurrent ? ` (${t('versions.current')})` : ''}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <span className="version-chip">rev {currentRevision || 1}</span>
+              )}
+            </div>
+          </div>
+        </div>
+
+        <div className="ws-segment" role="tablist" aria-label={t('editor.modeSwitchLabel')}>
+          <button type="button" role="tab" aria-selected="true" className="active" data-mode-switch="edit" onClick={() => setEditorMode('edit')}>
+            <Icon name="edit" size={14} />{t('common.edit')}
+          </button>
+          <button type="button" role="tab" aria-selected="false" className="" data-mode-switch="preview" onClick={() => setEditorMode('preview')}>
+            <Icon name="play" size={14} />{t('library.preview')}
+          </button>
+        </div>
+
+        <div className="ws-top-right">
+          <div className="utility-group utility-inline">
+            <button type="button" className="util-btn" data-action="toggle-theme" onClick={toggleTheme} title={t('shell.themeToggle')} aria-label={t('shell.themeToggle')}>
+              <Icon name={theme === 'dark' ? 'moon' : 'sun'} size={15} />
+            </button>
+            <span className="util-divider" aria-hidden="true" />
+            <button type="button" className="util-btn" data-action="toggle-lang" onClick={toggleLang} title={t('shell.languageToggle')} aria-label={t('shell.languageToggle')}>
+              <span>{lang === 'zh' ? 'EN' : '中文'}</span>
+            </button>
+          </div>
+          <span className={`status-marker save-state ${unsaved ? 'unsaved' : ''} ${isReady ? '' : 'muted'}`}>
+            {unsaved ? t('editor.unsaved') : statusMarker}
+          </span>
+          <div className="ws-tool-icons">
+            <button type="button" className="icon-btn plain" onClick={() => setOneDraftOpen(true)} disabled={!isReady || draftStatus.phase === 'generating'} title={t('editor.oneDraft')} aria-label={t('editor.oneDraft')} data-action="open-one-draft">
+              <Icon name="edit" size={16} />
+            </button>
+            <button type="button" className="icon-btn plain" onClick={() => setProjectArtifactsOpen(true)} title={t('projectArtifacts.open')} aria-label={t('projectArtifacts.open')} data-action="open-project-artifacts">
+              <Icon name="file" size={16} />
+            </button>
+            <button type="button" className="icon-btn plain" onClick={() => setCollabOpen(true)} title={t('collab.open')} aria-label={t('collab.open')} data-action="open-project-collaboration">
+              <Icon name="users" size={16} />
+            </button>
+          </div>
+          {canExport && realManifest && (
+            <button
+              type="button"
+              className="button-ghost ws-top-btn"
+              data-action="open-export"
+              disabled={exporting}
+              onClick={() => { setExportError(''); setExportOpen(true); }}
+            >
+              {t('editor.export')}
+            </button>
+          )}
+          <button
+            type="button"
+            className="p-btn p-btn-accent ws-top-btn"
+            data-action="open-one-click"
+            disabled={!isReady}
+            onClick={() => setOneClickOpen(true)}
+          >
+            {oneClickRunning ? t('editor.oneClickRunning') : t('editor.oneClickShort')}
+          </button>
+        </div>
+      </header>
+
+      {topAlerts}
+
+      <div className={`ws-body ws-proto-body${scriptOpen ? '' : ' script-collapsed'}`}>
+        <aside className="ws-pages" aria-label={t('editor.pageList')}>
+          <div className="ws-pages-head">
+            <strong>{t('editor.pages')} <span>{pageCount || ''}</span></strong>
             {isReady && (
               <button
                 type="button"
-                className="rail-batch-toggle"
+                className="p-btn p-btn-text"
                 onClick={toggleBatchMode}
                 aria-pressed={batchMode}
+                title={batchMode ? t('editor.animationBatchExit') : t('editor.animationBatchMode')}
               >
                 {batchMode ? t('editor.animationBatchExit') : t('editor.animationBatchMode')}
               </button>
             )}
           </div>
           {batchMode && isReady && (
-            <div className="batch-panel">
-              <p className="form-hint">{t('editor.animationBatchNote')}</p>
-              <p className="form-hint">
-                {t('editor.animationBatchSelected', { count: batchTargets(batchSelected, activeSlideID || '').length })}
-              </p>
+            <div className="batch-panel ws-batch-panel">
+              <p className="form-hint">{t('editor.animationBatchSelected', { count: batchTargets(batchSelected, activeSlideID || '').length })}</p>
               <div className="batch-actions">
                 <button type="button" disabled={!activeSlideID || batchBusy} onClick={() => void runBatchApply()}>
                   {batchBusy ? t('editor.animationBatchApplying') : t('editor.animationBatchApply')}
@@ -2257,89 +2432,72 @@ export function ProjectEditor({
               <p className="empty-state">{slidesState.mode === 'loading' ? t('editor.loading') : slidesState.mode === 'empty' && slidesState.message ? slidesState.message : t('editor.noSlides')}</p>
             )
           ) : (
-            <>
-              {renderUnavailable && (
-                <p className="load-failure form-error" role="status">
-                  {t('editor.rendererUnavailable')}
-                </p>
-              )}
+            <div className="thumb-list">
+              {renderUnavailable && <p className="form-hint ws-render-warn">{t('editor.rendererUnavailable')}</p>}
               {slidesState.slides.map((slide, index) => {
-              const thumb = renderUrls[slide.slideId];
-              return (
-                <button
-                  key={slide.slideId}
-                  type="button"
-                  className={[
-                    slide.slideId === activeSlideID ? 'selected' : '',
-                    batchMode && batchSelected.includes(slide.slideId) ? 'batch-selected' : ''
-                  ].filter(Boolean).join(' ')}
-                  onClick={() => onBatchRowClick(slide.slideId)}
-                  aria-pressed={batchMode ? batchSelected.includes(slide.slideId) : undefined}
-                >
-                  <span className="thumb">
-                    {thumb ? (
-                      <img src={thumb} alt={slide.title || slide.slideId} loading="lazy" />
-                    ) : (
-                      String(index + 1).padStart(2, '0')
-                    )}
-                  </span>
-                  <span className="thumb-meta">
-                    <strong className="nowrap-ellipsis">
-                      {slide.title || slide.slideId}
-                      {/* 隐藏页在放映/导出里会被跳过，与普通页逐像素同貌，必须显式标出，
-                          否则用户会以为"这页配了音却没出现在成片里"是缺陷。 */}
-                      {isHiddenPage(slide) && <span className="hidden-badge">{t('editor.hiddenPageBadge')}</span>}
-                    </strong>
-                    <em className="nowrap-ellipsis">{slide.preview || (slide.hasNotes ? t('editor.hasNotes') : '')}</em>
-                  </span>
-                </button>
-              );
+                const thumb = renderUrls[slide.slideId];
+                return (
+                  <button
+                    key={slide.slideId}
+                    type="button"
+                    className={`thumb-btn${slide.slideId === activeSlideID ? ' selected' : ''}${batchMode && batchSelected.includes(slide.slideId) ? ' batch-selected' : ''}`}
+                    onClick={() => onBatchRowClick(slide.slideId)}
+                    aria-pressed={batchMode ? batchSelected.includes(slide.slideId) : undefined}
+                  >
+                    <span className="thumb-index">{String(index + 1).padStart(2, '0')}</span>
+                    <span className="thumb-main">
+                      <span className="thumb-visual">
+                        {thumb ? (
+                          <img src={thumb} alt="" loading="lazy" style={{ width: '100%', height: '100%', objectFit: 'contain' }} />
+                        ) : (
+                          <span className="thumb-num-fallback">{index + 1}</span>
+                        )}
+                      </span>
+                      <span className="thumb-title">
+                        {slide.title || slide.slideId}
+                        {isHiddenPage(slide) && <span className="hidden-badge">{t('editor.hiddenPageBadge')}</span>}
+                      </span>
+                    </span>
+                  </button>
+                );
               })}
-            </>
+            </div>
           )}
         </aside>
 
-        <section className="slide-preview" aria-label={t('editor.slidePreview')}>
-          <div className="slide-preview-caption">
-            <span>
-              {activeIndex >= 0 ? `${activeIndex + 1} / ${pageCount}` : ''}
-            </span>
-            <strong className="nowrap-ellipsis">{activeSlide?.title}</strong>
-          </div>
-          {stagePreview ? (
-            <div className="slide-stage-preview">
-              <StagePlayback scene={stagePreview.scene} />
-              <div className="slide-stage-bar">
-                <span className="form-hint nowrap-ellipsis">
-                  {stagePreview.layers > 0
-                    ? t('editor.animationPreviewLayers', { count: stagePreview.layers })
-                    : stagePreview.focusNotices.length > 0
-                      ? t('editor.animationPreviewGaze')
-                      : t('editor.animationPreviewStatic')}
-                </span>
-                <div className="draft-actions">
-                  <button
-                    type="button"
-                    className="button-ghost"
-                    onClick={() => {
-                      clearStagePreview();
-                      setActiveScriptTab('animation');
-                    }}
-                  >
-                    {t('editor.oneClickBackToAnimation')}
-                  </button>
-                  <button type="button" className="button-ghost" onClick={clearStagePreview}>
-                    {t('editor.animationPreviewClose')}
-                  </button>
-                </div>
+        <section className="ws-stage" aria-label={t('editor.slidePreview')}>
+          <div className="stage-top">
+            <span>{t('editor.pageOfLabel', { current: activeIndex >= 0 ? activeIndex + 1 : 0, total: pageCount })}</span>
+            <div className="stage-top-controls">
+              {slidesState.mode === 'real' && activeSlideID && (
+                <button type="button" className="ws-notes-toggle" onClick={() => setNotesOpen((v) => !v)} aria-pressed={notesOpen}>
+                  {t('editor.notesEyebrow')}
+                </button>
+              )}
+              <div className="stage-zoom">
+                <button type="button" onClick={() => setStageZoom((z) => Math.max(60, z - 10))} aria-label={t('editor.zoomOut')}>−</button>
+                <span>{stageZoom}%</span>
+                <button type="button" onClick={() => setStageZoom((z) => Math.min(160, z + 10))} aria-label={t('editor.zoomIn')}>+</button>
               </div>
-              {stageError && <p className="form-error" role="alert">{stageError}</p>}
-              {stagePreview.focusNotices.map((notice) => (
-                <p className="form-hint" key={notice.key}>{t(notice.key, notice.params)}</p>
-              ))}
             </div>
-          ) : realManifest ? (
-            <Player
+          </div>
+
+          <div className="ws-stage-canvas-box">
+            <div className="ws-stage-scale" style={{ width: `${stageZoom}%` }}>
+              {stagePreview ? (
+                <div className="slide-stage-preview">
+                  <StagePlayback scene={stagePreview.scene} />
+                  {stageError && <p className="form-error" role="alert">{stageError}</p>}
+                  <div className="slide-stage-bar">
+                    <span className="form-hint nowrap-ellipsis">
+                      {stagePreview.layers > 0 ? t('editor.animationPreviewLayers', { count: stagePreview.layers }) : stagePreview.focusNotices.length > 0 ? t('editor.animationPreviewGaze') : t('editor.animationPreviewStatic')}
+                    </span>
+                    <button type="button" className="button-ghost" onClick={clearStagePreview}>{t('editor.animationPreviewClose')}</button>
+                  </div>
+                </div>
+              ) : realManifest ? (
+<Player
+              key={realManifest.timelineKey}
               manifest={realManifest}
               activeSlideId={activeSlideID || undefined}
               activeImageUrl={activeRenderURL}
@@ -2347,26 +2505,25 @@ export function ProjectEditor({
               embedded
               onSlideChange={handleSlideSelect}
             />
-          ) : activeRenderURL ? (
-            <img className="slide-preview-img" src={activeRenderURL} alt={activeSlide?.title ?? activeSlideID} />
-          ) : renderUnavailable ? (
-            // 渲染器缺失是能力问题，不会「等一会儿就好」：主区域给出与左侧一致的可操作说明。
-            <div className="slide-preview-empty">{t('editor.rendererUnavailable')}</div>
-          ) : slidesState.mode === 'failed' ? (
-            // 页面列表没读到 ≠ 还在渲染：此处若沿用 renderPending，故障会被读成"再等等就好"。
-            <div className="slide-preview-empty">{slidesState.message}</div>
-          ) : (
-            <div className="slide-preview-empty">{t('editor.renderPending')}</div>
-          )}
+              ) : activeRenderURL ? (
+                <div className="ws-static-slide-card"><img className="ws-slide-img" src={activeRenderURL} alt={activeSlide?.title ?? activeSlideID} /></div>
+              ) : renderUnavailable ? (
+                <div className="slide-preview-empty">{t('editor.rendererUnavailable')}</div>
+              ) : slidesState.mode === 'failed' ? (
+                <div className="slide-preview-empty">{slidesState.message}</div>
+              ) : (
+                <div className="slide-preview-empty">{t('editor.renderPending')}</div>
+              )}
+            </div>
+          </div>
 
-          {/* 幻灯片备注编辑器：位于 PPT 显示区下方（播放器预览上方） */}
-          {slidesState.mode === 'real' && activeSlideID && (
-            <section className="notes-editor" aria-label={t('editor.notesAria')}>
+          {notesOpen && slidesState.mode === 'real' && activeSlideID && (
+            <section className="ws-notes-pop" aria-label={t('editor.notesAria')}>
               <header>
-                <span className="eyebrow">{t('editor.notesEyebrow')}</span>
-                {notesSaving && <span className="notes-saving">{t('common.saving')}</span>}
+                <span>{t('editor.notesEyebrow')}</span>
+                <span>{notesSaving ? t('common.saving') : ''}</span>
               </header>
-              <textarea
+<textarea
                 className="notes-textarea"
                 value={slideNotesText}
                 onChange={(e) => setSlideNotesText(e.currentTarget.value)}
@@ -2385,31 +2542,21 @@ export function ProjectEditor({
           )}
         </section>
 
-        {scriptOpen && (
-          <button
-            type="button"
-            className="script-resize-handle"
-            onPointerDown={startScriptResize}
-            title={t('editor.scriptResize')}
-            aria-label={t('editor.scriptResize')}
-          />
-        )}
-
-        {scriptOpen && (
-        <section className="script-panel">
-          <div className="script-panel-head">
-            <button
-              type="button"
-              className="script-toggle"
-              onClick={() => setScriptOpen(false)}
-              title={t('editor.scriptCollapse')}
-              aria-label={t('editor.scriptCollapse')}
-              aria-expanded={scriptOpen}
-            >
-              ›
-            </button>
-            {/* 讲稿 / 配音 / 动效 三 Tab：配音与动效从顶部按钮与模态抽屉移到这里常驻。 */}
-            <div className="script-tabs" role="tablist" aria-label={t('editor.scriptEyebrow')}>
+        {scriptOpen ? (
+          <aside className="ws-panel" aria-label={t('editor.scriptEyebrow')}>
+            <div className="panel-head">
+              <div className="panel-head-top">
+                <span className="panel-kicker">{t('editor.pageOfLabel', { current: activeIndex >= 0 ? activeIndex + 1 : 0, total: pageCount })}</span>
+                <div className="panel-head-badges">
+                  <span className={`p-badge ${realManifest && !voiceDirty ? 'green' : activeRealScript ? 'amber' : 'neutral'}`}>
+                    {realManifest && !voiceDirty ? t('editor.voiceBadgeReady') : activeRealScript ? (voiceDirty ? t('editor.voiceBadgeStale') : t('editor.voiceBadgeScript')) : t('editor.voiceBadgeNone')}
+                  </span>
+                  <button type="button" className="icon-btn plain sm" onClick={() => setScriptOpen(false)} aria-label={t('editor.scriptCollapse')} title={t('editor.scriptCollapse')}>›</button>
+                </div>
+              </div>
+              <h2 title={activeSlide?.title || activeSlideID}>{activeSlide?.title || activeSlideID || t('editor.scriptEyebrow')}</h2>
+            </div>
+            <div className="panel-tabs" role="tablist" aria-label={t('editor.scriptEyebrow')}>
               {(['script', 'voice', 'animation'] as const).map((tab) => (
                 <button
                   key={tab}
@@ -2417,31 +2564,19 @@ export function ProjectEditor({
                   type="button"
                   role="tab"
                   aria-selected={activeScriptTab === tab}
-                  className={activeScriptTab === tab ? 'active' : ''}
+                  className={`panel-tab${activeScriptTab === tab ? ' active' : ''}`}
                   disabled={tab === 'animation' && (slidesState.mode !== 'real' || !activeSlideID)}
                   onClick={() => selectScriptTab(tab)}
                 >
-                  {t(tab === 'script' ? 'editor.tabScript' : tab === 'voice' ? 'editor.tabVoice' : 'editor.tabAnimation')}
+                  <Icon name={tab === 'script' ? 'edit' : tab === 'voice' ? 'mic' : 'sparkles'} size={14} />
+                  <span>{t(tab === 'script' ? 'editor.tabScript' : tab === 'voice' ? 'editor.tabVoice' : 'editor.tabAnimation')}</span>
                 </button>
               ))}
             </div>
-            {activeScriptTab === 'script' && (
-              <label className="script-language" title={t('editor.scriptLanguageTitle')}>
-                <select
-                  value={scriptLanguage || 'zh-CN'}
-                  onChange={(e) => persistScriptLanguage(e.currentTarget.value)}
-                  aria-label={t('editor.scriptLanguage')}
-                >
-                  <option value="zh-CN">{t('editor.languageChinese')}</option>
-                  <option value="en-US">{t('editor.languageEnglish')}</option>
-                </select>
-              </label>
-            )}
-          </div>
-          {dictNotice && <p className="dict-notice" role="status">{dictNotice}</p>}
-          {activeScriptTab === 'voice' && (
-            <div className="script-tabpanel" role="tabpanel">
-              <VoiceSettingsPanel
+            {dictNotice && <p className="dict-notice" role="status">{dictNotice}</p>}
+            {activeScriptTab === 'voice' && (
+              <div className="ws-tab-scroll" role="tabpanel">
+<VoiceSettingsPanel
                 t={t}
                 models={voiceModels}
                 clones={voiceClones}
@@ -2478,12 +2613,12 @@ export function ProjectEditor({
                 onRetryProbes={() => reloadProbes()}
                 onSubmit={() => void voiceDialogGenerate()}
               />
-            </div>
-          )}
-          {activeScriptTab === 'animation' && slidesState.mode === 'real' && activeSlideID && (
-            <div className="script-tabpanel" role="tabpanel">
-              <Suspense fallback={<p className="empty-state" role="status">{t('common.loading')}</p>}>
-              <AnimationEditor
+              </div>
+            )}
+            {activeScriptTab === 'animation' && slidesState.mode === 'real' && activeSlideID && (
+              <div className="ws-tab-scroll" role="tabpanel">
+                <Suspense fallback={<p className="empty-state" role="status">{t('common.loading')}</p>}>
+<AnimationEditor
                 identity={requestIdentity}
                 projectId={projectId}
                 slideId={activeSlideID}
@@ -2495,21 +2630,31 @@ export function ProjectEditor({
                 trackEditor={exportAnimation?.capabilities?.trackEditor === true}
                 onPreview={handleStagePreview}
               />
-              </Suspense>
-            </div>
-          )}
-          <div className={`script-column-body${activeScriptTab === 'script' ? '' : ' hidden'}`}>
-            {scriptsLoadError && (
-              <div className="load-failure" role="alert">
-                <p className="form-error">{scriptsLoadError}</p>
-                <button type="button" onClick={() => setScriptsRefreshNonce((nonce) => nonce + 1)}>{t('common.retry')}</button>
+                </Suspense>
               </div>
             )}
-            {activeRealScript ? (
-            <ScriptEditor
+            <div className={`script-column-body ws-script-scroll${activeScriptTab === 'script' ? '' : ' hidden'}`}>
+              {activeScriptTab === 'script' && (
+                <div className="ws-script-lang-row">
+                  <label className="script-language">
+                    <span className="sr-only">{t('editor.scriptLanguage')}</span>
+                    <select value={scriptLanguage || 'zh-CN'} onChange={(e) => persistScriptLanguage(e.currentTarget.value)} aria-label={t('editor.scriptLanguage')}>
+                      <option value="zh-CN">{t('editor.languageChinese')}</option>
+                      <option value="en-US">{t('editor.languageEnglish')}</option>
+                    </select>
+                  </label>
+                </div>
+              )}
+              {scriptsLoadError && (
+                <div className="load-failure" role="alert">
+                  <p className="form-error">{scriptsLoadError}</p>
+                  <button type="button" onClick={() => setScriptsRefreshNonce((nonce) => nonce + 1)}>{t('common.retry')}</button>
+                </div>
+              )}
+              {activeRealScript ? (
+<ScriptEditor
               ref={scriptEditorRef}
               script={activeRealScript}
-              slideTitle={activeSlide?.title || activeSlideID}
               segmentStartUs={segmentStartUs}
               onChange={(next) => setRealScripts((current) => ({ ...current, [next.slideId]: next }))}
               commit={commitRealScript}
@@ -2545,15 +2690,9 @@ export function ProjectEditor({
               focusSuggestionsError={focusSuggestions?.slideId === activeSlideID ? focusSuggestionsError : null}
               onNeedFocusSuggestions={canEditScript ? loadFocusSuggestions : undefined}
             />
-          ) : (
-            <section className="editor-card">
-              <header>
-                <div>
-                  <span className="eyebrow">{t('editor.scriptEyebrow')}</span>
-                  <h2>{activeSlide?.title || activeSlideID || t('editor.scriptEyebrow')}</h2>
-                </div>
-              </header>
-              {isReady ? (
+              ) : (
+                <section className="script-empty-card">
+{isReady ? (
                 <>
                   <p className="empty-state">
                     {canAutoCreateScriptFromNotes ? t('editor.creatingScriptFromNotes') : draftStatus.message || t('editor.draftHint')}
@@ -2630,27 +2769,16 @@ export function ProjectEditor({
               ) : (
                 <p className="empty-state">{t('editor.notParsed')}</p>
               )}
-            </section>
-          )}
-          </div>
-        </section>
+                </section>
+              )}
+            </div>
+          </aside>
+        ) : (
+          <button type="button" className="ws-panel-reopen" onClick={() => setScriptOpen(true)} title={t('editor.scriptExpand')} aria-label={t('editor.scriptExpand')}>
+            <span>‹</span>
+          </button>
         )}
       </div>
-
-      {!scriptOpen && (
-        <button
-          type="button"
-          className="script-reopen"
-          onClick={() => setScriptOpen(true)}
-          title={t('editor.scriptExpand')}
-          aria-label={t('editor.scriptExpand')}
-        >
-          <span className="script-reopen-glyph">‹</span>
-          <span className="script-reopen-label">{t('editor.scriptEyebrow')}</span>
-        </button>
-      )}
-
-      {/* 配音与动效已改为讲稿栏内的 Tab（见上方 .script-tabpanel），不再作为模态抽屉渲染。 */}
 
       {oneClickOpen && (
         <OneClickDrawer

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Icon } from './components/Icon';
 import './protoPlayer.css';
 import { useI18n } from './i18n';
@@ -21,6 +21,9 @@ type PlayerProps = {
   embedded?: boolean;
   pauseSignal?: number;
   onSlideChange?: (slideId: string) => void;
+  /** stage：原型独立预览页布局（左大画面+控制栏，右贴边文稿栏），复用同一套播放状态。 */
+  layout?: 'card' | 'stage';
+  headerSlot?: ReactNode;
 };
 
 const SPEEDS = [0.5, 1, 1.25, 1.5, 2];
@@ -29,7 +32,7 @@ const SPEEDS = [0.5, 1, 1.25, 1.5, 2];
 
 type AudioSegment = { startUs: number; endUs: number; url: string };
 
-export function Player({ manifest, activeSlideId, activeSlideIndex = -1, activeImageUrl, activeImageLabel, embedded = false, pauseSignal = 0, onSlideChange }: PlayerProps) {
+export function Player({ manifest, activeSlideId, activeSlideIndex = -1, activeImageUrl, activeImageLabel, embedded = false, pauseSignal = 0, onSlideChange, layout = 'card', headerSlot }: PlayerProps) {
   const { t } = useI18n();
   const timeline = useMemo(() => JSON.parse(manifest.timelineJson) as Timeline, [manifest.timelineJson]);
   const requestedTimelineSlide = useMemo(() => {
@@ -476,13 +479,14 @@ export function Player({ manifest, activeSlideId, activeSlideIndex = -1, activeI
 
   return (
     <section
-      className={`player-card proto-player${embedded ? ' embedded-player' : ''}${fullscreen ? ' is-fullscreen' : ''}${fullscreen && controlsVisible ? ' controls-visible' : ''}${showTranscript ? ' has-transcript' : ''}`}
+      className={`player-card proto-player${embedded ? ' embedded-player' : ''}${layout === 'stage' ? ' stage-layout' : ''}${fullscreen ? ' is-fullscreen' : ''}${fullscreen && controlsVisible ? ' controls-visible' : ''}${showTranscript ? ' has-transcript' : ''}`}
       aria-label={t('player.aria')}
       ref={cardRef}
       onMouseMove={showFullscreenControls}
       onPointerMove={showFullscreenControls}
     >
       <audio ref={audioRef} key={manifest.timelineKey} preload="auto" />
+      {headerSlot && <div className="proto-stage-heading">{headerSlot}</div>}
       <div className="viewport">
         {displayImageUrl ? (
           <img src={displayImageUrl} alt={displayImageAlt} />
