@@ -1,4 +1,4 @@
-import { useContext, useRef, useState } from 'react';
+import { useContext, useEffect, useRef, useState } from 'react';
 import {
   abortUpload,
   completeUpload,
@@ -45,11 +45,12 @@ type Phase =
 type Props = {
   identity: ClientIdentity;
   project: Project;
+  initialFile?: File;
   onClose: () => void;
   onCompleted: (jobId: string) => void;
 };
 
-export function ImportDialog({ identity, project, onClose, onCompleted }: Props) {
+export function ImportDialog({ identity, project, initialFile, onClose, onCompleted }: Props) {
   const { t } = useI18n();
   const sessionCtx = useContext(SessionContext);
   const maxUploadBytes = sessionCtx?.limits?.maxUploadBytes || DEFAULT_MAX_BYTES;
@@ -144,6 +145,16 @@ export function ImportDialog({ identity, project, onClose, onCompleted }: Props)
       abortRef.current = null;
     }
   };
+
+  const initialStartedRef = useRef(false);
+  useEffect(() => {
+    if (initialFile && !initialStartedRef.current) {
+      initialStartedRef.current = true;
+      void handleFile(initialFile);
+    }
+    // 仅挂载时自动开始一次调用方已选好的文件；后续重试走界面选择。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialFile]);
 
   const handleCancel = () => {
     abortRef.current?.abort();

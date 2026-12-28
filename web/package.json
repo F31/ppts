@@ -40,6 +40,7 @@
     "oneclick:test": "node --experimental-strip-types --test one-click-check.mjs",
     "narration:test": "node --experimental-strip-types --test narration-failure-check.mjs",
     "jobstep:test": "node --experimental-strip-types --test job-step-label-check.mjs",
+    "projectstatus:test": "node --experimental-strip-types --test project-status-check.mjs",
     "updater:check": "node updater-current-target-check.mjs",
     "typecheck:strict": "tsc -p tsconfig.json --noEmit --noUnusedLocals --noUnusedParameters --incremental false",
     "pronunciation:test": "node --experimental-strip-types --test pronunciation-rules-check.mjs"
