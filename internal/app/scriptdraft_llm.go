@@ -73,7 +73,7 @@ func (h *ScriptDraftHandler) draftTextDetail(ctx context.Context, tenantID, proj
 			report := validation.CheckPreservedWithOptional(requiredSource, optionalSource, cached)
 			_, cited := extractFactCitations(cached)
 			if report.OK() && len(unknownFactCitations(cited, facts)) == 0 {
-				return draftTextResult{Display: cached, Spoken: cached, Note: toleratedNote(report, cached)}, nil
+				return draftTextResult{Display: cached, Spoken: cached, Note: draftSuccessNote(report, cached, snap.TargetSeconds)}, nil
 			}
 		}
 	}
@@ -102,7 +102,7 @@ func (h *ScriptDraftHandler) draftTextDetail(ctx context.Context, tenantID, proj
 		if !h.disableCache {
 			h.saveScriptCache(ctx, cacheKey, clean)
 		}
-		return draftTextResult{Display: clean, Spoken: clean, Note: toleratedNote(report, clean)}, nil
+		return draftTextResult{Display: clean, Spoken: clean, Note: draftSuccessNote(report, clean, snap.TargetSeconds)}, nil
 	}
 	// 降级原因：两轮各自为什么没过，逐条留痕。
 	why := make([]string, 0, 4)
@@ -168,7 +168,7 @@ func (h *ScriptDraftHandler) draftTextDetail(ctx context.Context, tenantID, proj
 			if !h.disableCache {
 				h.saveScriptCache(ctx, cacheKey, fixedClean)
 			}
-			return draftTextResult{Display: fixedClean, Spoken: fixedClean, Note: toleratedNote(fixedReport, fixedClean)}, nil
+			return draftTextResult{Display: fixedClean, Spoken: fixedClean, Note: draftSuccessNote(fixedReport, fixedClean, snap.TargetSeconds)}, nil
 		}
 		if suspectSecond {
 			why = append(why, "修补版含内部标记或思考过程")

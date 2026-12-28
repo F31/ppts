@@ -8,6 +8,8 @@
 package app
 
 import (
+	"fmt"
+	"math"
 	"regexp"
 	"strings"
 	"unicode"
@@ -296,6 +298,68 @@ func draftTooShort(text string, targetSeconds int) bool {
 		return false
 	}
 	return utf8.RuneCountInString(strings.TrimSpace(text)) < targetSeconds*2
+}
+
+// estimateSpeechSeconds 按口播语速估算文本时长：中文约 4 字/秒，英文/数字词约 2.5 词/秒。
+// 这是配音前的确定性估算；正式时长仍以 TTS 实测对齐结果为准。
+func estimateSpeechSeconds(text string) float64 {
+	cjk := 0
+	words := 0
+	inWord := false
+	for _, r := range strings.TrimSpace(text) {
+		if unicode.Is(unicode.Han, r) {
+			cjk++
+			inWord = false
+			continue
+		}
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			if !inWord {
+				words++
+				inWord = true
+			}
+			continue
+		}
+		inWord = false
+	}
+	if cjk == 0 && words == 0 {
+		return 0
+	}
+	return float64(cjk)/4.0 + float64(words)/2.5
+}
+
+// lengthTimingNote 在目标时长存在且估算时长偏离目标 ±25% 以上时给出一条可操作提示。
+// 只提示不拦稿：风格取舍仍归用户，提示随成功步骤的 note 展示（不把估算当实测）。
+func lengthTimingNote(text string, targetSeconds int) string {
+	if targetSeconds <= 0 {
+		return ""
+	}
+	est := estimateSpeechSeconds(text)
+	if est <= 0 {
+		return ""
+	}
+	low := float64(targetSeconds) * 0.75
+	high := float64(targetSeconds) * 1.25
+	if est >= low && est <= high {
+		return ""
+	}
+	relation := "偏短"
+	if est > high {
+		relation = "偏长"
+	}
+	chars := utf8.RuneCountInString(strings.TrimSpace(text))
+	return fmt.Sprintf("时长提示：本页约 %d 字，按口播语速估算约 %d 秒，%s（目标 %d 秒）。", chars, int(math.Round(est)), relation, targetSeconds)
+}
+
+// draftSuccessNote 合并「放行提示」与「时长提示」，供成功页写入步骤 note。
+func draftSuccessNote(report validation.Report, text string, targetSeconds int) string {
+	parts := make([]string, 0, 2)
+	if n := toleratedNote(report, text); n != "" {
+		parts = append(parts, n)
+	}
+	if n := lengthTimingNote(text, targetSeconds); n != "" {
+		parts = append(parts, n)
+	}
+	return strings.Join(parts, "；")
 }
 
 // draftEchoesSource 判断产出是不是**把页面文字原样回显**。
