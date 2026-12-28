@@ -498,7 +498,7 @@ export function Player({ manifest, activeSlideId, activeSlideIndex = -1, activeI
       {headerSlot && <div className="proto-stage-heading">{headerSlot}</div>}
       <div className="viewport">
         {displayImageUrl ? (
-          <img src={displayImageUrl} alt={displayImageAlt} />
+          <img src={displayImageUrl} alt={displayImageAlt} fetchPriority="high" />
         ) : (
           <div className="slide-fallback">
             <span>{activeSlide.slideId}</span>

@@ -2445,7 +2445,7 @@ export function ProjectEditor({
               onSlideChange={handleSlideSelect}
             />
               ) : activeStageImageURL ? (
-                <div className="ws-static-slide-card"><img className="ws-slide-img" src={activeStageImageURL} alt={activeSlide?.title ?? activeSlideID} /></div>
+                <div className="ws-static-slide-card"><img className="ws-slide-img" src={activeStageImageURL} alt={activeSlide?.title ?? activeSlideID} fetchPriority="high" /></div>
               ) : renderUnavailable ? (
                 <div className="slide-preview-empty">{t('editor.rendererUnavailable')}</div>
               ) : slidesState.mode === 'failed' ? (

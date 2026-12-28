@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef } from 'react';
 
 type ConnectionLike = { saveData?: boolean; effectiveType?: string };
+type WarmRecord = { img: HTMLImageElement; done: Promise<void> };
 
 const MAX_WARMED_URLS = 64;
+const WARM_TIMEOUT_MS = 8000;
 
 export function shouldAutoPreload(conn?: ConnectionLike): boolean {
   if (!conn) return true;
@@ -27,7 +29,8 @@ export function selectAdjacentSlideIds(slideIds: readonly string[], activeSlideI
 
 /**
  * 舞台大图预热：预加载器与 Player 舞台使用同一组 URL，命中浏览器私有 HTTP 缓存后切页即显。
- * 预热在当前页渲染后延迟启动，避免和刚点击的当前页大图抢带宽；省流/2G 模式下只做手动悬停预热。
+ * 后台自动预热单张串行且 fetchPriority='low'：只用空闲带宽，绝不和当前舞台页大图抢带宽。
+ * 悬停预热立即以普通优先级发起（用户点选意图明确）。省流/2G 模式关闭后台自动预热。
  */
 export function useSlideImagePreload(
   slideIds: readonly string[],
@@ -35,39 +38,67 @@ export function useSlideImagePreload(
   activeSlideId: string,
   enabled: boolean
 ) {
-  const warmedRef = useRef<Map<string, HTMLImageElement>>(new Map());
+  const recordsRef = useRef<Map<string, WarmRecord>>(new Map());
   const urlsRef = useRef(urls);
   urlsRef.current = urls;
 
-  const warmUrl = useCallback((url: string) => {
-    if (!url || typeof Image === 'undefined') return;
-    const warmed = warmedRef.current;
-    if (warmed.has(url)) return;
+  const warmUrl = useCallback((url: string, priority: 'low' | 'auto' = 'auto'): Promise<void> => {
+    if (!url || typeof Image === 'undefined') return Promise.resolve();
+    const records = recordsRef.current;
+    const existing = records.get(url);
+    if (existing) {
+      if (priority === 'auto') existing.img.fetchPriority = 'auto';
+      return existing.done;
+    }
     const img = new Image();
     img.decoding = 'async';
-    warmed.set(url, img);
+    img.fetchPriority = priority;
+    const done = new Promise<void>((resolve) => {
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timer);
+        resolve();
+      };
+      const timer = window.setTimeout(finish, WARM_TIMEOUT_MS);
+      img.onload = finish;
+      img.onerror = finish;
+    });
+    records.set(url, { img, done });
     img.src = url;
-    if (warmed.size > MAX_WARMED_URLS) {
-      const oldest = warmed.keys().next().value;
-      if (oldest) warmed.delete(oldest);
+    if (records.size > MAX_WARMED_URLS) {
+      const oldest = records.keys().next().value;
+      if (oldest && oldest !== url) records.delete(oldest);
     }
+    return done;
   }, []);
 
   const warmSlide = useCallback((slideId: string) => {
-    warmUrl(urlsRef.current[slideId] ?? '');
+    const url = urlsRef.current[slideId] ?? '';
+    if (url) void warmUrl(url, 'auto');
   }, [warmUrl]);
 
   useEffect(() => {
     if (!enabled || !activeSlideId) return;
     const conn = (navigator as Navigator & { connection?: ConnectionLike }).connection;
     if (!shouldAutoPreload(conn)) return;
+    let cancelled = false;
     const timer = window.setTimeout(() => {
-      for (const id of selectAdjacentSlideIds(slideIds, activeSlideId, 2)) {
-        const url = urlsRef.current[id];
-        if (url) warmUrl(url);
-      }
+      const targets = selectAdjacentSlideIds(slideIds, activeSlideId, 2);
+      const run = async () => {
+        for (const id of targets) {
+          if (cancelled) break;
+          const url = urlsRef.current[id];
+          if (url) await warmUrl(url, 'low');
+        }
+      };
+      void run();
     }, 160);
-    return () => window.clearTimeout(timer);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
   }, [slideIds, activeSlideId, enabled, warmUrl]);
 
   return warmSlide;
