@@ -1877,7 +1877,5 @@
   "editor.startGenerate": "开始生成讲稿",
   "jobs.active": "{count} 个任务进行中，页面自动刷新。",
   "projects.downloadPpt": "下载",
-  "projects.view": "查看",
-  "editor.stagePreviewBarAria": "预览控制栏",
-  "editor.stageSilentPreviewHint": "静音翻页预览 · 生成配音后可播放语音讲解"
+  "projects.view": "查看"
 }

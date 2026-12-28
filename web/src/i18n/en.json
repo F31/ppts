@@ -1877,7 +1877,5 @@
   "editor.startGenerate": "Start generating script",
   "jobs.active": "{count} job(s) in progress, auto-refreshing.",
   "projects.downloadPpt": "Download",
-  "projects.view": "View",
-  "editor.stagePreviewBarAria": "Preview controls",
-  "editor.stageSilentPreviewHint": "Silent slideshow preview · generate voiceover to play narration audio"
+  "projects.view": "View"
 }

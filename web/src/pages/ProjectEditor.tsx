@@ -4,7 +4,6 @@ import { downloadArtifactById } from '../artifactDownload';
 import { ArtifactPreviewModal } from '../components/ArtifactPreviewModal';
 import { ProjectArtifactsDrawer } from './projectEditor/ProjectArtifactsDrawer';
 import { ProjectCollaborationPanel } from '../components/ProjectCollaborationPanel';
-import { StageStaticPreview } from './projectEditor/StageStaticPreview';
 import { useExportCompletion } from './projectEditor/useExportCompletion';
 import {
   ConnectError,
@@ -2506,16 +2505,8 @@ export function ProjectEditor({
               embedded
               onSlideChange={handleSlideSelect}
             />
-              ) : slidesState.mode === 'real' && slidesState.slides.length > 0 ? (
-                <StageStaticPreview
-                  imageUrl={activeRenderURL}
-                  imageAlt={activeSlide?.title || activeSlideID}
-                  slideCount={slidesState.slides.length}
-                  activeIndex={activeIndex >= 0 ? activeIndex : 0}
-                  scriptLines={activeRealScript ? activeRealScript.segments.map((s) => s.displayText || s.spokenText || '').filter(Boolean) : []}
-                  onSelectIndex={(idx) => { const target = slidesState.slides[idx]; if (target) handleSlideSelect(target.slideId); }}
-                  onGoVoiceTab={() => selectScriptTab('voice')}
-                />
+              ) : activeRenderURL ? (
+                <div className="ws-static-slide-card"><img className="ws-slide-img" src={activeRenderURL} alt={activeSlide?.title ?? activeSlideID} /></div>
               ) : renderUnavailable ? (
                 <div className="slide-preview-empty">{t('editor.rendererUnavailable')}</div>
               ) : slidesState.mode === 'failed' ? (
