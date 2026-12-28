@@ -53,7 +53,7 @@ func (h *ScriptDraftHandler) draftTextDetail(ctx context.Context, tenantID, proj
 		return draftTextResult{}, errors.New("script_draft: LLM draft mode requires configured text rewriter")
 	}
 	instructions := draftInstructions(mode, in.Kind, snap)
-	promptSource, validationSource := augmentDraftSource(source, facts)
+	promptSource, requiredSource, optionalSource := augmentDraftSource(source, facts, in.OmitFromValidation)
 	instructions += factCitationInstruction(facts)
 	// 内容寻址缓存：相同（模式+语言+指令+素材）直接复用上次产出，避免重复调用模型。
 	// 同一份稿子/同一批参数反复生成（补页、重试、改投影前后）时命中率很高。
@@ -70,7 +70,7 @@ func (h *ScriptDraftHandler) draftTextDetail(ctx context.Context, tenantID, proj
 			// 规则表版本，而规则会变（中文序数改按序号判定、计数策略收紧）：旧产出可能
 			// 已经该被拦，却在缓存路径直接判成功——这是假成功，用户看到的是一份按现行
 			// 标准不合格的稿子。此处按现行规则复验，不合格就走下面的重新生成。
-			report := validation.CheckPreserved(validationSource, cached)
+			report := validation.CheckPreservedWithOptional(requiredSource, optionalSource, cached)
 			_, cited := extractFactCitations(cached)
 			if report.OK() && len(unknownFactCitations(cited, facts)) == 0 {
 				return draftTextResult{Display: cached, Spoken: cached, Note: toleratedNote(report, cached)}, nil
@@ -94,7 +94,7 @@ func (h *ScriptDraftHandler) draftTextDetail(ctx context.Context, tenantID, proj
 	h.settleLLMTokens(ctx, tenantID, opID, result)
 	clean, cited := extractFactCitations(result.Text)
 	unknown := unknownFactCitations(cited, facts)
-	report := validation.CheckPreserved(validationSource, clean)
+	report := validation.CheckPreservedWithOptional(requiredSource, optionalSource, clean)
 	suspectFirst := draftOutputSuspect(language, clean)
 	shortFirst := draftTooShort(clean, snap.TargetSeconds)
 	echoFirst := draftEchoesSource(source, clean)
@@ -160,7 +160,7 @@ func (h *ScriptDraftHandler) draftTextDetail(ctx context.Context, tenantID, proj
 		h.settleLLMTokens(ctx, tenantID, guardOpID, fix)
 		fixedClean, fixedCited := extractFactCitations(fix.Text)
 		fixedUnknown := unknownFactCitations(fixedCited, facts)
-		fixedReport := validation.CheckPreserved(validationSource, fixedClean)
+		fixedReport := validation.CheckPreservedWithOptional(requiredSource, optionalSource, fixedClean)
 		suspectSecond := draftOutputSuspect(language, fixedClean)
 		shortSecond := draftTooShort(fixedClean, snap.TargetSeconds)
 		echoSecond := draftEchoesSource(source, fixedClean)
@@ -292,12 +292,20 @@ func draftInstructions(mode narration.ScriptMode, kind draftInputKind, snap Scri
 	if snap.TargetSeconds > 0 {
 		parts = append(parts, fmt.Sprintf("控制成适合约 %d 秒口播的长度。", snap.TargetSeconds))
 	}
+	if deck := strings.TrimSpace(snap.DeckContext); deck != "" {
+		parts = append(parts, deck)
+	}
 	// 数字/单位/型号/量词的约束**与校验器同源**：等价写法与量词族说明直接取自 validation 包，
 	// 避免出现「指令说可以这样写、校验器却拒绝」的假失败——模型照着指令写、仍被判违规，
 	// 用户只看到整页回退原文，却查不出是谁的问题（M1/M3 的教训：同一件事两处各写一份必然漂移）。
 	// 量词自 M16 起参与判违规（"3 页" ≠ "3 个项目"），因此必须由校验器一并说明。
 	suffix := strings.Join(parts, "") +
-		"硬约束：① 原文中的数字、单位、日期、型号必须逐一保留，不得改写、替换或省略；" +
+		"口播组织：先给本页结论或主线，再用 1–3 个关键证据展开，最后用一句话承接下一页；" +
+		"不要按版面顺序逐条复读，不要机械罗列“然后我们看看……”；" +
+		"表格不逐格念数，挑最值、占比或变化讲；图片先说明它是什么、为什么在这里，再点关键细节，不逐项描述画面。" +
+		"标注为【可选用作佐证】的事实可按需引用，引用的数字必须与事实一致，不要求全部讲到；" +
+		"【必须讲到】的事实不能遗漏。" +
+		"硬约束：① 【必须讲到】事实与必现素材中的数字、单位、日期、型号必须逐一保留，不得改写、替换或省略；" +
 		// ② 由校验器按 counts 策略生成：策略放开了概括计数，指令却仍写"不要计数"，
 		// 模型只能把「四个用例」拆成别扭的无数字句子（M1/M3：同一件事两处各写一份必然漂移）。
 		validation.FormatCountHint() +

@@ -80,7 +80,7 @@ func TestScriptDraftCacheRevalidatesAgainstCurrentRules(t *testing.T) {
 	// 按生产同一套函数算出缓存 key，再种一份"旧规则下合格、现规则不合格"的稿子：
 	// 素材没有序号，稿件自行编号——insertedOrdinals=block 该拦。
 	instructions := draftInstructions(narration.ModePolish, in.Kind, snap) + factCitationInstruction(nil)
-	promptSource, _ := augmentDraftSource(source, nil)
+	promptSource, _, _ := augmentDraftSource(source, nil, nil)
 	key := h.scriptCacheKey("tenant-1", narration.ModePolish, "zh-CN", instructions, promptSource)
 	h.saveScriptCache(context.Background(), key, "本页介绍 100 型号A 的内容。第一个变化很重要。")
 

@@ -39,6 +39,8 @@ type ScriptDraftSnapshot struct {
 	CustomSources map[string]string `json:"customSources,omitempty"`
 	// Overwrite 为 true 时覆盖已有讲稿（用户显式"重新生成讲稿"）；false 时保持幂等（已有分段不覆盖）。
 	Overwrite bool `json:"overwrite,omitempty"`
+	// DeckContext 是整稿上下文（全篇标题大纲与前后页），由 worker 按当前页动态注入，不随任务快照序列化。
+	DeckContext string `json:"-"`
 }
 
 // ScriptDraftHandler 是 script_draft 任务的 worker handler：
@@ -116,6 +118,9 @@ const (
 type draftInput struct {
 	Kind draftInputKind
 	Text string
+	// OmitFromValidation 是 Text 中不进入"必保数字"基准的子串（表格形状的原文单元格）。
+	// 表格改由结构化事实与派生指标参与校验：允许只讲关键结论，不逼模型逐格念表。
+	OmitFromValidation []string
 }
 
 // stepTypePage 是逐页成稿步骤的 step_type（与 ingest 的 "pages"、narration 的
@@ -347,7 +352,9 @@ func (h *ScriptDraftHandler) Handle(ctx context.Context, job *pipeline.Job) erro
 			}
 			source := snap.Sources[pg.SlideID]
 			custom := snap.CustomSources[pg.SlideID]
-			outcome, reason, note, err := h.ensureDraft(runCtx, job.TenantID, snap.ProjectID, snap.RevisionNo, snap.Language, mode, pg, source, custom, snap, renderKeys, polisher, vision)
+			pageSnap := snap
+			pageSnap.DeckContext = buildDeckContext(pages, pg.SlideID)
+			outcome, reason, note, err := h.ensureDraft(runCtx, job.TenantID, snap.ProjectID, snap.RevisionNo, snap.Language, mode, pg, source, custom, pageSnap, renderKeys, polisher, vision)
 			if err != nil {
 				// 单页失败**不牵连其它页**：记该页失败步骤后继续。整任务最终仍返回错误，
 				// 借助「重试跳过已完成页」补跑，避免一页超时就让已完成的页白跑一遍。

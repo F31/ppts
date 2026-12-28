@@ -46,6 +46,16 @@ type parsedPage struct {
 	Shapes    []parsedShape `json:"shapes"`
 }
 
+// 事实级别（Requirement）：决定该事实进入校验基准的方式。
+//   - factRequirementMust（空串等价）：必须出现在讲稿中（文本页原有语义 / 表格主指标结论）。
+//   - factRequirementMay：可引用；引用必须一致，不引用不算错（表格明细、图片文字、派生指标）。
+//
+// PromptOnly 事实只进 prompt，不进必现基准；其值进入允许引用集合，避免模型转述画面描述被误杀。
+const (
+	factRequirementMust = "must_cover"
+	factRequirementMay  = "may_cite"
+)
+
 // draftFact is the first-step common contract between heterogeneous slide elements
 // and script generation. It deliberately mirrors SourceAnchor instead of replacing
 // it: anchors preserve provenance, facts provide prompt-ready atomic statements.
@@ -58,7 +68,9 @@ type draftFact struct {
 	Value       string  `json:"value"`
 	Confidence  float64 `json:"confidence,omitempty"`
 	Source      string  `json:"source"`
-	// PromptOnly 为 true 时该事实仅供 prompt 组织讲解，不进入校验基准
+	// Requirement 为空表示 must_cover（兼容既有仅文本事实路径）；may_cite 表示可引用但不强制。
+	Requirement string `json:"requirement,omitempty"`
+	// PromptOnly 为 true 时该事实仅供 prompt 组织讲解，不进入必现校验基准
 	// （视觉场景描述等自由文本，低置信度、非确定——M11 教训）。
 	PromptOnly bool `json:"promptOnly,omitempty"`
 }
@@ -72,10 +84,10 @@ type slideInsightSnapshot struct {
 
 // slideInsightVersion 是页面洞察快照的格式版本。
 //
-// v2（2026-11-02）：锚点/facts 不再包含页脚页码与版式编号。v1 的快照把「13」这类
-// 页码当成事实缓存了下来，命中旧缓存时过滤逻辑等于没生效——页面照旧"漏数字"降级。
-// 改判定口径必须升版本，否则线上旧快照会继续污染校验基准。
-const slideInsightVersion = "slide-insight-v2"
+// v2（2026-11-02）：锚点/facts 不再包含页脚页码与版式编号。
+// v3（2026-12-28）：表格派生洞察、事实分级（must_cover/may_cite）与视觉文字可选化；
+// 旧快照没有 Requirement 与派生指标，命中后会让校验退回"全量数字必现"——必须升版本。
+const slideInsightVersion = "slide-insight-v3"
 
 func (h *ScriptDraftHandler) loadPages(ctx context.Context, tenantID, projectID string, revisionNo int) ([]parsedPage, error) {
 	if projectID == "" {

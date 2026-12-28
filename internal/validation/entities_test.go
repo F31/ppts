@@ -284,3 +284,37 @@ func TestMeasureNotLeakedIntoEntityText(t *testing.T) {
 		t.Errorf("两处数量 3 → %v, want [number:3]（应去重）", got)
 	}
 }
+
+// TestCheckPreservedWithOptional 锁定两级基准语义：
+// required 必现；optional 允许不引用、引用必须一致；两者之外仍判新增。
+func TestCheckPreservedWithOptional(t *testing.T) {
+	const required = "核心结论：总收入 1000 万元"
+	const optional = "明细：华东 300 万元，华南 200 万元"
+
+	// 只讲核心结论、省略明细：OK（不再逼模型逐格念表）。
+	if r := CheckPreservedWithOptional(required, optional, "总收入达到 1000 万元。"); !r.OK() {
+		t.Fatalf("省略可选事实不应违规：missing=%v inserted=%v", FormatEntities(r.Missing), FormatEntities(r.Inserted))
+	}
+	// 准确引用可选事实：OK。
+	if r := CheckPreservedWithOptional(required, optional, "总收入 1000 万元，其中华东 300 万元。"); !r.OK() {
+		t.Fatalf("准确引用可选事实应放行：missing=%v inserted=%v", FormatEntities(r.Missing), FormatEntities(r.Inserted))
+	}
+	// 漏掉必现事实：missing。
+	if r := CheckPreservedWithOptional(required, optional, "本页介绍了业务情况。"); len(r.Missing) == 0 {
+		t.Fatalf("漏掉必现 1000 应判 missing")
+	}
+	// 编造两个基准都没有的数字：inserted。
+	if r := CheckPreservedWithOptional(required, optional, "总收入 1000 万元，同比增长 88%。"); len(r.Inserted) == 0 {
+		t.Fatalf("编造 88 应判 inserted")
+	}
+	// 篡改可选事实的数字：原 300 缺失不是问题，但 350 属于新增。
+	if r := CheckPreservedWithOptional(required, optional, "总收入 1000 万元，其中华东 350 万元。"); len(r.Inserted) == 0 {
+		t.Fatalf("篡改可选事实为 350 应判 inserted")
+	}
+	// optional 为空时与 CheckPreserved 等价。
+	got := CheckPreservedWithOptional(required, "", "总收入 1000 万元。")
+	want := CheckPreserved(required, "总收入 1000 万元。")
+	if !reflect.DeepEqual(got.OK(), want.OK()) || !reflect.DeepEqual(FormatEntities(got.Missing), FormatEntities(want.Missing)) {
+		t.Fatalf("optional 为空应与 CheckPreserved 等价：got=%+v want=%+v", got, want)
+	}
+}

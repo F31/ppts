@@ -55,18 +55,18 @@ func TestFactsFromAnchorsClassifiesKinds(t *testing.T) {
 }
 
 // TestAugmentDraftSourceWithAndWithoutFacts 锁定 prompt 与校验基准的拆分：
-// 有事实时 prompt 带 ID 编号、校验基准并入事实值；无事实时两者都保持原素材不变（原文/兼容路径）。
+// 有事实时 prompt 带 ID 编号、必现事实并入 required 基准；无事实时三返回一致透传原素材。
 func TestAugmentDraftSourceWithAndWithoutFacts(t *testing.T) {
-	// 无事实：双返回必须都等于原素材（缓存键、校验基准、model 输入全一致）。
-	plainPrompt, plainValidate := augmentDraftSource("容量 80GB", nil)
-	if plainPrompt != "容量 80GB" || plainValidate != "容量 80GB" {
-		t.Fatalf("nil facts must passthrough: prompt=%q validate=%q", plainPrompt, plainValidate)
+	// 无事实：三返回透传原素材（缓存键、校验基准、model 输入全一致）。
+	plainPrompt, plainRequired, plainOptional := augmentDraftSource("容量 80GB", nil, nil)
+	if plainPrompt != "容量 80GB" || plainRequired != "容量 80GB" || plainOptional != "" {
+		t.Fatalf("nil facts must passthrough: prompt=%q required=%q optional=%q", plainPrompt, plainRequired, plainOptional)
 	}
 	facts := []draftFact{
 		{ID: "fact-a", Value: "表格列：型号A 128GB"},
 		{ID: "fact-b", Value: "图中趋势上升"},
 	}
-	prompt, validate := augmentDraftSource("容量 80GB", facts)
+	prompt, required, optional := augmentDraftSource("容量 80GB", facts, nil)
 	if !strings.Contains(prompt, "[fact-a]") || !strings.Contains(prompt, "结构化事实") {
 		t.Errorf("prompt 缺少事实段落：%q", prompt)
 	}
@@ -74,9 +74,28 @@ func TestAugmentDraftSourceWithAndWithoutFacts(t *testing.T) {
 		t.Errorf("prompt 丢失原素材：%q", prompt)
 	}
 	for _, want := range []string{"容量 80GB", "表格列：型号A 128GB", "图中趋势上升"} {
-		if !strings.Contains(validate, want) {
-			t.Errorf("校验基准缺少 %q：%q", want, validate)
+		if !strings.Contains(required, want) {
+			t.Errorf("必现基准缺少 %q：%q", want, required)
 		}
+	}
+	if optional != "" {
+		t.Errorf("默认（空 Requirement）事实应按必现处理，optional 应为空：%q", optional)
+	}
+
+	// may_cite 事实进 prompt 与 optional，不进 required。
+	tiered := []draftFact{
+		{ID: "fact-a", Value: "核心结论 100", Requirement: factRequirementMust},
+		{ID: "fact-b", Value: "表格明细 200", Requirement: factRequirementMay},
+	}
+	prompt2, req2, opt2 := augmentDraftSource("本页素材", tiered, nil)
+	if !strings.Contains(prompt2, "【必须讲到】") || !strings.Contains(prompt2, "【可选用作佐证】") {
+		t.Fatalf("prompt 应按事实级别分区：%q", prompt2)
+	}
+	if !strings.Contains(req2, "核心结论 100") || strings.Contains(req2, "表格明细 200") {
+		t.Fatalf("required 只应含必现事实：%q", req2)
+	}
+	if !strings.Contains(opt2, "表格明细 200") {
+		t.Fatalf("optional 应含可引用事实：%q", opt2)
 	}
 }
 
@@ -136,8 +155,9 @@ func TestDraftTextWithFactsKeepsGuardSemantics(t *testing.T) {
 	}
 }
 
-// TestTableStatFacts 锁定表格确定性统计：数值列产出「最小/最大」范围事实，
-// 无表头列以列号兜底；非数值列不产出统计。
+// TestTableStatFacts 锁定表格确定性统计与事实分级：
+// 范围/排名保持既有可追溯性；主指标列排名为 must_cover、其余为 may_cite；
+// 新增合计/均值、最高占比、首末变化等由代码计算的派生指标（可选引用）。
 func TestTableStatFacts(t *testing.T) {
 	sh := parsedShape{
 		ID:   "shape-t1",
@@ -152,10 +172,6 @@ func TestTableStatFacts(t *testing.T) {
 		TableCols: 3,
 	}
 	facts := factsFromStructuredShapes(parsedPage{SlideID: "slide-1", Shapes: []parsedShape{sh}}, "")
-	// 2 个范围事实 + 2 个排名事实（容量/价格各 1）。
-	if len(facts) != 4 {
-		t.Fatalf("facts = %+v，want 4（2 范围 + 2 排名）", facts)
-	}
 	byKind := map[string][]draftFact{}
 	for _, f := range facts {
 		if f.ElementKind != "table" || f.Source != "structural" || f.Confidence != 1.0 {
@@ -179,20 +195,54 @@ func TestTableStatFacts(t *testing.T) {
 	if !strings.Contains(capFact.Value, "最小 80") || !strings.Contains(capFact.Value, "最大 256") {
 		t.Fatalf("容量列范围 = %q", capFact.Value)
 	}
-	// 排名事实：容量列数值最大 H900（256）、最小 A100（80）。
+	if capFact.Requirement != factRequirementMay {
+		t.Errorf("全列范围是可选佐证，应标 may_cite：%+v", capFact)
+	}
+
+	// 排名事实：容量列数值最大 H900（256）、最小 A100（80）；容量是主指标列 → must_cover。
 	if len(byKind["table_rank"]) != 2 {
 		t.Fatalf("table_rank facts = %+v", byKind["table_rank"])
 	}
-	rankText := strings.Join(func() []string {
-		out := make([]string, len(byKind["table_rank"]))
-		for i, f := range byKind["table_rank"] {
-			out[i] = f.Value
+	var capRank, priceRank *draftFact
+	for i := range byKind["table_rank"] {
+		if strings.Contains(byKind["table_rank"][i].Value, "容量(GB)") {
+			capRank = &byKind["table_rank"][i]
+		}
+		if strings.Contains(byKind["table_rank"][i].Value, "价格") {
+			priceRank = &byKind["table_rank"][i]
+		}
+	}
+	if capRank == nil || priceRank == nil {
+		t.Fatalf("排名事实缺列：%+v", byKind["table_rank"])
+	}
+	if !strings.Contains(capRank.Value, "数值最大的维度是「H900」（256）") ||
+		!strings.Contains(capRank.Value, "数值最小的维度是「A100」（80）") {
+		t.Fatalf("容量排名事实缺极值对应维度：%q", capRank.Value)
+	}
+	if capRank.Requirement != factRequirementMust {
+		t.Errorf("主指标列排名应标 must_cover：%+v", capRank)
+	}
+	if priceRank.Requirement != factRequirementMay {
+		t.Errorf("非主指标列排名应标 may_cite：%+v", priceRank)
+	}
+
+	// 派生指标：合计/均值、最高占比、首末变化，全部可选引用。
+	allDerived := strings.Join(func() []string {
+		out := make([]string, 0, 8)
+		for _, kind := range []string{"table_total", "table_share", "table_change"} {
+			for _, f := range byKind[kind] {
+				if f.Requirement != factRequirementMay {
+					t.Errorf("%s 应标 may_cite：%+v", kind, f)
+				}
+				out = append(out, f.Value)
+			}
 		}
 		return out
 	}(), "\n")
-	if !strings.Contains(rankText, "数值最大的维度是「H900」（256）") ||
-		!strings.Contains(rankText, "数值最小的维度是「A100」（80）") {
-		t.Fatalf("排名事实缺容量列极值对应维度：%q", rankText)
+	for _, want := range []string{"合计为 464", "平均为 154.67", "「H900」占比最高，约为 55.2%", "增加 176", "变化率 220%"} {
+		if !strings.Contains(allDerived, want) {
+			t.Errorf("派生指标缺少 %q：%s", want, allDerived)
+		}
 	}
 }
 
@@ -400,12 +450,15 @@ func TestAugmentDraftSourceCohesionInstruction(t *testing.T) {
 		{ID: "fact-a", ElementKind: "table", Value: "表格列「容量」数值范围：最小 80，最大 256"},
 		{ID: "fact-b", ElementKind: "chart", Value: "图表系列「华东」数值范围：最小 12.5，最大 1676"},
 	}
-	promptMulti, validateMulti := augmentDraftSource("容量 80GB", multi)
+	promptMulti, requiredMulti, optionalMulti := augmentDraftSource("容量 80GB", multi, nil)
 	if !strings.Contains(promptMulti, "【编排】") || !strings.Contains(promptMulti, "chart、table") {
 		t.Fatalf("多元素 prompt 应含编排指令（枚举 ElementKind 排序后）：%q", promptMulti)
 	}
-	if validateMulti != "容量 80GB\n表格列「容量」数值范围：最小 80，最大 256\n图表系列「华东」数值范围：最小 12.5，最大 1676" {
-		t.Fatalf("多元素校验基准应只含事实值，不含编排说明：%q", validateMulti)
+	if requiredMulti != "容量 80GB\n表格列「容量」数值范围：最小 80，最大 256\n图表系列「华东」数值范围：最小 12.5，最大 1676" {
+		t.Fatalf("多元素必现基准应只含素材与默认必现事实值，不含编排说明：%q", requiredMulti)
+	}
+	if optionalMulti != "" {
+		t.Fatalf("默认必现事实不应进 optional：%q", optionalMulti)
 	}
 
 	// 单元素页：事实虽多但同类型 → 无编排指令。
@@ -413,18 +466,18 @@ func TestAugmentDraftSourceCohesionInstruction(t *testing.T) {
 		{ID: "fact-a", ElementKind: "chart", Value: "图表系列「华东」数值范围：最小 12.5，最大 1676"},
 		{ID: "fact-b", ElementKind: "chart", Value: "图表系列「华北」数值范围：最小 8，最大 30"},
 	}
-	promptSingle, validateSingle := augmentDraftSource("销量", single)
+	promptSingle, requiredSingle, _ := augmentDraftSource("销量", single, nil)
 	if strings.Contains(promptSingle, "【编排】") {
 		t.Fatalf("单元素页不应有编排指令：%q", promptSingle)
 	}
-	if !strings.Contains(validateSingle, "销量") {
-		t.Fatalf("单元素页校验基准丢失素材：%q", validateSingle)
+	if !strings.Contains(requiredSingle, "销量") {
+		t.Fatalf("单元素页必现基准丢失素材：%q", requiredSingle)
 	}
 
-	// 无 facts：双基准都回到原素材。
-	plainP, plainV := augmentDraftSource("容量 80GB", nil)
-	if plainP != "容量 80GB" || plainV != "容量 80GB" {
-		t.Fatalf("nil facts 应透传：prompt=%q validate=%q", plainP, plainV)
+	// 无 facts：三返回透传原素材。
+	plainP, plainReq, plainOpt := augmentDraftSource("容量 80GB", nil, nil)
+	if plainP != "容量 80GB" || plainReq != "容量 80GB" || plainOpt != "" {
+		t.Fatalf("nil facts 应透传：prompt=%q required=%q optional=%q", plainP, plainReq, plainOpt)
 	}
 }
 
@@ -456,27 +509,33 @@ func TestElementTemplatePrompt(t *testing.T) {
 }
 
 // TestAugmentDraftSourceTemplateNoPollution 锁定模板/编排说明不进校验基准：
-// 多类型页 prompt 含模板与编排，但 validationSource 仍只有素材与事实值。
+// 多类型页 prompt 含模板与编排，但 required/optional 仍只有素材与事实值（无模板文字）。
 func TestAugmentDraftSourceTemplateNoPollution(t *testing.T) {
 	facts := []draftFact{
 		{ID: "fact-a", ElementKind: "chart", Value: "图表系列「华东」数值范围：最小 12.5，最大 1676"},
 		{ID: "fact-b", ElementKind: "table", Value: "表格列「容量」数值范围：最小 80，最大 256"},
 	}
-	prompt, validate := augmentDraftSource("销量 1676", facts)
+	prompt, required, optional := augmentDraftSource("销量 1676", facts, nil)
 	if !strings.Contains(prompt, "【讲解结构】") || !strings.Contains(prompt, "【编排】") {
 		t.Fatalf("多类型页 prompt 应含模板与编排：%q", prompt)
 	}
-	if strings.Contains(validate, "【讲解结构】") || strings.Contains(validate, "【编排】") ||
-		strings.Contains(validate, "优先讲") {
-		t.Fatalf("校验基准不应含模板/编排说明：%q", validate)
+	for _, text := range []string{required, optional} {
+		if strings.Contains(text, "【讲解结构】") || strings.Contains(text, "【编排】") ||
+			strings.Contains(text, "优先讲") {
+			t.Fatalf("校验基准不应含模板/编排说明：%q", text)
+		}
 	}
-	if validate != "销量 1676\n图表系列「华东」数值范围：最小 12.5，最大 1676\n表格列「容量」数值范围：最小 80，最大 256" {
-		t.Fatalf("校验基准应为素材+事实值：%q", validate)
+	if required != "销量 1676\n图表系列「华东」数值范围：最小 12.5，最大 1676\n表格列「容量」数值范围：最小 80，最大 256" {
+		t.Fatalf("必现基准应为素材+默认必现事实：%q", required)
+	}
+	if optional != "" {
+		t.Fatalf("全部默认必现时 optional 应为空：%q", optional)
 	}
 }
 
-// TestVisualScenePromptOnly 锁定视觉场景描述（visual_scene）的 PromptOnly 语义：
-// 进 prompt、不进校验基准（M11：低置信度自由文本不得作数字守门源）。
+// TestVisualScenePromptOnly 锁定视觉事实的分级语义：
+//   - visual_scene 低置信自由文本：只进 prompt/可选允许集，不作必现基准（M11）；
+//   - visual_text 图片文字：可引用但不强制（may_cite）——图片页不该被逼逐字念出图中所有数字。
 func TestVisualScenePromptOnly(t *testing.T) {
 	anchors := []narration.SourceAnchor{
 		{SlideID: "slide-1", Kind: "visual_scene", Raw: "页面左侧是产品实拍图，右侧为参数表", Confidence: 0.5},
@@ -492,29 +551,38 @@ func TestVisualScenePromptOnly(t *testing.T) {
 	if facts[1].PromptOnly || isSceneKind(facts[1].Kind) {
 		t.Fatalf("visual_text 不应 PromptOnly：%+v", facts[1])
 	}
+	if facts[1].Requirement != factRequirementMay {
+		t.Fatalf("visual_text 应为 may_cite（允许引用、不强制）：%+v", facts[1])
+	}
 
-	prompt, validate := augmentDraftSource("容量 128GB", facts)
-	if !strings.Contains(prompt, "整页视觉场景：页面左侧是产品实拍图") {
-		t.Fatalf("prompt 应含场景描述：%q", prompt)
+	prompt, required, optional := augmentDraftSource("容量参数", facts, nil)
+	if !strings.Contains(prompt, "整页视觉场景：页面左侧是产品实拍图") || !strings.Contains(prompt, "【画面理解参考】") {
+		t.Fatalf("prompt 应含场景描述与画面参考分区：%q", prompt)
 	}
-	// 校验基准必须含 visual_text 的 128GB，但不得含场景描述。
-	if !strings.Contains(validate, "128GB") {
-		t.Fatalf("校验基准应含 visual_text：%q", validate)
+	if !strings.Contains(prompt, "【可选用作佐证】") || !strings.Contains(prompt, "128GB") {
+		t.Fatalf("prompt 应把图片文字放进可选事实：%q", prompt)
 	}
-	if strings.Contains(validate, "页面左侧是产品实拍图") {
-		t.Fatalf("校验基准不应含视觉场景描述：%q", validate)
+	// 必现基准只含原素材（容量参数），不含 visual_text 与场景描述，不逼模型念图。
+	if required != "容量参数" {
+		t.Fatalf("必现基准不应包含可选视觉事实：%q", required)
+	}
+	if !strings.Contains(optional, "128GB") {
+		t.Fatalf("可选基准应允许引用 visual_text：%q", optional)
+	}
+	if strings.Contains(required, "页面左侧是产品实拍图") {
+		t.Fatalf("必现基准不应包含视觉场景描述：%q", required)
 	}
 }
 
-// TestDraftTextSceneCitationValid 锁定视觉场景也可被引用且校验通过——
-// 引用校验只看 ID 存在性，与事实是否 PromptOnly 无关。
+// TestDraftTextSceneCitationValid 锁定视觉可选事实也可被引用且校验通过——
+// 引用校验只看 ID 存在性；可选事实（may_cite）准确引用不判新增。
 func TestDraftTextSceneCitationValid(t *testing.T) {
-	const source = "容量 128GB"
+	const source = "容量参数"
 	facts := []draftFact{
 		{ID: "fact-a", ElementKind: "image", Kind: "visual_scene", Value: "整页视觉场景：产品实拍与参数表", PromptOnly: true},
-		{ID: "fact-b", ElementKind: "image", Kind: "visual_text", Value: "图片/页面视觉观察：128GB"},
+		{ID: "fact-b", ElementKind: "image", Kind: "visual_text", Value: "图片/页面视觉观察：128GB", Requirement: factRequirementMay},
 	}
-	f := &fakeRewriter{replies: []string{"容量为 128GB〔fact-a〕，配图展示了产品实拍。〔fact-b〕"}}
+	f := &fakeRewriter{replies: []string{"从图上看容量为 128GB〔fact-b〕，配图展示了产品实拍。〔fact-a〕"}}
 	h := newDraftHandlerForTest(f)
 	text, _, degraded, err := h.draftText(context.Background(), "tenant-1", "project-1", "slide-1", "zh-CN",
 		narration.ModePolish, draftInput{Kind: inputPage, Text: source}, facts, ScriptDraftSnapshot{}, f)
@@ -522,13 +590,13 @@ func TestDraftTextSceneCitationValid(t *testing.T) {
 		t.Fatalf("draftText: %v", err)
 	}
 	if degraded || len(f.calls) != 1 {
-		t.Fatalf("合法场景引用应一次通过（calls=%d, degraded=%v）", len(f.calls), degraded)
+		t.Fatalf("合法可选事实引用应一次通过（calls=%d, degraded=%v）", len(f.calls), degraded)
 	}
 	if strings.Contains(text, "〔") {
 		t.Fatalf("落库文本应剥离引用标记：%q", text)
 	}
-	if !strings.Contains(text, "配图展示了产品实拍") {
-		t.Fatalf("场景描述应进入讲解：%q", text)
+	if !strings.Contains(text, "配图展示了产品实拍") || !strings.Contains(text, "128GB") {
+		t.Fatalf("可选事实应能进入讲解：%q", text)
 	}
 }
 

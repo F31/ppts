@@ -357,20 +357,40 @@ func CheckPreserved(source, target string) Report {
 // 默认策略只有一份（内嵌规则表）；这里把策略参数化，是为了让"换一套严格程度"不必
 // 改判定逻辑，也让测试能直接构造策略而不依赖全局状态。
 func CheckPreservedWithPolicy(source, target string, policy Counts) Report {
-	src := ExtractEntities(source)
+	return checkPreservedScoped(source, "", target, policy)
+}
+
+// CheckPreservedWithOptional 使用两级基准做事实守门：
+//   - required 中的实体必须出现在目标文本里（缺一即 missing）；
+//   - optional 是允许引用的可选事实（表格明细单元格、图片文字、派生指标等）：
+//     不引用不算错，引用时数字必须与来源一致，超出 required ∪ optional 的新增实体仍判 inserted。
+//
+// 目的：表格/图片页的讲解应当"挑重点讲"而不是逐格复述；把全部原文数字当必现事实
+// 会逼模型念表或反复降级。降低"省略"压力的同时，不放松"不得编造、不得篡改"。
+// optional 为空时与 CheckPreserved 完全等价。
+func CheckPreservedWithOptional(required, optional, target string) Report {
+	return checkPreservedScoped(required, optional, target, counts)
+}
+
+func checkPreservedScoped(required, optional, target string, policy Counts) Report {
+	src := ExtractEntities(required)
+	allowed := src
+	if strings.TrimSpace(optional) != "" {
+		allowed = append(append([]Entity{}, src...), ExtractEntities(optional)...)
+	}
 	dst := ExtractEntities(target)
 	missing := make([]Entity, 0)
 	inserted := make([]Entity, 0)
 	warnings := make([]Entity, 0)
 	for _, e := range src {
-		// 素材有、目标没有 → 一律违规。这一侧不存在"策略放行"：事实被删是失真，
+		// 必现素材有、目标没有 → 一律违规。这一侧不存在"策略放行"：事实被删是失真，
 		// 与"多算了一个条目数"不是一回事。
 		if !hasCompatible(dst, e) {
 			missing = append(missing, e)
 		}
 	}
 	for _, e := range dst {
-		if hasCompatible(src, e) {
+		if hasCompatible(allowed, e) {
 			continue
 		}
 		if toleratedInsertion(e, policy) {

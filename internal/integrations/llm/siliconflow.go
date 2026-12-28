@@ -238,21 +238,26 @@ func (p *SiliconFlowProvider) ExtractVisual(ctx context.Context, req VisualExtra
 	if len(req.ImagePNG) == 0 {
 		return nil, errors.New("llm: image png is required")
 	}
-	prompt := "请从这页 PPT 截图中提取两件事：① 可见的关键文字事实（标题、数字、单位、型号、日期、图表标签），" +
-		"每项形如 {\"kind\":\"visual_text\",\"raw\":\"原文\",\"confidence\":0.7}；" +
-		"② 一条整页场景描述（{\"kind\":\"visual_scene\",\"raw\":\"这张图整体展示了什么、主体对象与布局\"}）。" +
-		"只输出 JSON 数组，不要输出解释。"
+	prompt := "请从这页 PPT 截图中提取结构化视觉观察，只输出 JSON 数组（形如 [{\"kind\":\"...\",\"raw\":\"...\",\"confidence\":0.7}]），不要输出解释。\n" +
+		"按实际出现的内容选择以下类型（没有就省略，不要编造）：\n" +
+		"① visual_text：关键可见文字（标题、核心数字、单位、型号、日期、图表标签）；只挑关键项，不要逐字抄录所有小字或装饰文字；\n" +
+		"② visual_scene：一条整页场景描述（这页整体展示了什么、主体元素与布局，用于理解画面）；\n" +
+		"③ visual_diagram：若含架构图/流程图/结构图，用一两句话说明层级、节点与调用/流转关系，不要只罗列节点名；\n" +
+		"④ visual_screenshot：若含软件界面/终端/网页截图，说明界面用途与画面中展示的关键操作或数据区域；\n" +
+		"⑤ visual_photo：若含实拍照片或产品图，说明主体、场景与它可能支撑的页面主题（只基于可见特征）；\n" +
+		"⑥ visual_table_image：若表格是图片而非可编辑表格，说明表头含义、关键行与明显趋势，供讲解引用。\n" +
+		"置信度 0–0.85；看不清或不确定的内容不要写。"
 	payload := chatRequest{
 		Model: p.visionModel,
 		Messages: []chatMessage{
-			{Role: "system", Content: "你是 PPT 页面视觉理解助手，只基于截图可见内容提取事实，不猜测。"},
+			{Role: "system", Content: "你是 PPT 页面视觉理解助手，只基于截图可见内容提取结构化观察，不猜测；输出合法 JSON 数组。"},
 			{Role: "user", Content: []chatContentPart{
 				{Type: "text", Text: prompt},
 				{Type: "image_url", ImageURL: &chatImageURL{URL: "data:image/png;base64," + base64.StdEncoding.EncodeToString(req.ImagePNG)}},
 			}},
 		},
 		Temperature: 0.1,
-		MaxTokens:   800,
+		MaxTokens:   1000,
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {
