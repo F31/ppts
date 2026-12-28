@@ -81,7 +81,7 @@ func TestScriptDraftCacheRevalidatesAgainstCurrentRules(t *testing.T) {
 	// 素材没有序号，稿件自行编号——insertedOrdinals=block 该拦。
 	instructions := draftInstructions(narration.ModePolish, in.Kind, snap) + factCitationInstruction(nil)
 	promptSource, _, _ := augmentDraftSource(source, nil, nil)
-	key := h.scriptCacheKey("tenant-1", narration.ModePolish, "zh-CN", instructions, promptSource)
+	key := h.scriptCacheKey("tenant-1", narration.ModePolish, "zh-CN", instructions, promptSource, "")
 	h.saveScriptCache(context.Background(), key, "本页介绍 100 型号A 的内容。第一个变化很重要。")
 
 	text, _, degraded, err := h.draftText(context.Background(), "tenant-1", "project-1", "slide-1", "zh-CN",

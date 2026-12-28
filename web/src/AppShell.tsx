@@ -97,14 +97,14 @@ export function AppShell({ children, role, roleReady = true }: { children: React
 
   // 个人资料弹窗
   const [profileOpen, setProfileOpen] = useState(false);
-  const profileDialogRef = useDialogA11y<HTMLDivElement>(() => setProfileOpen(false));
+  const profileDialogRef = useDialogA11y<HTMLDivElement>(() => setProfileOpen(false), profileOpen);
   const [profileDraft, setProfileDraft] = useState<MyProfile>({ username: '', fullName: '', gender: '', birthDate: '', phone: '' });
   const [profileLoading, setProfileLoading] = useState(false);
   const [profileSaving, setProfileSaving] = useState(false);
   const [profileError, setProfileError] = useState('');
   const [profileDone, setProfileDone] = useState(false);
   const [changePasswordOpen, setChangePasswordOpen] = useState(false);
-  const changePasswordDialogRef = useDialogA11y<HTMLDivElement>(() => setChangePasswordOpen(false));
+  const changePasswordDialogRef = useDialogA11y<HTMLDivElement>(() => setChangePasswordOpen(false), changePasswordOpen);
   const [pwCurrent, setPwCurrent] = useState('');
   const [pwNew, setPwNew] = useState('');
   const [pwConfirm, setPwConfirm] = useState('');

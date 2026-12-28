@@ -31,6 +31,13 @@ type TextRewriter interface {
 	Rewrite(ctx context.Context, req RewriteRequest) (RewriteResult, error)
 }
 
+// CacheIdentityProvider 是可选能力：返回稳定的模型/适配器缓存标识。
+// 调用方把该标识纳入内容缓存 key，使切换模型或网关后不会复用旧模型的产出；
+// 未实现时退化为空标识（兼容既有测试替身与嵌入实现）。
+type CacheIdentityProvider interface {
+	CacheIdentity() string
+}
+
 // VisualExtractRequest asks a vision model to extract visible facts from one slide image.
 type VisualExtractRequest struct {
 	LogicalOpID string

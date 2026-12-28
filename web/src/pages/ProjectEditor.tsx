@@ -4,6 +4,8 @@ import { downloadArtifactById } from '../artifactDownload';
 
 import { useExportCompletion } from './projectEditor/useExportCompletion';
 import { EditorThumbList } from './projectEditor/EditorThumbList';
+import { EditorStagePanel } from './projectEditor/EditorStagePanel';
+import { EditorShortcutsDialog } from './projectEditor/EditorShortcutsDialog';
 import {
   ConnectError,
   animationSpecsOf,
@@ -49,7 +51,6 @@ import {
 } from '../api';
 import { describeApiError, isNotFound } from '../apiError';
 import { Player } from '../Player';
-import { StagePlayback } from '../StagePlayback';
 import { can } from '../permissions';
 import type { AnimationStagePreview } from '../animationPreview';
 import { evaluateDraftJob, planScriptReuse, type DraftJobOutcome } from '../oneClickJob';
@@ -158,6 +159,7 @@ export function ProjectEditor({
   );
   const [stageZoom, setStageZoom] = useState(100);
   const [notesOpen, setNotesOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [realScripts, setRealScripts] = useState<Record<string, ScriptRevision>>({});
   // scriptsLoaded：已有讲稿是否已加载完成。用于避免加载窗口内误判"该页没有讲稿"而自动补建。
   const [scriptsLoaded, setScriptsLoaded] = useState(false);
@@ -272,7 +274,7 @@ export function ProjectEditor({
   const [stageError, setStageError] = useState('');
   // 一键成片：顶部唯一的主动作，把讲稿 → 配音 → 动效 → 导出成片串成一条可跳步的流水线。
   const [oneClickOpen, setOneClickOpen] = useState(false);
-  const oneClickDialogRef = useDialogA11y<HTMLElement>(() => setOneClickOpen(false));
+  const oneClickDialogRef = useDialogA11y<HTMLElement>(() => setOneClickOpen(false), oneClickOpen);
   const [oneClickSteps, setOneClickSteps] = useState({ script: true, voice: true, animation: true, export: true });
   const [oneClickPreset, setOneClickPreset] = useState('business-calm');
   const [oneClickFilmForm, setOneClickFilmForm] = useState<'gaze' | 'reveal'>('gaze');
@@ -306,7 +308,8 @@ export function ProjectEditor({
   }, []);
 
   const [oneDraftOpen, setOneDraftOpen] = useState(false);
-  const oneDraftDialogRef = useDialogA11y<HTMLElement>(() => setOneDraftOpen(false));
+  const oneDraftDialogRef = useDialogA11y<HTMLElement>(() => setOneDraftOpen(false), oneDraftOpen);
+  const shortcutsDialogRef = useDialogA11y<HTMLDivElement>(() => setShortcutsOpen(false), shortcutsOpen);
   // 项目讲稿语言：'' = 浏览器默认；一键成稿选定语言后切换，使面板与生成的讲稿一致。
   const [scriptLanguage, setScriptLanguage] = useState<string>(() => {
     try {
@@ -1016,12 +1019,18 @@ export function ProjectEditor({
   const arrowNavRef = useRef<(event: KeyboardEvent) => void>(() => {});
   arrowNavRef.current = (event) => {
     if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
-    if (oneDraftOpen || activeScriptTab !== 'script' || exportOpen || oneClickOpen) return;
     const active = document.activeElement as HTMLElement | null;
     const tag = active ? active.tagName.toLowerCase() : '';
     const isTextInput =
       tag === 'input' || tag === 'select' || tag === 'textarea' || Boolean(active?.isContentEditable);
     if (isTextInput) return;
+    if (event.key === '?') {
+      if (oneDraftOpen || exportOpen || oneClickOpen) return;
+      event.preventDefault();
+      setShortcutsOpen(true);
+      return;
+    }
+    if (oneDraftOpen || activeScriptTab !== 'script' || exportOpen || oneClickOpen) return;
     if (slidesState.mode !== 'real' || slidesState.slides.length === 0) return;
     if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight' && event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
     const idx = slidesState.slides.findIndex((slide) => slide.slideId === activeSlideID);
@@ -2251,6 +2260,9 @@ export function ProjectEditor({
           onRetry={() => void openScriptCompare()}
         />
       )}
+      {shortcutsOpen && (
+        <EditorShortcutsDialog dialogRef={shortcutsDialogRef} onClose={() => setShortcutsOpen(false)} />
+      )}
       </div>
     );
   }
@@ -2322,6 +2334,9 @@ export function ProjectEditor({
             </button>
             <button type="button" className="icon-btn plain" onClick={() => setCollabOpen(true)} title={t('collab.open')} aria-label={t('collab.open')} data-action="open-project-collaboration">
               <Icon name="users" size={16} />
+            </button>
+            <button type="button" className="icon-btn plain" onClick={() => setShortcutsOpen(true)} title={t('editor.shortcutsTitle')} aria-label={t('editor.shortcutsHelp')} data-action="open-shortcuts">
+              ?
             </button>
           </div>
           {canExport && realManifest && (
@@ -2404,88 +2419,31 @@ export function ProjectEditor({
           )}
         </aside>
 
-        <section className="ws-stage" aria-label={t('editor.slidePreview')}>
-          <div className="stage-top">
-            <span>{t('editor.pageOfLabel', { current: activeIndex >= 0 ? activeIndex + 1 : 0, total: pageCount })}</span>
-            <div className="stage-top-controls">
-              {slidesState.mode === 'real' && activeSlideID && (
-                <button type="button" className="ws-notes-toggle" onClick={() => setNotesOpen((v) => !v)} aria-pressed={notesOpen}>
-                  {t('editor.notesEyebrow')}
-                </button>
-              )}
-              <div className="stage-zoom">
-                <button type="button" onClick={() => setStageZoom((z) => Math.max(60, z - 10))} aria-label={t('editor.zoomOut')}>−</button>
-                <span>{stageZoom}%</span>
-                <button type="button" onClick={() => setStageZoom((z) => Math.min(160, z + 10))} aria-label={t('editor.zoomIn')}>+</button>
-              </div>
-            </div>
-          </div>
-
-          <div className="ws-stage-canvas-box">
-            <div className="ws-stage-scale" style={{ width: `${stageZoom}%` }}>
-              {stagePreview ? (
-                <div className="slide-stage-preview">
-                  <StagePlayback scene={stagePreview.scene} />
-                  {stageError && <p className="form-error" role="alert">{stageError}</p>}
-                  <div className="slide-stage-bar">
-                    <span className="form-hint nowrap-ellipsis">
-                      {stagePreview.layers > 0 ? t('editor.animationPreviewLayers', { count: stagePreview.layers }) : stagePreview.focusNotices.length > 0 ? t('editor.animationPreviewGaze') : t('editor.animationPreviewStatic')}
-                    </span>
-                    <button type="button" className="button-ghost" onClick={clearStagePreview}>{t('editor.animationPreviewClose')}</button>
-                  </div>
-                </div>
-              ) : realManifest ? (
-<Player
-              key={realManifest.timelineKey}
-              manifest={realManifest}
-              activeSlideId={activeSlideID || undefined}
-              activeImageUrl={activeStageImageURL}
-              activeImageLabel={activeSlide?.title}
-              embedded
-              onSlideChange={handleSlideSelect}
-            />
-              ) : activeStageImageURL ? (
-                <div className="ws-static-slide-card"><img className="ws-slide-img" src={activeStageImageURL} alt={activeSlide?.title ?? activeSlideID} fetchPriority="high" /></div>
-              ) : renderUnavailable ? (
-                <div className="slide-preview-empty">{t('editor.rendererUnavailable')}</div>
-              ) : slidesState.mode === 'failed' ? (
-                <div className="slide-preview-empty">{slidesState.message}</div>
-              ) : (
-                <div className="slide-preview-empty">{t('editor.renderPending')}</div>
-              )}
-            </div>
-          </div>
-
-          {notesOpen && slidesState.mode === 'real' && activeSlideID && (
-            <section className="ws-notes-panel" aria-label={t('editor.notesAria')}>
-              <header className="ws-notes-panel-head">
-                <span className="ws-notes-panel-title">
-                  {t('editor.notesEyebrow')}
-                  <small>{t('editor.pageOfLabel', { current: activeIndex >= 0 ? activeIndex + 1 : 0, total: pageCount })}</small>
-                </span>
-                <span className="ws-notes-panel-status">{notesSaving ? t('common.saving') : ''}</span>
-              </header>
-              <textarea
-                className="notes-textarea"
-                value={notesSlideID === activeSlideID ? slideNotesText : ''}
-                readOnly={notesSlideID !== activeSlideID}
-                onChange={(e) => setSlideNotesText(e.currentTarget.value)}
-                onBlur={() => {
-                  if (notesSlideID === activeSlideID) scheduleSaveNotes(slideNotesText, activeSlideID, initRevisionNo ?? currentRevision);
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.nativeEvent.isComposing && notesSlideID === activeSlideID) {
-                    e.preventDefault();
-                    scheduleSaveNotes(slideNotesText, activeSlideID, initRevisionNo ?? currentRevision);
-                  }
-                }}
-                placeholder={t('editor.notesPlaceholder')}
-                rows={3}
-              />
-              {notesError && <p className="form-error" role="alert">{notesError}</p>}
-            </section>
-          )}
-        </section>
+        <EditorStagePanel
+          activeIndex={activeIndex}
+          pageCount={pageCount}
+          activeSlideID={activeSlideID}
+          slidesMode={slidesState.mode}
+          slidesMessage={slidesState.mode === 'failed' ? slidesState.message : undefined}
+          notesOpen={notesOpen}
+          onToggleNotes={() => setNotesOpen((v) => !v)}
+          stageZoom={stageZoom}
+          onZoomStep={(delta) => setStageZoom((z) => Math.min(160, Math.max(60, z + delta)))}
+          stagePreview={stagePreview}
+          stageError={stageError}
+          onClearStagePreview={clearStagePreview}
+          realManifest={realManifest}
+          activeStageImageURL={activeStageImageURL}
+          activeSlideTitle={activeSlide?.title}
+          onSlideSelect={handleSlideSelect}
+          renderUnavailable={renderUnavailable}
+          notesSlideID={notesSlideID}
+          slideNotesText={slideNotesText}
+          onNotesChange={setSlideNotesText}
+          onSaveNotes={() => scheduleSaveNotes(slideNotesText, activeSlideID, initRevisionNo ?? currentRevision)}
+          notesSaving={notesSaving}
+          notesError={notesError}
+        />
 
         {scriptOpen ? (
           <aside className="ws-panel" aria-label={t('editor.scriptEyebrow')}>
@@ -2831,6 +2789,9 @@ export function ProjectEditor({
           onApply={applyScriptCompare}
           onRetry={() => void openScriptCompare()}
         />
+      )}
+      {shortcutsOpen && (
+        <EditorShortcutsDialog dialogRef={shortcutsDialogRef} onClose={() => setShortcutsOpen(false)} />
       )}
     </div>
   );

@@ -4,6 +4,8 @@ import { useEffect, useRef } from 'react';
 // 能力：打开时把焦点移入对话框（首个可聚焦元素或对话框本身）、Tab/Shift+Tab
 // 在对话框内循环（焦点陷阱）、Esc 关闭、关闭后焦点返回触发元素。
 // 用法：把返回的 ref 挂到 role="dialog" 元素上，并补 aria-modal="true"。
+// 若对话框在父组件里条件渲染（hook 在父组件、ref 传入子组件），必须把开关状态
+// 作为 active 传入：否则 effect 只在父组件挂载时跑一次，弹窗打开后焦点陷阱/Esc 不生效。
 const FOCUSABLE = [
   'a[href]',
   'button:not([disabled])',

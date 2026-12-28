@@ -59,7 +59,7 @@ func (h *ScriptDraftHandler) draftTextDetail(ctx context.Context, tenantID, proj
 	// 同一份稿子/同一批参数反复生成（补页、重试、改投影前后）时命中率很高。
 	var cacheKey objectstore.ObjectKey
 	if !h.disableCache {
-		cacheKey = h.scriptCacheKey(tenantID, mode, language, instructions, promptSource)
+		cacheKey = h.scriptCacheKey(tenantID, mode, language, instructions, promptSource, scriptCacheModelIdentity(polisher))
 		// 缓存也可能是脏的（历史版本把 number:3 写进过正文，截断成 69 字残稿，
 		// 或干脆把页面文字原样存了下来）：命中后仍要过质量判定，
 		// 否则一次坏产出会被缓存永久复用。
@@ -199,10 +199,23 @@ func (h *ScriptDraftHandler) draftTextDetail(ctx context.Context, tenantID, proj
 // scriptDraftCacheAssetType 是讲稿内容缓存的资产类型（租户级共享缓存段）。
 const scriptDraftCacheAssetType = "scriptdraft"
 
-// scriptCacheKey 由「租户 + 模式 + 语言 + 指令 + 素材」派生内容地址。
-// 指令已编码 audience/style/length/targetSeconds 等参数，故参数变化会自然落到不同缓存。
-func (h *ScriptDraftHandler) scriptCacheKey(tenantID string, mode narration.ScriptMode, language, instructions, source string) objectstore.ObjectKey {
-	sum := hashBytes([]byte(string(mode) + "\x00" + language + "\x00" + instructions + "\x00" + source))
+// scriptPromptVersion 是讲稿生成提示词语义版本：提示词素材/规则结构变化但文案未变时，
+// 也应主动抬升版本使旧缓存失效。
+const scriptPromptVersion = "2026-12-28.1"
+
+// scriptCacheModelIdentity 取供应商的稳定模型标识；未实现可选接口时为空。
+func scriptCacheModelIdentity(p llm.TextRewriter) string {
+	if id, ok := p.(llm.CacheIdentityProvider); ok {
+		return strings.TrimSpace(id.CacheIdentity())
+	}
+	return ""
+}
+
+// scriptCacheKey 由「提示词版本 + 模型标识 + 租户 + 模式 + 语言 + 指令 + 素材」派生内容地址。
+// 指令已编码 audience/style/length/targetSeconds 等参数，故参数变化会自然落到不同缓存；
+// 模型/提示词版本变化也必须换 key，否则切换模型或升级提示词后会复用旧产出。
+func (h *ScriptDraftHandler) scriptCacheKey(tenantID string, mode narration.ScriptMode, language, instructions, source, modelIdentity string) objectstore.ObjectKey {
+	sum := hashBytes([]byte(scriptPromptVersion + "\x00" + modelIdentity + "\x00" + string(mode) + "\x00" + language + "\x00" + instructions + "\x00" + source))
 	return objectstore.ObjectKey{
 		TenantID: tenantID, ProjectID: sharedCacheProject, Revision: "cache",
 		AssetType: scriptDraftCacheAssetType, AssetID: sum, Ext: "json",

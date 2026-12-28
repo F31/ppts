@@ -101,6 +101,11 @@ type SiliconFlowProvider struct {
 	client      *http.Client
 }
 
+// CacheIdentity 实现 CacheIdentityProvider：模型切换后讲稿内容缓存自动失效。
+func (p *SiliconFlowProvider) CacheIdentity() string {
+	return "siliconflow:" + p.model
+}
+
 func (p *SiliconFlowProvider) Rewrite(ctx context.Context, req RewriteRequest) (RewriteResult, error) {
 	if strings.TrimSpace(req.SourceText) == "" {
 		return RewriteResult{}, errors.New("llm: source text is required")

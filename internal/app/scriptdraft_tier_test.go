@@ -261,3 +261,28 @@ func TestTableIndexColumnSkippedAndNotesSourceExcluded(t *testing.T) {
 		t.Fatalf("notes 来源不应包含页面表格事实：%+v", got)
 	}
 }
+
+type identityRewriter struct {
+	fakeRewriter
+	id string
+}
+
+func (r *identityRewriter) CacheIdentity() string { return r.id }
+
+// TestScriptCacheKeyIncludesModelIdentity：切换模型后缓存 key 必须不同，避免复用旧模型产出。
+func TestScriptCacheKeyIncludesModelIdentity(t *testing.T) {
+	h := NewScriptDraftHandler(nil, nil)
+	a := &identityRewriter{id: "siliconflow:model-a"}
+	b := &identityRewriter{id: "siliconflow:model-b"}
+	if scriptCacheModelIdentity(a) != "siliconflow:model-a" {
+		t.Fatalf("CacheIdentity 未生效")
+	}
+	ka := h.scriptCacheKey("t", narration.ModePolish, "zh-CN", "instr", "src", scriptCacheModelIdentity(a))
+	kb := h.scriptCacheKey("t", narration.ModePolish, "zh-CN", "instr", "src", scriptCacheModelIdentity(b))
+	if ka.AssetID == kb.AssetID {
+		t.Fatalf("不同模型必须得到不同缓存 key")
+	}
+	if ka.AssetID != h.scriptCacheKey("t", narration.ModePolish, "zh-CN", "instr", "src", scriptCacheModelIdentity(a)).AssetID {
+		t.Fatalf("同一模型/输入应稳定得到相同缓存 key")
+	}
+}
