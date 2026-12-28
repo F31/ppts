@@ -496,16 +496,19 @@ export function Player({ manifest, activeSlideId, activeSlideIndex = -1, activeI
             <strong>{displaySubtitle?.text ?? t('player.waitingSubtitle')}</strong>
           </div>
         )}
-        {subtitlesEnabled && spokenSubtitle && (
-          <div className="subtitle-strip">
+        {buffering && <div className="player-buffering">{t('player.buffering')}</div>}
+      </div>
+
+      {subtitlesEnabled && timeline.subtitles.length > 0 && (
+        <div className="subtitle-strip">
+          {spokenSubtitle && (
             <span className="subtitle-line">
               {spokenSubtitle.before && <span className="subtitle-spoken">{spokenSubtitle.before}</span>}
               <span>{spokenSubtitle.after}</span>
             </span>
-          </div>
-        )}
-        {buffering && <div className="player-buffering">{t('player.buffering')}</div>}
-      </div>
+          )}
+        </div>
+      )}
 
       <div className="player-dock proto-dock" aria-label={t('player.dock')} onFocus={showFullscreenControls} onMouseEnter={showFullscreenControls}>
         <div className="proto-progress">

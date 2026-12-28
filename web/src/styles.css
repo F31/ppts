@@ -248,10 +248,6 @@ button, textarea, input { font: inherit; }
 .slide-fallback { height: 430px; display: grid; place-content: center; text-align: center; gap: 18px; padding: 36px; }
 .slide-fallback span { color: #67e8f9; letter-spacing: .2em; text-transform: uppercase; }
 .slide-fallback strong { font-size: clamp(24px, 3vw, 42px); max-width: 720px; }
-.subtitle-strip { position: absolute; left: 24px; right: 24px; bottom: 22px; min-height: 46px; border-radius: 12px; padding: 12px 18px; background: rgba(0,0,0,.62); text-align: center; font-size: 20px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.subtitle-line { display: block; overflow: hidden; text-overflow: ellipsis; }
-.subtitle-spoken { color: #facc15; }
-.slide-fallback .subtitle-spoken { color: #facc15; }
 .player-controls { display: flex; gap: 10px; align-items: center; margin: 16px 0 8px; color: var(--text-body); }
 .player-controls button { border: 0; border-radius: 8px; padding: 10px 15px; cursor: pointer; color: #07111f; background: #67e8f9; font-weight: 800; }
 .player-controls button + button { color: #edf1f7; background: rgba(255,255,255,.08); }
@@ -275,8 +271,6 @@ button, textarea, input { font: inherit; }
 .player-card.is-fullscreen, .player-card:fullscreen { width: 100vw; height: 100vh; max-width: none; border: 0; border-radius: 0; padding: 0; background: #000; box-shadow: none; display: grid; grid-template-rows: 1fr; overflow: hidden; }
 .player-card.is-fullscreen .viewport, .player-card:fullscreen .viewport { width: 100vw; height: 100vh; min-height: 100vh; border-radius: 0; background: #000; }
 .player-card.is-fullscreen .viewport img, .player-card:fullscreen .viewport img { width: 100vw; height: 100vh; object-fit: contain; background: #000; }
-.player-card.is-fullscreen .subtitle-strip, .player-card:fullscreen .subtitle-strip { bottom: 104px; left: max(28px, env(safe-area-inset-left, 0px)); right: max(28px, env(safe-area-inset-right, 0px)); transition: opacity .18s ease, transform .18s ease; }
-.player-card.is-fullscreen:not(.controls-visible) .subtitle-strip, .player-card:fullscreen:not(.controls-visible) .subtitle-strip { bottom: 34px; }
 .player-card.is-fullscreen .player-dock, .player-card:fullscreen .player-dock { position: absolute; left: 50%; right: auto; bottom: max(22px, env(safe-area-inset-bottom, 0px)); z-index: 30; width: min(960px, calc(100vw - 48px)); transform: translateX(-50%) translateY(18px); opacity: 0; pointer-events: none; padding: 12px 14px; border: 1px solid rgba(255,255,255,.16); border-radius: 16px; background: rgba(7, 11, 20, .78); box-shadow: 0 24px 70px rgba(0,0,0,.45); backdrop-filter: blur(16px); transition: opacity .18s ease, transform .18s ease; }
 .player-card.is-fullscreen.controls-visible .player-dock, .player-card:fullscreen.controls-visible .player-dock, .player-card.is-fullscreen .player-dock:focus-within, .player-card:fullscreen .player-dock:focus-within { opacity: 1; transform: translateX(-50%) translateY(0); pointer-events: auto; }
 .player-card.is-fullscreen .player-controls, .player-card:fullscreen .player-controls { margin: 0 0 8px; flex-wrap: wrap; }
@@ -312,7 +306,6 @@ button, textarea, input { font: inherit; }
 .archive-list small { color: #8aa1c4; }
 @media (max-width: 720px) { .editor-card { min-height: 420px; }
 .viewport, .slide-fallback { min-height: 310px; height: 310px; }
-.subtitle-strip { left: 12px; right: 12px; font-size: 16px; }
 .audit-filters { grid-template-columns: 1fr; } }
 .brand-mark { color: var(--link); font-weight: 900; font-size: 18px; letter-spacing: .04em; }
 .nav-item { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 12px; color: #c3d0e2; text-decoration: none; font-size: 14px; font-weight: 600; white-space: nowrap; }
@@ -615,7 +608,6 @@ input { border: 1px solid var(--border-strong); border-radius: 8px; padding: 9px
 .editor-layout, .editor-layout.script-collapsed { grid-template-columns: 1fr; }
 .dict-rule-row { grid-template-columns: 1fr; }
 .viewport, .slide-fallback { min-height: 240px; height: 240px; }
-.subtitle-strip { left: 12px; right: 12px; font-size: 16px; }
 .player-card { padding-bottom: 108px; }
 .player-dock { position: fixed; left: 0; right: 0; bottom: 0; margin: 0; padding: 8px 14px calc(8px + env(safe-area-inset-bottom, 0px)); background: rgba(9,13,21,.97); border-top: 1px solid rgba(255,255,255,.12); backdrop-filter: blur(10px); }
 .player-card.embedded-player { padding-bottom: 0; }
