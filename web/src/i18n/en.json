@@ -1891,5 +1891,7 @@
   "err.locked": "This content is locked. Unlock it before editing.",
   "err.reportNotReady": "The report is not ready yet. Try again shortly.",
   "err.reportCorrupt": "The report file is corrupted or unreadable. Generate it again.",
-  "editor.exportScriptTitle": "Export script as Markdown"
+  "editor.exportScriptTitle": "Export script as Markdown",
+  "editor.exportScriptMarkdown": "Export Markdown (.md)",
+  "editor.exportScriptJson": "Export JSON (.json)"
 }

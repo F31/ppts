@@ -89,7 +89,7 @@ import { VoiceSettingsPanel } from './projectEditor/VoiceSettingsPanel';
 import { useOneDraftForm } from './projectEditor/useOneDraftForm';
 import { useSlideNotes } from './projectEditor/useSlideNotes';
 import { useSlideImagePreload } from './projectEditor/slidePreload';
-import { collectScriptSlides, buildScriptMarkdown, scriptExportFilename, downloadTextFile } from '../scriptExport';
+import { collectScriptSlides, buildScriptMarkdown, buildScriptJson, scriptExportFilename, downloadTextFile } from '../scriptExport';
 import { useVoiceDraft } from './projectEditor/useVoiceDraft';
 import { useVoicePreview } from './projectEditor/useVoicePreview';
 import { useEditorPronunciation } from './projectEditor/useEditorPronunciation';
@@ -2251,9 +2251,17 @@ export function ProjectEditor({
         onOpenShortcuts={() => setShortcutsOpen(true)}
         canExport={canExport}
         canExportScript={isReady && Object.keys(realScripts).length > 0}
-        onExportScript={() => {
+        onExportScript={(format) => {
           if (slidesState.mode !== 'real') return;
           const rows = collectScriptSlides(slidesState.slides, realScripts);
+          if (format === 'json') {
+            downloadTextFile(
+              scriptExportFilename(projectTitle, projectId, 'json'),
+              buildScriptJson(projectTitle, rows),
+              'application/json;charset=utf-8'
+            );
+            return;
+          }
           downloadTextFile(
             scriptExportFilename(projectTitle, projectId),
             buildScriptMarkdown(projectTitle, rows),

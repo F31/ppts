@@ -1891,5 +1891,7 @@
   "err.locked": "内容已锁定，请先解锁后再操作",
   "err.reportNotReady": "报告尚未生成完成，请稍后重试",
   "err.reportCorrupt": "报告文件损坏或无法读取，请重新生成",
-  "editor.exportScriptTitle": "导出讲稿 Markdown"
+  "editor.exportScriptTitle": "导出讲稿 Markdown",
+  "editor.exportScriptMarkdown": "导出 Markdown（.md）",
+  "editor.exportScriptJson": "导出 JSON（.json）"
 }

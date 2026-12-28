@@ -1,4 +1,5 @@
 import type { SourceRevisionSummary } from '../../api';
+import './editorTopBar.css';
 import { Icon } from '../../components/Icon';
 import { useI18n } from '../../i18n';
 import { Link } from '../../router';
@@ -22,7 +23,7 @@ type Props = {
   onOpenShortcuts: () => void;
   canExport: boolean;
   canExportScript: boolean;
-  onExportScript: () => void;
+  onExportScript: (format: 'md' | 'json') => void;
   hasExportManifest: boolean;
   exporting: boolean;
   onOpenExport: () => void;
@@ -124,9 +125,41 @@ export function EditorTopBar({
           <button type="button" className="icon-btn plain" onClick={onOpenCollab} title={t('collab.open')} aria-label={t('collab.open')} data-action="open-project-collaboration">
             <Icon name="users" size={16} />
           </button>
-          <button type="button" className="icon-btn plain" onClick={onExportScript} disabled={!canExportScript} title={t('editor.exportScriptTitle')} aria-label={t('editor.exportScriptTitle')} data-action="export-script">
-            <Icon name="download" size={16} />
-          </button>
+          <details className="ws-export-menu">
+            <summary
+              className="icon-btn plain"
+              title={t('editor.exportScriptTitle')}
+              aria-label={t('editor.exportScriptTitle')}
+              aria-disabled={!canExportScript}
+              data-action="export-script"
+            >
+              <Icon name="download" size={16} />
+            </summary>
+            <div className="ws-export-menu-list" role="menu">
+              <button
+                type="button"
+                role="menuitem"
+                disabled={!canExportScript}
+                onClick={(e) => {
+                  onExportScript('md');
+                  e.currentTarget.closest('details')?.removeAttribute('open');
+                }}
+              >
+                {t('editor.exportScriptMarkdown')}
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                disabled={!canExportScript}
+                onClick={(e) => {
+                  onExportScript('json');
+                  e.currentTarget.closest('details')?.removeAttribute('open');
+                }}
+              >
+                {t('editor.exportScriptJson')}
+              </button>
+            </div>
+          </details>
           <button type="button" className="icon-btn plain" onClick={onOpenShortcuts} title={t('editor.shortcutsTitle')} aria-label={t('editor.shortcutsHelp')} data-action="open-shortcuts">
             ?
           </button>

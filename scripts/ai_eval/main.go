@@ -76,7 +76,13 @@ type report struct {
 func main() {
 	dumpPairs := flag.String("dump-pairs", "",
 		"把每页 (原文, 成稿) 写成校验回放语料（记录模型输出的判定基线，不预设对错）")
+	coverageOnly := flag.Bool("coverage", false, "只统计语料按页型覆盖（不调用模型，无需密钥）")
 	flag.Parse()
+
+	if *coverageOnly {
+		runCoverage()
+		return
+	}
 
 	polisher, err := llm.FromEnv()
 	if err != nil {
@@ -172,6 +178,42 @@ func main() {
 	// G2-6 门禁：关键数字全部忠于来源（任一页实体漂移即失败）。
 	if rep.PagesFailed > 0 || rep.PagesErrored > 0 {
 		os.Exit(1)
+	}
+}
+
+// runCoverage 统计评测语料按页型覆盖。不调用模型，供无密钥环境/CI 检查语料是否覆盖
+// 表格、图表、图片、备注与纯文本页——某类样本缺失时通过率再高也不能代表该类质量。
+func runCoverage() {
+	decks, err := filepath.Glob(filepath.Join(corpusDir, "*.pptx"))
+	if err != nil {
+		fatal(err)
+	}
+	sort.Strings(decks)
+	if len(decks) == 0 {
+		fatal(errors.New("no corpus decks found; run go run ./scripts/gen_corpus first"))
+	}
+	reader := project.NewGoPPTXReader(project.Limits{})
+	ctx := context.Background()
+	counts := map[string]int{}
+	total := 0
+	for _, deckPath := range decks {
+		doc, err := inspect(ctx, reader, deckPath)
+		if err != nil {
+			fatal(fmt.Errorf("%s: %w", filepath.Base(deckPath), err))
+		}
+		for _, pg := range doc.Pages {
+			counts[slideType(pg)]++
+			total++
+		}
+	}
+	fmt.Printf("corpus decks=%d pages=%d\n", len(decks), total)
+	names := make([]string, 0, len(counts))
+	for name := range counts {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		fmt.Printf("  bucket=%-5s pages=%d\n", name, counts[name])
 	}
 }
 

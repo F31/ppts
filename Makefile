@@ -1,7 +1,7 @@
 # 本地统一开发/验证入口。
 # CI 另外覆盖 Postgres/S3/分享包浏览器门禁；这里的 verify 是提交前的最小完整闭环。
 
-.PHONY: verify verify-go verify-web lint
+.PHONY: verify verify-go verify-web lint eval-coverage
 
 verify: verify-go verify-web
 
@@ -17,3 +17,6 @@ lint:
 	GOWORK=off go vet ./...
 	staticcheck ./...
 	cd web && npm run typecheck:strict
+
+eval-coverage:
+	GOWORK=off go run ./scripts/ai_eval -coverage
