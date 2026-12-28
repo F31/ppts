@@ -41,6 +41,7 @@ type EditTarget = { kind: GatewayKind; name: string; version: number };
 type Props = {
   identity: ClientIdentity;
   kindFilter: 'llm' | 'voice';
+  onCountChange?: (count: number) => void;
 };
 
 
@@ -74,7 +75,7 @@ function emptyFormFor(kind: GatewayKind, protocols: GatewayProtocol[]): FormStat
   };
 }
 
-export function ModelGatewayManager({ identity, kindFilter }: Props) {
+export function ModelGatewayManager({ identity, kindFilter, onCountChange }: Props) {
   const { t } = useI18n();
   const [scope, setScope] = useState<GatewayScope>('tenant');
   const effectiveScope: GatewayScope = identity.operator ? scope : 'tenant';
@@ -328,6 +329,9 @@ export function ModelGatewayManager({ identity, kindFilter }: Props) {
     }
   };
 
+  const kindTotalCount = gateways.filter((gw) => matchesFilter(gw.kind)).length;
+  useEffect(() => { onCountChange?.(kindTotalCount); }, [kindTotalCount, onCountChange]);
+
   if (mode !== 'list' && form) {
     const isEdit = mode === 'edit';
     const pageTitle = isEdit
@@ -507,23 +511,25 @@ export function ModelGatewayManager({ identity, kindFilter }: Props) {
         </p>
       )}
 
-      <section className="mg-toolbar-card">
-        <div className="mg-summary">
+      <section className="crud-toolbar">
+        <div className="crud-summary">
           <strong>{kindFilter === 'llm' ? t('models.tabText') : t('models.tabTts')}</strong>
-          <span>{kindFilter === 'llm' ? t('models.summaryText') : t('models.summaryTts')}</span>
+          <span>{kindFilter === 'llm' ? t('models.tabTextHint') : t('models.tabTtsHint')}</span>
         </div>
-        <div className="mg-toolbar-controls">
-          <label className="mg-search">
+        <div className="crud-toolbar-actions">
+          <label className="p-search-box">
             <Icon name="search" size={15} />
-            <input value={search} placeholder={kindFilter === 'llm' ? t('models.searchText') : t('models.searchTts')} aria-label={kindFilter === 'llm' ? t('models.searchText') : t('models.searchTts')} onChange={(e) => setSearch(e.target.value)} />
+            <input type="search" value={search} placeholder={kindFilter === 'llm' ? t('models.searchText') : t('models.searchTts')} aria-label={kindFilter === 'llm' ? t('models.searchText') : t('models.searchTts')} onChange={(e) => setSearch(e.target.value)} />
           </label>
-          <label className="mg-scope">
-            <span>{t('gateway.scopeLabel')}</span>
-            <select value={effectiveScope} disabled={saving || !!testing} onChange={(e) => { setMode('list'); setForm(null); setEditingTarget(null); setScope(e.target.value as GatewayScope); }}>
-              <option value="tenant">{t('gateway.scopeTenant')}</option>
-              {identity.operator && <option value="platform">{t('gateway.scopePlatform')}</option>}
-            </select>
-          </label>
+          {identity.operator && (
+            <label className="mg-scope">
+              <span>{t('gateway.scopeLabel')}</span>
+              <select value={effectiveScope} disabled={saving || !!testing} onChange={(e) => { setMode('list'); setForm(null); setEditingTarget(null); setScope(e.target.value as GatewayScope); }}>
+                <option value="tenant">{t('gateway.scopeTenant')}</option>
+                <option value="platform">{t('gateway.scopePlatform')}</option>
+              </select>
+            </label>
+          )}
           <button type="button" className="button-primary" data-action="add-gateway" onClick={startAdd}>
             <Icon name="plus" size={15} />
             {kindFilter === 'llm' ? t('gateway.newText') : t('gateway.newTts')}

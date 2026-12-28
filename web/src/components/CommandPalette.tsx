@@ -2,9 +2,8 @@ import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { navigate } from '../router';
 import { useI18n } from '../i18n';
 import { useDialogA11y } from '../a11y';
-import { can } from '../permissions';
 import { Icon, type IconName } from './Icon';
-import { primaryNav, settingsMenus } from '../AppShell';
+import { visibleCommandNav, visibleSettingsMenus } from '../navigation';
 import { useSession } from '../session';
 import type { Role } from '../types';
 
@@ -16,21 +15,16 @@ type Command = {
   icon: IconName;
 };
 
-function buildCommands(role: Role | undefined, roleReady: boolean, t: (key: string) => string, features?: Record<string, boolean>, personalTenant = false): Command[] {
+function buildCommands(role: Role | undefined, roleReady: boolean, operator: boolean, t: (key: string) => string, features?: Record<string, boolean>, personalTenant = false): Command[] {
   const cmds: Command[] = [];
-  const settingsHome = settingsMenus.find((m) => can(role, m.need))?.to ?? '/settings/usage';
-  for (const item of primaryNav) {
-    // B5-M2：侧栏主导航的 need 同样适用于命令面板，owner 才见 library 命令（与后端一致）。
-    if (item.need && !(roleReady && can(role, item.need))) continue;
+  const visSettings = visibleSettingsMenus(role, roleReady, { personalTenant, publicAreaEnabled: features?.public_area !== false });
+  const settingsHome = visSettings[0]?.to ?? '/settings/usage';
+  for (const item of visibleCommandNav(role, roleReady, operator)) {
     const to = item.key === 'settings' ? settingsHome : item.to;
     cmds.push({ id: `nav:${item.key}`, label: t(item.labelKey), to, section: 'nav', icon: item.icon });
   }
-  for (const item of settingsMenus) {
-    if (item.hideForPersonal && personalTenant) continue;
-    if (item.key === 'public' && features?.public_area === false) continue;
-    if (roleReady && can(role, item.need)) {
-      cmds.push({ id: `settings:${item.key}`, label: t(item.labelKey), to: item.to, section: 'nav', icon: item.icon });
-    }
+  for (const item of visSettings) {
+    cmds.push({ id: `settings:${item.key}`, label: t(item.labelKey), to: item.to, section: 'nav', icon: item.icon });
   }
   cmds.push({ id: 'action:newProject', label: t('palette.newProject'), to: '/projects', section: 'actions', icon: 'plus' });
   if (features?.public_area !== false) {
@@ -66,8 +60,8 @@ export function CommandPalette({
   }, [open]);
 
   const commands = useMemo(
-    () => buildCommands(role, roleReady, t, features, sessionIdentity?.tenantType === 'personal'),
-    [role, roleReady, t, features, sessionIdentity?.tenantType]
+    () => buildCommands(role, roleReady, sessionIdentity?.operator === true, t, features, sessionIdentity?.tenantType === 'personal'),
+    [role, roleReady, sessionIdentity?.operator, t, features, sessionIdentity?.tenantType]
   );
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();

@@ -1,65 +1,23 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useRoute } from './router';
 import { useSession } from './session';
 import { useI18n } from './i18n';
 import { useTheme } from './ThemeContext';
-import { roleKey, type Role } from './types';
-import { can, type Capability } from './permissions';
+import { roleKey, type Project, type Role } from './types';
+import { can } from './permissions';
 import { useDialogA11y } from './a11y';
 import { CommandPalette } from './components/CommandPalette';
 import { GlobalTaskIndicator } from './components/GlobalTaskIndicator';
-import { changePassword, getMyProfile, saveMyProfile, type MyProfile } from './api';
-import { describeApiError } from './apiError';
-import { Icon, type IconName } from './components/Icon';
+import { getMyProfile, getQuota, getUsage, listProjectsPage, saveMyProfile, changePassword, type MyProfile } from './api';
+import { describeApiError, settle } from './apiError';
+import { Icon } from './components/Icon';
+import { visibleSettingsMenus } from './navigation';
 
-export type NavItem = { key: string; to: string; labelKey: string; icon: IconName; need?: Capability; operatorOnly?: boolean };
-
-export const primaryNav: NavItem[] = [
-  { key: 'home', to: '/home', labelKey: 'nav.home', icon: 'home' },
-  { key: 'projects', to: '/projects', labelKey: 'nav.projects', icon: 'folder' },
-  { key: 'jobs', to: '/jobs', labelKey: 'nav.jobs', icon: 'tasks' },
-  // 跨项目成品库（owner 级），带 need 由侧栏按角色过滤，保持「菜单与后端一致」（A22）。
-  { key: 'library', to: '/library', labelKey: 'nav.library', icon: 'library', need: 'library.view' },
-  { key: 'admin', to: '/admin', labelKey: 'nav.admin', icon: 'shield', operatorOnly: true },
-  { key: 'settings', to: '/settings/models', labelKey: 'nav.settings', icon: 'settings' }
-];
-
-export type SettingsNavItem = {
-  key: string;
-  to: string;
-  labelKey: string;
-  icon: IconName;
-  need: Capability;
-  hideForPersonal?: boolean;
-};
-
-export const settingsMenus: SettingsNavItem[] = [
-  { key: 'models', to: '/settings/models', labelKey: 'nav.settingsModels', icon: 'sliders', need: 'gateway.manage' },
-  { key: 'messages', to: '/settings/messages', labelKey: 'nav.settingsMessages', icon: 'mail', need: 'message.manage' },
-  { key: 'members', to: '/settings/members', labelKey: 'nav.settingsMembers', icon: 'users', need: 'member.manage', hideForPersonal: true },
-  { key: 'dictionary', to: '/settings/dictionary', labelKey: 'nav.settingsDictionary', icon: 'book', need: 'project.read' },
-  { key: 'context-rules', to: '/settings/context-rules', labelKey: 'nav.settingsContextRules', icon: 'sparkles', need: 'project.read' },
-  { key: 'tags', to: '/settings/tags', labelKey: 'nav.settingsTags', icon: 'tag', need: 'project.organize' },
-  { key: 'usage', to: '/settings/usage', labelKey: 'nav.settingsUsage', icon: 'chart', need: 'project.read' },
-  { key: 'audit', to: '/settings/audit', labelKey: 'nav.settingsAudit', icon: 'list', need: 'audit.read' },
-  { key: 'public', to: '/settings/public', labelKey: 'nav.settingsPublic', icon: 'globe', need: 'public.publish' }
-];
-
-const settingsGroups: { key: string; labelKey: string; keys: string[] }[] = [
-  { key: 'service', labelKey: 'nav.settingsGroupService', keys: ['models', 'messages'] },
-  { key: 'workspace', labelKey: 'nav.settingsGroupWorkspace', keys: ['members', 'dictionary', 'context-rules', 'tags'] },
-  { key: 'governance', labelKey: 'nav.settingsGroupGovernance', keys: ['usage', 'audit', 'public'] }
-];
-
-function activeKey(parts: string[]): string {
-  if (parts.length === 0) return 'home';
-  const head = parts[0];
-  if (head === 'settings') return 'settings';
-  if (head === 'projects') {
-    // /projects/:id/editor 属于讲解项目
-    return 'projects';
-  }
-  return head;
+function formatCompactDuration(seconds: number): string {
+  const s = Math.max(0, Math.round(seconds));
+  const h = Math.floor(s / 3600);
+  const m = Math.round((s % 3600) / 60);
+  return h > 0 ? `${h}h ${m}m` : `${m}m`;
 }
 
 export function AppShell({ children, role, roleReady = true }: { children: React.ReactNode; role?: Role; roleReady?: boolean }) {
@@ -67,7 +25,72 @@ export function AppShell({ children, role, roleReady = true }: { children: React
   const { identity, logout, local, features } = useSession();
   const { t, lang, toggle } = useI18n();
   const { theme, toggle: toggleTheme } = useTheme();
+  const isEditorRoute = route.parts[0] === 'projects' && Boolean(route.parts[1]) && (!route.parts[2] || route.parts[2] === 'editor');
+
+  const [activeJobCount, setActiveJobCount] = useState(0);
+  const [recentProjects, setRecentProjects] = useState<Project[]>([]);
+  const [quotaUsed, setQuotaUsed] = useState<number | null>(null);
+  const [quotaLimit, setQuotaLimit] = useState<number | null>(null);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
+  const userAreaRef = useRef<HTMLDivElement>(null);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && (e.key === 'k' || e.key === 'K')) {
+        e.preventDefault();
+        setPaletteOpen((open) => !open);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  useEffect(() => {
+    setUserMenuOpen(false);
+  }, [route.path, route.query]);
+
+  useEffect(() => {
+    if (!userMenuOpen) return;
+    const onDoc = (e: MouseEvent) => {
+      if (userAreaRef.current && !userAreaRef.current.contains(e.target as Node)) setUserMenuOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setUserMenuOpen(false); };
+    document.addEventListener('mousedown', onDoc);
+    document.addEventListener('keydown', onKey);
+    return () => { document.removeEventListener('mousedown', onDoc); document.removeEventListener('keydown', onKey); };
+  }, [userMenuOpen]);
+
+  useEffect(() => {
+    if (isEditorRoute || !identity) return;
+    let cancelled = false;
+    listProjectsPage(identity, { pageSize: 4 })
+      .then((page) => { if (!cancelled) setRecentProjects(page.projects); })
+      .catch(() => { if (!cancelled) setRecentProjects([]); });
+    return () => { cancelled = true; };
+  }, [identity, route.path, isEditorRoute]);
+
+  useEffect(() => {
+    if (isEditorRoute || !identity) return;
+    let cancelled = false;
+    const month = new Date().toISOString().slice(0, 7);
+    void Promise.all([settle(() => getUsage(identity, month)), settle(() => getQuota(identity))]).then(([usage, quota]) => {
+      if (cancelled) return;
+      setQuotaUsed(usage.data ? usage.data.secondsUsed : null);
+      setQuotaLimit(quota.data && quota.data.monthlySeconds > 0 ? quota.data.monthlySeconds : null);
+    });
+    return () => { cancelled = true; };
+  }, [identity, isEditorRoute]);
+
+  const visibleSettings = visibleSettingsMenus(role, roleReady, {
+    personalTenant: identity?.tenantType === 'personal',
+    publicAreaEnabled: features?.public_area !== false
+  });
+  const settingsHome = visibleSettings[0]?.to ?? '/settings/usage';
+  const head = route.parts[0] ?? 'home';
+  const activeKey = head === 'jobs' ? 'jobs' : head === 'projects' ? 'projects' : head === 'settings' ? 'settings' : 'home';
+
+  // 个人资料弹窗
   const [profileOpen, setProfileOpen] = useState(false);
   const profileDialogRef = useDialogA11y<HTMLDivElement>(() => setProfileOpen(false));
   const [profileDraft, setProfileDraft] = useState<MyProfile>({ username: '', fullName: '', gender: '', birthDate: '', phone: '' });
@@ -84,28 +107,15 @@ export function AppShell({ children, role, roleReady = true }: { children: React
   const [pwError, setPwError] = useState('');
   const [pwDone, setPwDone] = useState(false);
   const resetPwForm = () => {
-    setPwCurrent('');
-    setPwNew('');
-    setPwConfirm('');
-    setPwError('');
-    setPwDone(false);
-    setPwWorking(false);
+    setPwCurrent(''); setPwNew(''); setPwConfirm(''); setPwError(''); setPwDone(false); setPwWorking(false);
   };
   const submitChangePassword = async () => {
     setPwError('');
-    if (pwNew !== pwConfirm) {
-      setPwError(t('user.passwordMismatch'));
-      return;
-    }
+    if (pwNew !== pwConfirm) { setPwError(t('user.passwordMismatch')); return; }
     setPwWorking(true);
-    try {
-      await changePassword(pwCurrent, pwNew);
-      setPwDone(true);
-    } catch (err) {
-      setPwError(describeApiError(err, t('user.changePasswordFailed'), t));
-    } finally {
-      setPwWorking(false);
-    }
+    try { await changePassword(pwCurrent, pwNew); setPwDone(true); }
+    catch (err) { setPwError(describeApiError(err, t('user.changePasswordFailed'), t)); }
+    finally { setPwWorking(false); }
   };
   useEffect(() => {
     if (!profileOpen || !identity) return;
@@ -114,189 +124,150 @@ export function AppShell({ children, role, roleReady = true }: { children: React
     setProfileError('');
     setProfileDone(false);
     getMyProfile(identity)
-      .then((profile) => {
-        if (!cancelled) setProfileDraft(profile);
-      })
-      .catch((err) => {
-        if (!cancelled) setProfileError(describeApiError(err, t('user.profileLoadFailed'), t));
-      })
-      .finally(() => {
-        if (!cancelled) setProfileLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
+      .then((profile) => { if (!cancelled) setProfileDraft(profile); })
+      .catch((err) => { if (!cancelled) setProfileError(describeApiError(err, t('user.profileLoadFailed'), t)); })
+      .finally(() => { if (!cancelled) setProfileLoading(false); });
+    return () => { cancelled = true; };
   }, [profileOpen, identity, t]);
   const submitProfile = async () => {
     if (!identity) return;
     setProfileSaving(true);
     setProfileError('');
     setProfileDone(false);
-    try {
-      const saved = await saveMyProfile(identity, profileDraft);
-      setProfileDraft(saved);
-      setProfileDone(true);
-    } catch (err) {
-      setProfileError(describeApiError(err, t('user.profileSaveFailed'), t));
-    } finally {
-      setProfileSaving(false);
-    }
+    try { const saved = await saveMyProfile(identity, profileDraft); setProfileDraft(saved); setProfileDone(true); }
+    catch (err) { setProfileError(describeApiError(err, t('user.profileSaveFailed'), t)); }
+    finally { setProfileSaving(false); }
   };
-  // B5-M1：命令面板开关 + 全局 Cmd/Ctrl+K 唤起。
-  const [paletteOpen, setPaletteOpen] = useState(false);
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && (e.key === 'k' || e.key === 'K')) {
-        e.preventDefault();
-        setPaletteOpen((open) => !open);
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, []);
-  const active = activeKey(route.parts);
-  const tenantShort = identity ? identity.tenantId.split('-').pop() ?? identity.tenantId : '-';
 
-  // 个人账号（单成员租户）隐藏成员管理入口（hideForPersonal）。
-  const personalTenant = identity?.tenantType === 'personal';
-  // B4-M1：只渲染当前角色确实可用的设置项（菜单与后端一致，A22）。
-  // 角色解析中先按"零权限"处理，避免向 Viewer 闪现管理菜单。
-  const visibleSettings = settingsMenus.filter(
-    (item) => roleReady && can(role, item.need) && !(item.hideForPersonal && personalTenant) && !(item.key === 'public' && features?.public_area === false)
-  );
-  // B5-M2：侧栏主导航同样按 need 过滤（library 仅 owner 可见），保持「菜单与后端一致」（A22）。
-  // 第二批：operatorOnly 项仅对 operator 渲染。
-  const visiblePrimary = primaryNav.filter(
-    (item) =>
-      (!item.need || (roleReady && can(role, item.need))) && (!item.operatorOnly || identity?.operator === true)
-  );
-  // 「设置」入口落到第一个可见子页；解析中先落用量页（仅需已认证，对任何角色都安全）。
-  const settingsHome = visibleSettings[0]?.to ?? '/settings/usage';
-  const isEditorRoute = route.parts[0] === 'projects' && Boolean(route.parts[1]) && (!route.parts[2] || route.parts[2] === 'editor');
+  const displayName = identity?.account || identity?.userId || '-';
+  const quotaPct = quotaLimit && quotaUsed !== null ? Math.min(100, Math.round((quotaUsed / quotaLimit) * 100)) : null;
+
+  if (isEditorRoute) {
+    return <main className="p-editor-main">{children}</main>;
+  }
 
   return (
-    <div className={`app-shell${isEditorRoute ? ' editor-app-shell' : ''}`}>
-      {isEditorRoute ? (
-        <main className="console-content editor-immersive-content">{children}</main>
-      ) : (
-        <>
-          <aside className="console-sidebar" aria-label={t('shell.mainNav')}>
-            <Link to="/home" className="brand-block" title={t('shell.title')}>
-              <span className="brand-logo-row">
-                <span className="brand-logo-icon" aria-hidden="true">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round">
-                    <path d="M4.5 7.5A2.5 2.5 0 0 1 7 5h10a2.5 2.5 0 0 1 2.5 2.5v9A2.5 2.5 0 0 1 17 19H7a2.5 2.5 0 0 1-2.5-2.5z" />
-                    <path d="m10 9.2 4.6 2.8L10 14.8z" fill="currentColor" stroke="none" />
-                  </svg>
-                </span>
-                <span className="brand-mark">{t('shell.brand')}</span>
-              </span>
-              <span className="brand-tenant" title={identity?.tenantId ?? ''}>
-                {identity?.tenantName || tenantShort}
-              </span>
+    <div className="p-shell">
+      <aside className="p-sidebar" aria-label={t('shell.mainNav')}>
+        <Link to="/home" className="p-brand" title={t('shell.brand')}>
+          <span className="p-brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round">
+              <path d="M4.5 7.5A2.5 2.5 0 0 1 7 5h10a2.5 2.5 0 0 1 2.5 2.5v9A2.5 2.5 0 0 1 17 19H7a2.5 2.5 0 0 1-2.5-2.5z" />
+              <path d="m10 9.2 4.6 2.8L10 14.8z" fill="currentColor" stroke="none" />
+            </svg>
+          </span>
+          <span className="p-brand-text">
+            <strong>{t('shell.brand')}</strong>
+            <small>{t('shell.aiWorkbench')}</small>
+          </span>
+        </Link>
+
+        <button type="button" className="p-quick-search" onClick={() => setPaletteOpen(true)} aria-label={t('palette.trigger')} title={t('palette.trigger')}>
+          <Icon name="search" size={15} />
+          <span>{t('shell.searchHint')}</span>
+          <kbd>⌘K</kbd>
+        </button>
+
+        <nav className="p-nav" aria-label={t('shell.mainNav')}>
+          {([
+            { key: 'home', to: '/home', labelKey: 'nav.workbench', icon: 'home' as const },
+            { key: 'projects', to: '/projects', labelKey: 'nav.projectsShort', icon: 'folder' as const },
+            { key: 'jobs', to: '/jobs', labelKey: 'nav.jobsShort', icon: 'tasks' as const }
+          ]).map((item) => (
+            <Link key={item.key} to={item.to} className={`p-nav-item${activeKey === item.key ? ' active' : ''}`} aria-current={activeKey === item.key ? 'page' : undefined}>
+              <Icon name={item.icon} size={18} />
+              <span>{t(item.labelKey)}</span>
+              {item.key === 'jobs' && activeJobCount > 0 && <span className="p-nav-count">{activeJobCount > 99 ? '99+' : activeJobCount}</span>}
             </Link>
-            <nav className="primary-nav" aria-label={t('shell.mainNav')}>
-              {visiblePrimary.map((item) => (
-                <Link
-                  key={item.key}
-                  to={item.key === 'settings' ? settingsHome : item.to}
-                  className={`nav-item ${active === item.key ? 'selected' : ''}`}
-                >
-                  <Icon name={item.icon} className="nav-icon" />
-                  <span>{t(item.labelKey)}</span>
+          ))}
+        </nav>
+
+        {recentProjects.length > 0 && (
+          <>
+            <div className="p-side-label">{t('home.recentProjects')}</div>
+            <div className="p-recent">
+              {recentProjects.map((p, idx) => (
+                <Link key={p.id} to={`/projects/${p.id}/editor`} className="p-recent-link" title={p.title}>
+                  <span className={`p-dot ${p.currentRevision > 0 ? (idx % 2 === 1 ? 'sage' : '') : 'amber'}`} aria-hidden="true" />
+                  <span>{p.title}</span>
                 </Link>
               ))}
-            </nav>
-            {active === 'settings' && visibleSettings.length > 0 && (
-              <nav className="secondary-nav" aria-label={t('shell.settingsNav')}>
-                {settingsGroups.map((group) => {
-                  const items = visibleSettings.filter((item) => group.keys.includes(item.key));
-                  if (items.length === 0) return null;
-                  return (
-                    <div className="nav-group" key={group.key}>
-                      <div className="nav-group-label">{t(group.labelKey)}</div>
-                      {items.map((item) => (
-                        <Link key={item.key} to={item.to} className={`nav-sub ${route.parts[1] === item.key ? 'selected' : ''}`}>
-                          <Icon name={item.icon} />
-                          <span>{t(item.labelKey)}</span>
-                        </Link>
-                      ))}
-                    </div>
-                  );
-                })}
-              </nav>
+            </div>
+          </>
+        )}
+
+        <div className="p-side-foot">
+          <Link to="/settings/usage" className="p-quota" title={t('nav.settingsUsage')}>
+            <div className="p-quota-top">
+              <span>{t('shell.monthlyGen')}</span>
+              <strong>{quotaUsed !== null ? formatCompactDuration(quotaUsed) : '—'}</strong>
+            </div>
+            {quotaPct !== null && (
+              <div className="p-quota-bar"><i style={{ width: `${Math.max(quotaPct > 0 ? 2 : 0, quotaPct)}%` }} /></div>
             )}
-          </aside>
-          <div className="console-main">
-            <header className="console-topbar">
-              <div className="breadcrumb">
-                <span className="eyebrow">{t('shell.brand')}</span>
-                <span className="breadcrumb-sep">/</span>
-                <span>{t(primaryNav.find((item) => item.key === active)?.labelKey ?? 'shell.console')}</span>
-              </div>
-              <div className="topbar-actions">
-                <GlobalTaskIndicator />
-                <button
-                  type="button"
-                  className="palette-trigger"
-                  onClick={() => setPaletteOpen(true)}
-                  title={t('palette.trigger')}
-                  aria-label={t('palette.trigger')}
-                  aria-keyshortcuts="Meta+K Control+K"
-                >
-                  <Icon name="search" size={14} />
-                  <span className="palette-trigger-label">{t('palette.trigger')}</span>
-                  <kbd>⌘K</kbd>
+            <small>{quotaLimit !== null ? t('shell.quotaMonthlyCap', { time: formatCompactDuration(quotaLimit) }) : t('shell.quotaUnlimited')}</small>
+          </Link>
+
+          <div className="p-user-area" ref={userAreaRef}>
+            {userMenuOpen && (
+              <div className="user-menu p-user-menu" role="menu">
+                <button type="button" data-action="open-profile" onClick={() => { setUserMenuOpen(false); setProfileOpen(true); }}>
+                  {t('user.profile')}
                 </button>
-                <button type="button" className="theme-toggle" onClick={toggleTheme} title={t('shell.themeToggle')} aria-label={t('shell.themeToggle')}>
-                  <Icon name={theme === 'dark' ? 'sun' : 'moon'} size={16} />
-                </button>
-                <button type="button" className="lang-toggle" onClick={toggle} title={t('shell.languageToggle')} aria-label={t('shell.languageToggle')}>
-                  {lang === 'zh' ? t('lang.en') : t('lang.zh')}
-                </button>
-                <div className="user-area">
-                  <button type="button" className="user-trigger" data-action="open-user-menu" aria-haspopup="menu" aria-expanded={userMenuOpen} onClick={() => setUserMenuOpen((v) => !v)}>
-                    <span className="user-avatar">{(identity?.account ?? identity?.userId ?? '?').slice(0, 1).toUpperCase()}</span>
-                    <span className="user-meta">
-                      <strong>{identity?.account ?? identity?.userId ?? '-'}</strong>
-                      <small>{role ? t(roleKey[role]) : identity?.tenantId ?? ''}</small>
-                    </span>
-                    <Icon name="chevron-down" size={13} />
+                {identity?.account && (
+                  <button type="button" onClick={() => { setUserMenuOpen(false); setChangePasswordOpen(true); }}>
+                    {t('user.changePassword')}
                   </button>
-                  {userMenuOpen && (
-                    <div className="user-menu" role="menu">
-                      <button type="button" data-action="open-profile" onClick={() => { setUserMenuOpen(false); setProfileOpen(true); }}>
-                        {t('user.profile')}
-                      </button>
-                      {identity?.account && (
-                        <button type="button" onClick={() => { setUserMenuOpen(false); setChangePasswordOpen(true); }}>
-                          {t('user.changePassword')}
-                        </button>
-                      )}
-                      <Link to={settingsHome} className="user-menu-link" onClick={() => setUserMenuOpen(false)}>
-                        {t('user.settings')}
-                      </Link>
-                      {local ? (
-                        <p className="user-menu-note">{t('user.localSession')}</p>
-                      ) : (
-                        <button type="button" className="danger" onClick={() => { setUserMenuOpen(false); logout(); }}>
-                          {t('user.logout')}
-                        </button>
-                      )}
-                    </div>
-                  )}
-                </div>
+                )}
+                {can(role, 'library.view') && (
+                  <Link to="/library" className="user-menu-link" onClick={() => setUserMenuOpen(false)}>{t('nav.library')}</Link>
+                )}
+                {identity?.operator && (
+                  <Link to="/admin" className="user-menu-link" onClick={() => setUserMenuOpen(false)}>{t('nav.admin')}</Link>
+                )}
+                <Link to={settingsHome} className="user-menu-link" onClick={() => setUserMenuOpen(false)}>{t('user.settings')}</Link>
+                {local ? (
+                  <p className="user-menu-note">{t('user.localSession')}</p>
+                ) : (
+                  <button type="button" className="danger" onClick={() => { setUserMenuOpen(false); void logout(); }}>
+                    {t('user.logout')}
+                  </button>
+                )}
               </div>
-            </header>
-            <main className="console-content">{children}</main>
+            )}
+            <button type="button" className="p-user-row" data-action="open-user-menu" aria-haspopup="menu" aria-expanded={userMenuOpen} onClick={() => setUserMenuOpen((v) => !v)}>
+              <span className="p-avatar">{displayName.slice(0, 1).toUpperCase()}</span>
+              <span className="p-user-meta">
+                <strong>{displayName}</strong>
+                <span>{role ? t(roleKey[role]) : identity?.tenantName ?? ''}</span>
+              </span>
+              <Icon name="sliders" size={15} />
+            </button>
           </div>
-        </>
-      )}
+        </div>
+      </aside>
+
+      <main className="p-main">
+        <div className="p-util-bar">
+          <GlobalTaskIndicator compact onActiveCountChange={setActiveJobCount} />
+          <div className="utility-group utility-inline">
+            <button type="button" className="util-btn" data-action="toggle-theme" onClick={toggleTheme} title={t('shell.themeToggle')} aria-label={t('shell.themeToggle')}>
+              <Icon name={theme === 'dark' ? 'moon' : 'sun'} size={15} />
+              <span>{theme === 'dark' ? t('shell.darkLabel') : t('shell.lightLabel')}</span>
+            </button>
+            <span className="util-divider" aria-hidden="true" />
+            <button type="button" className="util-btn" data-action="toggle-lang" onClick={toggle} title={t('shell.languageToggle')} aria-label={t('shell.languageToggle')}>
+              <Icon name="globe" size={15} />
+              <span>{lang === 'zh' ? 'EN' : '中文'}</span>
+            </button>
+          </div>
+        </div>
+        <div className="p-page">{children}</div>
+      </main>
+
       {profileOpen && identity && (() => {
-        const displayName = identity.account || identity.userId;
-        const showUserSubId = !!identity.account && identity.account !== identity.userId;
         const tenantName = identity.tenantName;
-        const showTenantSubId = !!tenantName && tenantName !== identity.tenantId;
+        const showUserSubId = !!identity.account && identity.account !== identity.userId;
         return (
           <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label={t('user.title')} ref={profileDialogRef}>
             <section className="modal-card profile-modal">
@@ -304,30 +275,20 @@ export function AppShell({ children, role, roleReady = true }: { children: React
                 <div>
                   <span className="eyebrow">{t('user.title')}</span>
                   <h2 className="profile-name">{displayName}</h2>
-                  {showUserSubId && (
-                    <small className="profile-subid">{t('user.userId')}: {identity.userId}</small>
-                  )}
+                  {showUserSubId && <small className="profile-subid">{t('user.userId')}: {identity.userId}</small>}
                 </div>
                 <button type="button" data-action="close-profile" onClick={() => setProfileOpen(false)}>{t('common.close')}</button>
               </header>
               <dl className="profile-dl">
-                <div>
-                  <dt>{t('user.account')}</dt>
-                  <dd>{identity.account || identity.userId}</dd>
-                </div>
+                <div><dt>{t('user.account')}</dt><dd>{identity.account || identity.userId}</dd></div>
                 <div>
                   <dt>{t('user.tenant')}</dt>
                   <dd>
                     <strong className="profile-name">{tenantName ?? identity.tenantId}</strong>
-                    {showTenantSubId && (
-                      <small className="profile-subid">{identity.tenantId}</small>
-                    )}
+                    {tenantName && tenantName !== identity.tenantId && <small className="profile-subid">{identity.tenantId}</small>}
                   </dd>
                 </div>
-                <div>
-                  <dt>{t('user.role')}</dt>
-                  <dd>{role ? t(roleKey[role]) : t('user.roleFallback')}</dd>
-                </div>
+                <div><dt>{t('user.role')}</dt><dd>{role ? t(roleKey[role]) : t('user.roleFallback')}</dd></div>
               </dl>
               <div className="profile-edit">
                 <label>
@@ -364,6 +325,7 @@ export function AppShell({ children, role, roleReady = true }: { children: React
           </div>
         );
       })()}
+
       {changePasswordOpen && (
         <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label={t('user.changePasswordTitle')} ref={changePasswordDialogRef}>
           <section className="modal-card change-password-modal">
@@ -374,9 +336,9 @@ export function AppShell({ children, role, roleReady = true }: { children: React
               </div>
               <button type="button" onClick={() => { setChangePasswordOpen(false); resetPwForm(); }}>{t('common.close')}</button>
             </header>
-            {pwDone ?
+            {pwDone ? (
               <p className="form-success" role="status">{t('user.passwordChanged')}</p>
-              :
+            ) : (
               <>
                 <label>
                   {t('user.currentPassword')}
@@ -392,21 +354,15 @@ export function AppShell({ children, role, roleReady = true }: { children: React
                 </label>
                 {pwError && <p className="form-error" role="alert">{pwError}</p>}
                 <div className="draft-actions">
-                  <button type="button" disabled={pwWorking} onClick={() => void submitChangePassword()}>
-                    {t('user.changePassword')}
-                  </button>
-                  <button type="button" onClick={() => { setChangePasswordOpen(false); resetPwForm(); }}>
-                    {t('common.cancel')}
-                  </button>
+                  <button type="button" disabled={pwWorking} onClick={() => void submitChangePassword()}>{t('user.changePassword')}</button>
+                  <button type="button" onClick={() => { setChangePasswordOpen(false); resetPwForm(); }}>{t('common.cancel')}</button>
                 </div>
               </>
-            }
+            )}
           </section>
         </div>
       )}
-      {paletteOpen && (
-        <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} role={role} roleReady={roleReady} />
-      )}
+      {paletteOpen && <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} role={role} roleReady={roleReady} />}
     </div>
   );
 }

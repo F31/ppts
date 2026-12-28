@@ -31,6 +31,7 @@ const SettingsContextRules = lazy(() => import('./pages/SettingsContextRules').t
 const SettingsMembers = lazy(() => import('./pages/SettingsMembers').then((m) => ({ default: m.SettingsMembers })));
 const SettingsTags = lazy(() => import('./pages/SettingsTags').then((m) => ({ default: m.SettingsTags })));
 const SettingsModels = lazy(() => import('./pages/SettingsModels').then((m) => ({ default: m.SettingsModels })));
+const SettingsHub = lazy(() => import('./components/SettingsHub').then((m) => ({ default: m.SettingsHub })));
 const SettingsMessages = lazy(() => import('./pages/SettingsMessages').then((m) => ({ default: m.SettingsMessages })));
 const SettingsUsage = lazy(() => import('./pages/SettingsUsage').then((m) => ({ default: m.SettingsUsage })));
 const Explore = lazy(() => import('./pages/Explore').then((m) => ({ default: m.Explore })));
@@ -402,41 +403,43 @@ function AuthenticatedApp({ identity, parts, query }: { identity: ClientIdentity
         // 运营商后台：仅 identity.operator（后端 PPTS_OPERATOR_USER_IDS）可见；
         // 后端 /admin/* 另有一道 403 兜底。
         return identity.operator ? <Admin identity={identity} /> : <NoPermissionNotice />;
-      case 'settings':
+      case 'settings': {
+        let settingsPanel: React.ReactNode;
         switch (parts[1]) {
-          // 成员管理：变更角色/移除要求 ADMIN（tenant.go:114,142），整页门控。
           case 'members':
-            return guard('member.manage', <SettingsMembers identity={identity} />);
-          // 词典：仅要求已认证（pronunciation.go:23-26），不做角色门控。
-          // 我的音色（声音克隆）：任何可编辑成员均可使用，不做额外角色门控（与后端 requireRole Editor 对齐）。
+            settingsPanel = guard('member.manage', <SettingsMembers identity={identity} />);
+            break;
           case 'voice-clones':
             return <RedirectTo to="/settings/models?tab=voice" />;
           case 'dictionary':
-            return <SettingsDictionary identity={identity} />;
-          // 上下文替换规则（M5 数据驱动）：仅要求已认证（contextrule.go），不做角色门控。
+            settingsPanel = <SettingsDictionary identity={identity} />;
+            break;
           case 'context-rules':
-            return <SettingsContextRules identity={identity} />;
-          // 用量：仅要求已认证（tenant.go:231），不做角色门控；供应商成本卡片按角色隐藏。
+            settingsPanel = <SettingsContextRules identity={identity} />;
+            break;
           case 'usage':
-            return <SettingsUsage identity={identity} role={role} />;
-          // 审计：ADMIN（tenant.go:326,370）。
+            settingsPanel = <SettingsUsage identity={identity} role={role} />;
+            break;
           case 'audit':
-            return guard('audit.read', <SettingsAudit identity={identity} />);
-          // 公开区：含"我的发布"（成员均可用）与"审核队列"（ADMIN，组件内再门控）。
+            settingsPanel = guard('audit.read', <SettingsAudit identity={identity} />);
+            break;
           case 'public':
-            return <PublicAdmin identity={identity} role={role} />;
-          // 标签与分组：editor 及以上（project.organize，对应后端 requireRole RoleEditor）。
+            settingsPanel = <PublicAdmin identity={identity} role={role} />;
+            break;
           case 'tags':
-            return guard('project.organize', <SettingsTags identity={identity} />);
-          // 消息服务（发件箱/短信网关）：ADMIN（message.go:requireAdmin）。
+            settingsPanel = guard('project.organize', <SettingsTags identity={identity} />);
+            break;
           case 'messages':
-            return guard('message.manage', <SettingsMessages identity={identity} />);
-          // 模型服务：读写与测试均要求 ADMIN（gateway.go:85）。
+            settingsPanel = guard('message.manage', <SettingsMessages identity={identity} />);
+            break;
           case 'models':
-            return guard('gateway.manage', <SettingsModels identity={identity} />);
+            settingsPanel = guard('gateway.manage', <SettingsModels identity={identity} />);
+            break;
           default:
             return <RedirectTo to="/settings/models" />;
         }
+        return <SettingsHub activeKey={parts[1] ?? 'models'} role={role} roleReady={roleReady}>{settingsPanel}</SettingsHub>;
+      }
       case 'home':
         return <Home identity={identity} role={role} roleReady={roleReady} />;
       default:

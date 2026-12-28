@@ -20,7 +20,7 @@ function stateClass(state: JobState): string {
   return state.replace(/^JOB_STATE_/, '').toLowerCase();
 }
 
-export function GlobalTaskIndicator() {
+export function GlobalTaskIndicator({ compact = false, onActiveCountChange }: { compact?: boolean; onActiveCountChange?: (count: number) => void } = {}) {
   const { identity } = useSession();
   const { t } = useI18n();
   const [jobs, setJobs] = useState<Job[]>([]);
@@ -41,6 +41,7 @@ export function GlobalTaskIndicator() {
   }, [identity, refresh]);
 
   const activeCount = jobs.filter((j) => ACTIVE_STATES.has(j.state)).length;
+  useEffect(() => { onActiveCountChange?.(activeCount); }, [activeCount, onActiveCountChange]);
   usePolling(() => refresh(), { intervalMs: 8000, enabled: activeCount > 0, immediate: false });
 
   useEffect(() => {
@@ -77,8 +78,8 @@ export function GlobalTaskIndicator() {
         title={t('taskIndicator.label')}
         onClick={toggleOpen}
       >
-        <Icon name="tasks" size={16} />
-        {activeCount > 0 && <span className="task-indicator-badge">{activeCount > 99 ? '99+' : activeCount}</span>}
+        <Icon name="tasks" size={15} />
+        {activeCount > 0 && !compact && <span className="task-indicator-badge">{activeCount > 99 ? '99+' : activeCount}</span>}
       </button>
       {open && (
         <div className="task-indicator-menu" role="dialog" aria-label={t('taskIndicator.label')}>
