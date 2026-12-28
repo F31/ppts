@@ -257,6 +257,42 @@ function normaliseRoute(path) {
   }
 }
 
+// 不变量 7：后端只返回 code（没有 message）的错误，必须在前端 CODE_MESSAGE_KEYS/CODE_ALIASES 有映射。
+//
+// 否则英文界面会落到兜底文案或原样显示裸 code；新增接口时也容易忘记补本地化。
+{
+  const errSrc = readFileSync(join(SRC, 'apiError.ts'), 'utf8');
+  const known = new Set();
+  for (const blockRe of [/const CODE_ALIASES[\s\S]*?\n\};/, /const CODE_MESSAGE_KEYS[\s\S]*?\n\};/]) {
+    const m = errSrc.match(blockRe);
+    if (!m) continue;
+    for (const hit of m[0].matchAll(/^\s*([a-z0-9_]+)\s*:/gm)) known.add(hit[1]);
+  }
+  const GO_API = join(ROOT, '..', 'internal', 'api');
+  const unmapped = new Map();
+  let names = [];
+  try {
+    names = readdirSync(GO_API).filter((n) => n.endsWith('.go') && !n.endsWith('_test.go'));
+  } catch (e) {
+    errors.push(`无法读取后端 API 目录做错误码映射检查：${e.message}。`);
+  }
+  for (const name of names) {
+    const lines = readFileSync(join(GO_API, name), 'utf8').split(/\r?\n/);
+    for (let i = 0; i < lines.length; i++) {
+      const m = lines[i].match(/"code"\s*:\s*"([a-z0-9_]+)"/);
+      if (!m) continue;
+      const block = lines.slice(i, i + 4).join('\n');
+      if (block.includes('"message"') || block.includes('"rule"')) continue;
+      if (!known.has(m[1])) {
+        if (!unmapped.has(m[1])) unmapped.set(m[1], `${name}:${i + 1}`);
+      }
+    }
+  }
+  for (const [code, where] of unmapped) {
+    errors.push(`后端错误码「${code}」只返回 code 无 message（${where}），但前端 apiError 未映射；请在 CODE_MESSAGE_KEYS/CODE_ALIASES 补文案或让后端返回可读 message。`);
+  }
+}
+
 if (errors.length > 0) {
   console.error(`FAIL：API 契约检查未通过（${errors.length} 项）\n`);
   for (const e of errors) console.error(' - ' + e);

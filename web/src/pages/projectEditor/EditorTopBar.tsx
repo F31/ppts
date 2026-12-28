@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'react';
 import type { SourceRevisionSummary } from '../../api';
 import './editorTopBar.css';
 import { Icon } from '../../components/Icon';
@@ -61,6 +62,26 @@ export function EditorTopBar({
 }: Props) {
   const { t, lang, toggle: toggleLang } = useI18n();
   const { theme, toggle: toggleTheme } = useTheme();
+  const exportMenuRef = useRef<HTMLDetailsElement>(null);
+
+  useEffect(() => {
+    const onPointerDown = (event: PointerEvent) => {
+      const menu = exportMenuRef.current;
+      if (menu?.open && event.target instanceof Node && !menu.contains(event.target)) menu.open = false;
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      const menu = exportMenuRef.current;
+      if (event.key !== 'Escape' || !menu?.open) return;
+      menu.open = false;
+      menu.querySelector('summary')?.focus();
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, []);
 
   return (
     <header className="ws-top">
@@ -125,7 +146,7 @@ export function EditorTopBar({
           <button type="button" className="icon-btn plain" onClick={onOpenCollab} title={t('collab.open')} aria-label={t('collab.open')} data-action="open-project-collaboration">
             <Icon name="users" size={16} />
           </button>
-          <details className="ws-export-menu">
+          <details className="ws-export-menu" ref={exportMenuRef}>
             <summary
               className="icon-btn plain"
               title={t('editor.exportScriptTitle')}
