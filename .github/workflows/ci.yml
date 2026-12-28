@@ -42,6 +42,10 @@ jobs:
           if [ -n "$out" ]; then echo "$out"; exit 1; fi
       - name: go vet
         run: go vet ./...
+      - name: staticcheck
+        run: |
+          go install honnef.co/go/tools/cmd/staticcheck@v0.8.1
+          "$(go env GOPATH)/bin/staticcheck" ./...
 
   test:
     runs-on: ubuntu-latest

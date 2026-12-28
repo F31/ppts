@@ -255,7 +255,7 @@ func (c *Config) Validate() error {
 		if strings.Contains(p, "://") || strings.HasPrefix(p, "//") {
 			u, err := url.Parse(p)
 			if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-				return errors.New("请求路径的完整 URL 必须是 http(s)://host/...")
+				return errors.New("请求路径的完整 URL 必须是 http(s) 地址")
 			}
 			if err := httpguard.ValidateURL(p, httpguard.DefaultOptions()); err != nil {
 				return err
@@ -332,7 +332,7 @@ func (c *Config) validateClone() error {
 		if strings.Contains(p, "://") || strings.HasPrefix(p, "//") {
 			u, err := url.Parse(p)
 			if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-				return errors.New("克隆请求路径的完整 URL 必须是 http(s)://host/...")
+				return errors.New("克隆请求路径的完整 URL 必须是 http(s) 地址")
 			}
 			if err := httpguard.ValidateURL(p, httpguard.DefaultOptions()); err != nil {
 				return err
@@ -561,7 +561,7 @@ func ResolveURL(baseURL, path string) (string, error) {
 	if strings.Contains(path, "://") || strings.HasPrefix(path, "//") {
 		u, err := url.Parse(path)
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-			return "", errors.New("custom_http: request url must be http(s)://host/...")
+			return "", errors.New("custom_http: request url must be an http(s) URL")
 		}
 		return u.String(), nil
 	}
@@ -590,7 +590,7 @@ func ResolveReference(baseURL, target string) (string, error) {
 	if strings.Contains(target, "://") || strings.HasPrefix(target, "//") {
 		u, err := url.Parse(target)
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-			return "", errors.New("custom_http: reference url must be http(s)://host/...")
+			return "", errors.New("custom_http: reference url must be an http(s) URL")
 		}
 		return u.String(), nil
 	}

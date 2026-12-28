@@ -168,7 +168,7 @@ func rewriteZipIfNeeded(zr *zip.Reader, maxBytes int64) ([]byte, error) {
 			ReaderVersion:      20,
 		}
 		if !f.Modified.IsZero() {
-			hdr.SetModTime(f.Modified)
+			hdr.Modified = f.Modified
 		}
 		w, err := zw.CreateRaw(hdr)
 		if err != nil {

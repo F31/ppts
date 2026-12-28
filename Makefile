@@ -13,5 +13,7 @@ verify-web:
 
 lint:
 	@diff=$$(gofmt -l .); if [ -n "$$diff" ]; then echo "gofmt needed:"; echo "$$diff"; exit 1; fi
+	@command -v staticcheck >/dev/null || { echo "staticcheck not found: go install honnef.co/go/tools/cmd/staticcheck@v0.8.1"; exit 1; }
 	GOWORK=off go vet ./...
+	staticcheck ./...
 	cd web && npm run typecheck:strict

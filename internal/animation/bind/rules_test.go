@@ -341,7 +341,7 @@ func TestDeterministic(t *testing.T) {
 		}
 		segments := make([]Segment, len(page.Segments))
 		for i, s := range page.Segments {
-			segments[i] = Segment{ID: s.ID, Text: s.Text}
+			segments[i] = Segment(s)
 		}
 		first := Run(elements, segments, Options{})
 		for i := 0; i < 5; i++ {

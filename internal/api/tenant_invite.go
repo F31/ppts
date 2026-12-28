@@ -23,9 +23,8 @@ import (
 const invitationTTL = 7 * 24 * time.Hour
 
 var (
-	errInvitationInvalid     = errors.New("invitation not found, consumed or expired")
-	errInvitationEmailTaken  = errors.New("invitation email already registered")
-	errInvitationInvalidRole = errors.New("invalid invitation role")
+	errInvitationInvalid    = errors.New("invitation not found, consumed or expired")
+	errInvitationEmailTaken = errors.New("invitation email already registered")
 )
 
 type tenantInviteDeps struct {

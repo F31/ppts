@@ -148,7 +148,3 @@ func manifestSignError(err error) error {
 	}
 	return connect.NewError(connect.CodeInternal, errors.New("failed to sign resource URL"))
 }
-
-type objectStatStatter interface {
-	Stat(ctx context.Context, key objectstore.ObjectKey) (objectstore.ObjectMeta, error)
-}

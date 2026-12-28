@@ -114,7 +114,7 @@ func openPGStore(ctx context.Context, cipher tenant.CredentialCipher) (gatewayWr
 	if dsn == "" {
 		cfgPath := env("PPTS_CONFIG", "")
 		if cfgPath == "" {
-			return nil, "", fmt.Errorf("Postgres 目标需要 DST_DSN 或 PPTS_CONFIG（含 PPTS_DATABASE_URL）")
+			return nil, "", fmt.Errorf("postgres 目标需要 DST_DSN 或 PPTS_CONFIG（含 PPTS_DATABASE_URL）")
 		}
 		var err error
 		dsn, err = configValue(cfgPath, "PPTS_DATABASE_URL")
@@ -128,7 +128,7 @@ func openPGStore(ctx context.Context, cipher tenant.CredentialCipher) (gatewayWr
 	}
 	if err := pool.Ping(ctx); err != nil {
 		pool.Close()
-		return nil, "", fmt.Errorf("Ping Postgres 失败: %w", err)
+		return nil, "", fmt.Errorf("postgres ping 失败: %w", err)
 	}
 	// 同上：短命 CLI，pool 在进程退出时释放；不打印 DSN（含凭据）。
 	return gateway.NewPGStore(pool, cipher), "postgres(config)", nil

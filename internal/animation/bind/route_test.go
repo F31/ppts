@@ -365,7 +365,7 @@ func TestModelStructFillMatchesPythonHarness(t *testing.T) {
 	}
 	segments := make([]Segment, len(page.Segments))
 	for i, s := range page.Segments {
-		segments[i] = Segment{ID: s.ID, Text: s.Text}
+		segments[i] = Segment(s)
 	}
 
 	type item struct {
