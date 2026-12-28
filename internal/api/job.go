@@ -39,16 +39,21 @@ type JobStore interface {
 // JobService 提供任务查询、取消与重试（V4.0 §11.1）。
 type JobService struct {
 	pptsv1connect.UnimplementedJobServiceHandler
-	jobs    JobStore
-	quota   QuotaReleaser
-	audit   audit.Recorder
-	members membership.Reader
-	acl     projectACLCfg
+	jobs     JobStore
+	quota    QuotaReleaser
+	audit    audit.Recorder
+	members  membership.Reader
+	acl      projectACLCfg
+	watchHub *jobWatchHub
 }
 
 // NewJobService 创建任务服务。
 func NewJobService(jobs JobStore, quota QuotaReleaser, auditor audit.Recorder, members membership.Reader) *JobService {
-	return &JobService{jobs: jobs, quota: quota, audit: auditor, members: members}
+	s := &JobService{jobs: jobs, quota: quota, audit: auditor, members: members}
+	if w, ok := jobs.(JobWatcher); ok {
+		s.watchHub = newJobWatchHub(w)
+	}
+	return s
 }
 
 // WithProjectACL 注入项目级 ACL（owner/协作者/admin 旁路审计）。
@@ -183,26 +188,7 @@ func (s *JobService) WatchEvents(ctx context.Context, req *connect.Request[pptsv
 	if !ok {
 		return connect.NewError(connect.CodeUnimplemented, errors.New("WatchEvents is not supported by the configured job store"))
 	}
-	afterSeq := req.Msg.GetAfterSeq()
-	ticker := time.NewTicker(watchEventsPollInterval)
-	defer ticker.Stop()
-	for {
-		events, err := watcher.EventsSince(ctx, p.TenantID, projectID, afterSeq, 200)
-		if err != nil {
-			return jobError(err)
-		}
-		for _, ev := range events {
-			if err := stream.Send(&pptsv1.JobEvent{Seq: ev.Seq, Job: toProtoJob(ev.Job)}); err != nil {
-				return err
-			}
-			afterSeq = ev.Seq
-		}
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-ticker.C:
-		}
-	}
+	return s.watchEventsStream(ctx, p.TenantID, projectID, req.Msg.GetAfterSeq(), watcher, stream)
 }
 
 func (s *JobService) RetryFailed(ctx context.Context, req *connect.Request[pptsv1.RetryFailedRequest]) (*connect.Response[pptsv1.Job], error) {
