@@ -12,6 +12,7 @@ type Props = {
   batchMode: boolean;
   batchSelected: string[];
   onRowClick: (slideId: string) => void;
+  onWarmSlide?: (slideId: string) => void;
 };
 
 // 左侧页面缩略图列表 memo 组件：只在页面集合/选中态/缩略图 URL 变化时重渲染，不受右侧讲稿或状态徽标更新影响。
@@ -23,7 +24,8 @@ export const EditorThumbList = memo(function EditorThumbList({
   activeSlideId,
   batchMode,
   batchSelected,
-  onRowClick
+  onRowClick,
+  onWarmSlide
 }: Props) {
   const { t } = useI18n();
   const selectedSet = useMemo(() => new Set(batchSelected), [batchSelected]);
@@ -39,6 +41,8 @@ export const EditorThumbList = memo(function EditorThumbList({
             type="button"
             className={`thumb-btn${slide.slideId === activeSlideId ? ' selected' : ''}${batchMode && selectedSet.has(slide.slideId) ? ' batch-selected' : ''}`}
             onClick={() => onRowClick(slide.slideId)}
+            onPointerEnter={onWarmSlide ? () => onWarmSlide(slide.slideId) : undefined}
+            onFocus={onWarmSlide ? () => onWarmSlide(slide.slideId) : undefined}
             aria-pressed={batchMode ? batchSelected.includes(slide.slideId) : undefined}
           >
             <span className="thumb-index">{String(index + 1).padStart(2, '0')}</span>

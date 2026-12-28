@@ -12,6 +12,8 @@ type FocusSuggestions = {
   suggestions: FocusSuggestion[];
 };
 
+const targetCacheMax = 120;
+
 /**
  * 焦点候选与焦点建议的取数。
  *
@@ -21,16 +23,19 @@ type FocusSuggestions = {
  *
  * 建议是**按需**拉取的：切页/换版本不会自动在后台算，更不会自动落库；
  * 采纳写的是讲稿段落 focus，走 ScriptEditor 既有的自动保存通道。
+ * 候选只缓存成功结果，来回翻页不重复拉接口；enabled=false（如预览模式）时不发起请求。
  */
 export function useFocusAssist(
   identity: ClientIdentity,
   projectId: string,
   slideId: string,
   revisionNo: number,
-  t: Translate
+  t: Translate,
+  enabled = true
 ) {
   const [focusTargets, setFocusTargets] = useState<FocusTargets | null>(null);
   const [focusTargetsError, setFocusTargetsError] = useState<string | null>(null);
+  const targetCacheRef = useRef(new Map<string, FocusTargets>());
 
   const [focusSuggestions, setFocusSuggestions] = useState<FocusSuggestions | null>(null);
   const [focusSuggestionsStatus, setFocusSuggestionsStatus] = useState<'idle' | 'loading' | 'ready' | 'failed'>('idle');
@@ -39,8 +44,15 @@ export function useFocusAssist(
   const suggestionReqRef = useRef(0);
 
   useEffect(() => {
-    if (!slideId) {
+    if (!enabled || !slideId) {
       setFocusTargets(null);
+      setFocusTargetsError(null);
+      return;
+    }
+    const cacheKey = `${projectId}:${revisionNo}:${slideId}`;
+    const cached = targetCacheRef.current.get(cacheKey);
+    if (cached) {
+      setFocusTargets(cached);
       setFocusTargetsError(null);
       return;
     }
@@ -48,8 +60,15 @@ export function useFocusAssist(
     setFocusTargetsError(null);
     getFocusTargets(identity, projectId, slideId, revisionNo)
       .then((res) => {
+        const entry = { slideId: res.slideId, targets: res.targets ?? [], note: res.note ?? '' };
+        const cache = targetCacheRef.current;
+        cache.set(cacheKey, entry);
+        if (cache.size > targetCacheMax) {
+          const oldest = cache.keys().next().value;
+          if (oldest) cache.delete(oldest);
+        }
         if (cancelled) return;
-        setFocusTargets({ slideId: res.slideId, targets: res.targets ?? [], note: res.note ?? '' });
+        setFocusTargets(entry);
       })
       .catch((error) => {
         if (cancelled) return;
@@ -61,7 +80,7 @@ export function useFocusAssist(
     return () => {
       cancelled = true;
     };
-  }, [identity, projectId, slideId, revisionNo, t]);
+  }, [enabled, identity, projectId, slideId, revisionNo, t]);
 
   useEffect(() => {
     suggestionReqRef.current += 1;

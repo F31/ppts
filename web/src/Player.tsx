@@ -114,7 +114,8 @@ export function Player({ manifest, activeSlideId, activeSlideIndex = -1, activeI
     (r: PlaybackResource) => r.type === 'PLAYBACK_RESOURCE_TYPE_PAGE_PNG' && r.slideId === activeSlide.slideId
   );
   const showingExternalSlide = Boolean(activeSlideId && !requestedTimelineSlide && activeImageUrl);
-  const displayImageUrl = showingExternalSlide ? activeImageUrl : (pageResource?.signedUrl ?? activeImageUrl);
+  // 父级传入舞台图时优先使用：保证编辑器舞台、静态回退与预热器共享同一个 URL（命中 HTTP 缓存）。
+  const displayImageUrl = activeImageUrl || pageResource?.signedUrl;
   const displayImageAlt = showingExternalSlide || !pageResource ? (activeImageLabel ?? activeSlideId ?? activeSlide.slideId) : activeSlide.slideId;
   const selectedSlideHasAudio = !activeSlideId || Boolean(requestedTimelineSlide);
   const displaySubtitle = showingExternalSlide ? null : activeSubtitle;
@@ -493,7 +494,7 @@ export function Player({ manifest, activeSlideId, activeSlideIndex = -1, activeI
       onMouseMove={showFullscreenControls}
       onPointerMove={showFullscreenControls}
     >
-      <audio ref={audioRef} key={manifest.timelineKey} preload="auto" />
+      <audio ref={audioRef} key={manifest.timelineKey} preload={playing ? 'auto' : 'none'} />
       {headerSlot && <div className="proto-stage-heading">{headerSlot}</div>}
       <div className="viewport">
         {displayImageUrl ? (

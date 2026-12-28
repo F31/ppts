@@ -20,8 +20,9 @@ import (
 )
 
 type editorSlideRenderItem struct {
-	SlideID string `json:"slideId"`
-	URL     string `json:"url"`
+	SlideID    string `json:"slideId"`
+	URL        string `json:"url"`
+	PreviewURL string `json:"previewUrl,omitempty"`
 }
 
 // fallbackPageManifest 在 job_steps 没有成功步骤引用时，按约定对象键直读页面清单。
@@ -55,7 +56,8 @@ func fallbackPageManifest(ctx context.Context, r *http.Request, objects objectst
 	return manifest, true
 }
 
-// signEditorPages 为清单里的页面 PNG 签发短期可读 URL。键无法解析、跨租户或签发失败的页跳过。
+// signEditorPages 为清单里的页面签发短期可读 URL：URL 为原 PNG，PreviewURL 为舞台展示用同尺寸 JPEG 预览图。
+// 键无法解析、跨租户或签发失败的页跳过；预览图缺失时 PreviewURL 留空由前端回退。
 func signEditorPages(ctx context.Context, objects objectstore.ObjectStore, tenantID string, pages []app.PageEntry) []editorSlideRenderItem {
 	parser, _ := objects.(signedURLParser)
 	ttl := 15 * time.Minute
@@ -75,11 +77,13 @@ func signEditorPages(ctx context.Context, objects objectstore.ObjectStore, tenan
 		if serr != nil {
 			continue
 		}
-		url := signed
-		if parser != nil {
-			url = rewriteLocalSignedURL(parser, signed)
+		item := editorSlideRenderItem{SlideID: pg.SlideID, URL: rewriteLocalSignedURL(parser, signed)}
+		if pk, perr := app.EnsurePagePreview(ctx, objects, key); perr == nil {
+			if ps, serr := objects.SignedURL(ctx, pk, objectstore.OpRead, ttl); serr == nil {
+				item.PreviewURL = rewriteLocalSignedURL(parser, ps)
+			}
 		}
-		out = append(out, editorSlideRenderItem{SlideID: pg.SlideID, URL: url})
+		out = append(out, item)
 	}
 	return out
 }

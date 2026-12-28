@@ -87,6 +87,7 @@ import { OneDraftDrawer } from './projectEditor/OneDraftDrawer';
 import { VoiceSettingsPanel } from './projectEditor/VoiceSettingsPanel';
 import { useOneDraftForm } from './projectEditor/useOneDraftForm';
 import { useSlideNotes } from './projectEditor/useSlideNotes';
+import { useSlideImagePreload } from './projectEditor/slidePreload';
 import { useVoiceDraft } from './projectEditor/useVoiceDraft';
 import { useVoicePreview } from './projectEditor/useVoicePreview';
 import { useEditorPronunciation } from './projectEditor/useEditorPronunciation';
@@ -197,7 +198,7 @@ export function ProjectEditor({
   const [currentRevision, setCurrentRevision] = useState(0);
   // 项目标题（用于回退链接）
   const [projectTitle, setProjectTitle] = useState('');
-  // 当前页备注：随页/修订切换重新加载，编辑后失焦延迟保存（见 ./projectEditor/useSlideNotes）。
+  // 当前页备注：备注面板展开时按页加载（会话内缓存复用），编辑后失焦延迟保存（见 ./projectEditor/useSlideNotes）。
   const {
     text: slideNotesText,
     slideID: notesSlideID,
@@ -256,6 +257,7 @@ export function ProjectEditor({
   const [exportAnimationLoading, setExportAnimationLoading] = useState(false);
   // B2 M2：真实渲染缩略图 / 属性抽屉 / 未保存状态。
   const [renderUrls, setRenderUrls] = useState<Record<string, string>>({});
+  const [renderPreviewUrls, setRenderPreviewUrls] = useState<Record<string, string>>({});
   const [renderThumbUrls, setRenderThumbUrls] = useState<Record<string, string>>({});
   // 服务端渲染器（LibreOffice/poppler）缺失：解析会成功但没有页面图。
   // 与 probeErrors.thumbnails（请求失败）刻意分成两个状态——两者外观都是"没有缩略图"，
@@ -347,7 +349,7 @@ export function ProjectEditor({
     focusSuggestionsStatus,
     focusSuggestionsError,
     loadFocusSuggestions
-  } = useFocusAssist(requestIdentity, projectId, activeSlideID, activeSourceRevision, t);
+  } = useFocusAssist(requestIdentity, projectId, activeSlideID, activeSourceRevision, t, editorMode === 'edit');
 
   const autoNotesDraftRef = useRef<Set<string>>(new Set());
   const [autoNotesFailed, setAutoNotesFailed] = useState<string[]>([]);
@@ -402,6 +404,7 @@ export function ProjectEditor({
     setNarrationStatus({ phase: 'idle', message: '' });
     setRealManifest(null);
     setRenderUrls({});
+    setRenderPreviewUrls({});
     setRenderThumbUrls({});
     setRenderUnavailable(false);
     void (async () => {
@@ -432,10 +435,15 @@ export function ProjectEditor({
 
         if (res.slides && slidesArr.length > 0) {
           const map: Record<string, string> = {};
-          for (const item of res.render?.slides ?? []) map[item.slideId] = item.url;
+          const previewMap: Record<string, string> = {};
+          for (const item of res.render?.slides ?? []) {
+            map[item.slideId] = item.url;
+            if (item.previewUrl) previewMap[item.slideId] = item.previewUrl;
+          }
           const thumbMap: Record<string, string> = {};
           for (const item of res.render?.thumbs ?? []) thumbMap[item.slideId] = item.url;
           setRenderUrls(map);
+          setRenderPreviewUrls(previewMap);
           setRenderThumbUrls(thumbMap);
           // 服务端显式声明"渲染器缺失"时必须与"页面图还没出"区分，透传给界面提示。
           setRenderUnavailable(res.render?.renderer === 'unavailable');
@@ -497,12 +505,12 @@ export function ProjectEditor({
     return () => clearTimeout(timer);
   }, [slidesState.mode, slideEmptyFromNotFound, slideEmptyRetries]);
 
-  // 当前页备注：幻灯片或修订号变化时自动加载（含首次进入）。
+  // 当前页备注：仅在备注面板展开时按页加载（hook 内有会话缓存），收起面板翻页不打备注接口。
   useEffect(() => {
-    if (slidesState.mode !== 'real' || !activeSlideID) return;
+    if (slidesState.mode !== 'real' || !activeSlideID || !notesOpen) return;
     const revNo = slidesState.revisionNo || initRevisionNo || currentRevision;
     void loadSlideNotes(activeSlideID, revNo);
-  }, [activeSlideID, slidesState, initRevisionNo, currentRevision, loadSlideNotes]);
+  }, [activeSlideID, slidesState, initRevisionNo, currentRevision, loadSlideNotes, notesOpen]);
 
   // M3 ⑥：加载项目内"无备注页讲稿来源"选择（持久化，供生成草稿时 Worker 尊重）。
   useEffect(() => {
@@ -702,7 +710,11 @@ export function ProjectEditor({
 
   const isReady = slidesState.mode === 'real';
   const activeSlide = isReady ? slidesState.slides.find((slide) => slide.slideId === activeSlideID) : undefined;
-  const activeRenderURL = activeSlide ? renderUrls[activeSlide.slideId] : undefined;
+  // 舞台大图统一使用 JPEG 预览图 URL（无预览图时回退原图），舞台 img、Player 与预热器共用同一地址。
+  const stageImageUrls = useMemo(() => ({ ...renderUrls, ...renderPreviewUrls }), [renderUrls, renderPreviewUrls]);
+  const stageSlideIds = useMemo(() => (slidesState.mode === 'real' ? slidesState.slides.map((s) => s.slideId) : []), [slidesState]);
+  const warmStageSlide = useSlideImagePreload(stageSlideIds, stageImageUrls, activeSlideID, isReady);
+  const activeStageImageURL = activeSlide ? stageImageUrls[activeSlide.slideId] : undefined;
   const activeRealScript = isReady ? realScripts[activeSlideID] : undefined;
   const activeIndex = isReady ? slidesState.slides.findIndex((slide) => slide.slideId === activeSlideID) : -1;
   const segmentStartUs = useMemo(() => {
@@ -2110,7 +2122,7 @@ export function ProjectEditor({
               layout="stage"
               manifest={realManifest}
               activeSlideId={activeSlideID || undefined}
-              activeImageUrl={activeRenderURL}
+              activeImageUrl={activeStageImageURL}
               activeImageLabel={activeSlide?.title}
               onSlideChange={handleSlideSelect}
               headerSlot={(
@@ -2387,6 +2399,7 @@ export function ProjectEditor({
               batchMode={batchMode}
               batchSelected={batchSelected}
               onRowClick={onBatchRowClick}
+              onWarmSlide={warmStageSlide}
             />
           )}
         </aside>
@@ -2426,13 +2439,13 @@ export function ProjectEditor({
               key={realManifest.timelineKey}
               manifest={realManifest}
               activeSlideId={activeSlideID || undefined}
-              activeImageUrl={activeRenderURL}
+              activeImageUrl={activeStageImageURL}
               activeImageLabel={activeSlide?.title}
               embedded
               onSlideChange={handleSlideSelect}
             />
-              ) : activeRenderURL ? (
-                <div className="ws-static-slide-card"><img className="ws-slide-img" src={activeRenderURL} alt={activeSlide?.title ?? activeSlideID} /></div>
+              ) : activeStageImageURL ? (
+                <div className="ws-static-slide-card"><img className="ws-slide-img" src={activeStageImageURL} alt={activeSlide?.title ?? activeSlideID} /></div>
               ) : renderUnavailable ? (
                 <div className="slide-preview-empty">{t('editor.rendererUnavailable')}</div>
               ) : slidesState.mode === 'failed' ? (
