@@ -1949,11 +1949,14 @@ html[data-theme="dark"] .p-cover-fallback small {
 
 .p-play-body {
   flex: 1; min-height: 0; padding: 22px 28px 20px;
+  background: radial-gradient(ellipse at 50% 42%, var(--bg-surface) 0%, var(--bg-sunken) 72%);
 }
 
 .play-heading {
   display: flex; align-items: flex-end; justify-content: space-between; gap: 16px;
 }
+
+.play-heading > div { min-width: 0; }
 
 .play-heading small {
   display: block; color: var(--p-muted); font-size: 11px; margin-bottom: 4px;
@@ -1961,6 +1964,7 @@ html[data-theme="dark"] .p-cover-fallback small {
 
 .play-heading h2 {
   margin: 0; font-size: 20px; font-weight: 640; letter-spacing: -.025em; color: var(--p-ink);
+  overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
 }
 
 .play-res {

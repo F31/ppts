@@ -140,12 +140,14 @@
 .proto-transcript-item[aria-current='true'] { outline: 1px solid rgba(226, 169, 95, .28); }
 .proto-player :focus-visible { outline-color: #e2a95f; }
 
-/* 原型独立预览页布局变体（layout="stage"）：复用同一套播放状态与事件，仅调整排布。 */
-.proto-player.stage-layout {
+/* 原型独立预览页布局变体（layout="stage"）：复用同一套播放状态与事件，仅调整排布。
+   选择器带 .player-card 前缀，避免被上方 .player-card.proto-player.has-transcript 的三行网格覆盖。 */
+.player-card.proto-player.stage-layout {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 356px;
   grid-template-rows: auto minmax(0, 1fr) auto auto;
-  column-gap: 0;
+  column-gap: 24px;
+  row-gap: 0;
   height: 100%;
   min-height: 0;
   background: transparent;
@@ -155,30 +157,41 @@
   box-shadow: none;
   padding: 0;
 }
-.proto-player.stage-layout:not(.has-transcript) { grid-template-columns: minmax(0, 1fr); }
-.proto-player.stage-layout > .proto-stage-heading { grid-column: 1; grid-row: 1; min-width: 0; padding-right: 24px; }
-.proto-player.stage-layout > .viewport {
+.player-card.proto-player.stage-layout:not(.has-transcript) { grid-template-columns: minmax(0, 1fr); }
+.player-card.proto-player.stage-layout > .proto-stage-heading {
+  grid-column: 1;
+  grid-row: 1;
+  min-width: 0;
+  align-self: end;
+  padding-bottom: 4px;
+}
+.player-card.proto-player.stage-layout > .viewport {
   grid-column: 1;
   grid-row: 2;
-  min-height: 0;
+  align-self: center;
+  justify-self: center;
+  width: min(100%, calc((100dvh - 270px) * 16 / 9));
   height: auto;
-  max-height: none;
-  aspect-ratio: auto;
+  min-height: 0;
+  max-height: 100%;
+  aspect-ratio: 16 / 9;
   display: flex;
   align-items: center;
   justify-content: center;
-  border-radius: 15px;
+  margin: 0;
+  border-radius: 13px;
   overflow: hidden;
   background: #fffdf8;
   box-shadow: 0 24px 60px rgba(20, 28, 23, .16);
-  margin-right: 24px;
 }
-.proto-player.stage-layout > .viewport img { width: 100%; height: 100%; max-height: 100%; object-fit: contain; }
-.proto-player.stage-layout > .subtitle-strip { grid-column: 1; grid-row: 3; margin: 12px 24px 0 0; }
-.proto-player.stage-layout > .player-dock {
+.player-card.proto-player.stage-layout > .viewport img { width: 100%; height: 100%; max-height: 100%; object-fit: contain; }
+.player-card.proto-player.stage-layout > .viewport .slide-fallback { width: 100%; height: 100%; min-height: 0; }
+.player-card.proto-player.stage-layout > .subtitle-strip { grid-column: 1; grid-row: 3; width: 100%; margin: 14px 0 0; }
+.player-card.proto-player.stage-layout > .player-dock {
   grid-column: 1;
   grid-row: 4;
-  margin: 14px 24px 0 0;
+  width: 100%;
+  margin: 10px 0 0;
   background: var(--bg-surface);
   border: 1px solid var(--border);
   border-radius: 15px;
@@ -186,43 +199,56 @@
   padding: 10px 16px;
   position: static;
 }
-.proto-player.stage-layout .player-controls.proto-controls button,
-.proto-player.stage-layout .player-controls.proto-controls button + button,
-.proto-player.stage-layout .player-controls.proto-controls .player-cc {
+.player-card.proto-player.stage-layout .player-controls.proto-controls button,
+.player-card.proto-player.stage-layout .player-controls.proto-controls button + button,
+.player-card.proto-player.stage-layout .player-controls.proto-controls .player-cc {
   background: var(--bg-surface-2);
   color: var(--text-body);
   border-color: var(--border);
 }
-.proto-player.stage-layout .player-controls.proto-controls .proto-play-btn { background: var(--btn-accent-bg); color: var(--btn-accent-fg); border-color: transparent; }
-.proto-player.stage-layout .proto-time { color: var(--text-muted); }
-.proto-player.stage-layout .proto-time strong { color: var(--text-strong); }
-.proto-player.stage-layout .proto-speed select { background: var(--bg-surface-2); color: var(--text-body); border-color: var(--border); }
-.proto-player.stage-layout .proto-sync-pop summary { background: var(--bg-surface-2); color: var(--text-body); }
-.proto-player.stage-layout > .proto-transcript {
+.player-card.proto-player.stage-layout .player-controls.proto-controls .proto-play-btn { background: var(--btn-accent-bg); color: var(--btn-accent-fg); border-color: transparent; }
+.player-card.proto-player.stage-layout .proto-time { color: var(--text-muted); }
+.player-card.proto-player.stage-layout .proto-time strong { color: var(--text-strong); }
+.player-card.proto-player.stage-layout .proto-speed select { background: var(--bg-surface-2); color: var(--text-body); border-color: var(--border); }
+.player-card.proto-player.stage-layout .proto-sync-pop summary { background: var(--bg-surface-2); color: var(--text-body); }
+.player-card.proto-player.stage-layout > .proto-transcript {
   grid-column: 2;
   grid-row: 1 / -1;
   margin-left: 0;
-  border: 0;
-  border-left: 1px solid var(--border);
-  border-radius: 0;
+  border: 1px solid var(--border);
+  border-radius: 15px;
   max-height: none;
   min-height: 0;
   background: var(--bg-surface);
 }
-.proto-player.stage-layout .proto-transcript-head h3 { color: var(--text-strong); font-size: 14px; }
-.proto-player.stage-layout .proto-auto-scroll { color: var(--text-muted); }
-.proto-player.stage-layout .proto-transcript-list { min-height: 0; flex: 1 1 auto; max-height: none; }
-.proto-player.stage-layout .proto-transcript-item { color: var(--text-body); border-radius: 10px; }
-.proto-player.stage-layout .proto-transcript-item:hover { background: var(--bg-surface-2); color: var(--text-strong); }
-.proto-player.stage-layout .proto-transcript-item.active { background: var(--accent-soft); color: var(--text-strong); }
-.proto-player.stage-layout .proto-transcript-item.active .t-time { color: var(--accent-text); }
-.proto-player.stage-layout .proto-transcript-item .t-time { color: var(--text-muted); }
-.proto-player.stage-layout .proto-transcript-foot { color: var(--text-muted); border-top-color: var(--border); }
-.proto-player.stage-layout > .player-shortcuts,
-.proto-player.stage-layout .slide-map { display: none; }
-.proto-player.stage-layout:fullscreen > .viewport { margin-right: 0; }
+.player-card.proto-player.stage-layout .proto-transcript-head h3 { color: var(--text-strong); font-size: 14px; }
+.player-card.proto-player.stage-layout .proto-auto-scroll { color: var(--text-muted); }
+.player-card.proto-player.stage-layout .proto-transcript-list { min-height: 0; flex: 1 1 auto; max-height: none; }
+.player-card.proto-player.stage-layout .proto-transcript-item { color: var(--text-body); border-radius: 10px; }
+.player-card.proto-player.stage-layout .proto-transcript-item:hover { background: var(--bg-surface-2); color: var(--text-strong); }
+.player-card.proto-player.stage-layout .proto-transcript-item.active { background: var(--accent-soft); color: var(--text-strong); }
+.player-card.proto-player.stage-layout .proto-transcript-item.active .t-time { color: var(--accent-text); }
+.player-card.proto-player.stage-layout .proto-transcript-item .t-time { color: var(--text-muted); }
+.player-card.proto-player.stage-layout .proto-transcript-foot { color: var(--text-muted); border-top-color: var(--border); }
+.player-card.proto-player.stage-layout > .player-shortcuts,
+.player-card.proto-player.stage-layout .slide-map { display: none; }
+.player-card.proto-player.stage-layout:fullscreen > .viewport,
+.player-card.proto-player.stage-layout.is-fullscreen > .viewport {
+  flex: 1 1 auto;
+  width: 100%;
+  height: auto !important;
+  max-height: none !important;
+  aspect-ratio: auto;
+  margin: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+.player-card.proto-player.stage-layout:fullscreen > .subtitle-strip,
+.player-card.proto-player.stage-layout.is-fullscreen > .subtitle-strip { width: 100%; margin: 0; }
+.player-card.proto-player.stage-layout:fullscreen > .player-dock,
+.player-card.proto-player.stage-layout.is-fullscreen > .player-dock { position: absolute; width: auto; margin: 0; }
 @media (max-width: 960px) {
-  .proto-player.stage-layout { display: flex; flex-direction: column; overflow-y: auto; }
-  .proto-player.stage-layout > .viewport, .proto-player.stage-layout > .subtitle-strip, .proto-player.stage-layout > .player-dock { margin-right: 16px; }
-  .proto-player.stage-layout > .proto-transcript { border-left: 0; border-top: 1px solid var(--border); max-height: 320px; }
+  .player-card.proto-player.stage-layout { display: flex; flex-direction: column; overflow-y: auto; }
+  .player-card.proto-player.stage-layout > .viewport { width: 100%; flex: 0 0 auto; }
+  .player-card.proto-player.stage-layout > .proto-transcript { max-height: 320px; margin-top: 12px; }
 }
