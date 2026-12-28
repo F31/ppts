@@ -159,10 +159,11 @@
         "/projects/{pid}/revisions",
         "/projects/archived",
         "/projects/{pid}/restore",
-        "/projects/{pid}/parse-status"
+        "/projects/{pid}/parse-status",
+        "/projects/summary"
       ],
       "disposition": "keep",
-      "reason": "体量最大的一组（条数以 route-inventory-check.mjs --report 为准，不写死以免滞后），含渲染图直出（/slides/render 返二进制 PNG）、版本 diff/下载/删除、按版本读导入报告，以及解析状态探测（/parse-status：编辑器先探测当前版本解析产物是否就绪，未就绪时避免调用 GetSlides 产生 404 噪音，并区分『解析中 / 解析失败 / 任务卡住』）——Connect 侧无等价契约且不便承载文件流；本环境 buf/protoc 不可用，故解析状态沿用同组 REST 形态而非新增 RPC。"
+      "reason": "体量最大的一组（条数以 route-inventory-check.mjs --report 为准，不写死以免滞后），含渲染图直出（/slides/render 返二进制 PNG）、版本 diff/下载/删除、按版本读导入报告，以及解析状态探测（/parse-status：编辑器先探测当前版本解析产物是否就绪，未就绪时避免调用 GetSlides 产生 404 噪音，并区分『解析中 / 解析失败 / 任务卡住』）——Connect 侧无等价契约且不便承载文件流；本环境 buf/protoc 不可用，故解析状态沿用同组 REST 形态而非新增 RPC。POST /projects/summary 是首页/项目卡片批量摘要：一次请求返回卡片状态与封面缩略图签名 URL，替代原逐项目多接口扇出，与 ProjectService.List（仅项目基础字段）无字段等价。"
     },
     "collab": {
       "name": "协作与分享",

@@ -64,11 +64,12 @@ export function AppShell({ children, role, roleReady = true }: { children: React
   useEffect(() => {
     if (isEditorRoute || !identity) return;
     let cancelled = false;
-    listProjectsPage(identity, { pageSize: 4 })
-      .then((page) => { if (!cancelled) setRecentProjects(page.projects); })
+    // 与首页/项目页首屏 pageSize=12 对齐以命中共享去重缓存，侧栏只取前 4 条；不再随每次路由切换重拉。
+    listProjectsPage(identity, { pageSize: 12 })
+      .then((page) => { if (!cancelled) setRecentProjects(page.projects.slice(0, 4)); })
       .catch(() => { if (!cancelled) setRecentProjects([]); });
     return () => { cancelled = true; };
-  }, [identity, route.path, isEditorRoute]);
+  }, [identity, isEditorRoute]);
 
   useEffect(() => {
     if (isEditorRoute || !identity) return;

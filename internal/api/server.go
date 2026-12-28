@@ -365,6 +365,11 @@ func NewHandler(projects project.ProjectStore, uploads upload.Store, scripts nar
 	registerScriptRoutes(mux, scripts, opt.Members, projects, opt.Audit, opt.Gateway, auth)
 	// 成品列表路由（按项目列出产物，前端按快照聚合），供成品与版本页展示与下载（B3-M1）。
 	registerArtifactRoutes(mux, artifacts, opt.Members, projects, opt.Audit, jobs, objects, auth)
+	// 首页/项目卡片批量摘要：一次请求替代逐项目多接口扇出，封面下发缩略图。
+	registerProjectSummaryRoutes(mux, &projectSummaryDeps{
+		jobs: jobs, objects: objects, scripts: scripts, artifacts: artifacts,
+		projects: projects, members: opt.Members, recorder: opt.Audit, auth: auth,
+	})
 	// 扩展产物格式导出（html_bundle，M6-1）：REST，绕过 proto enum（沿用既有 REST 契约）。
 	NewBundleExportHandler(jobs, opt.Members, opt.Audit, opt.Animation, animationGate, opt.AnimationProbe, objects, opt.UsageStore).WithProjectACL(projects, opt.Audit).Register(mux, auth)
 	// 核心创作编辑器辅助路由（真实渲染缩略图/预览 + 无备注页来源，B2 M2/M3）。

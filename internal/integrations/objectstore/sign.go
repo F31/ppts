@@ -32,6 +32,20 @@ func signPayload(tenant, key, op string, exp int64) string {
 	return tenant + "\n" + key + "\n" + op + "\n" + strconv.FormatInt(exp, 10)
 }
 
+// quantizedExpiry 把读签名到期时间向上对齐到时间桶（步长 ttl/4，最小 1 分钟）：
+// 保证有效期不低于 ttl，同时同一桶内重复签发的 token/URL 完全一致，浏览器可按 URL 命中缓存。
+func quantizedExpiry(now time.Time, ttl time.Duration) int64 {
+	raw := now.Add(ttl).Unix()
+	if ttl < time.Minute {
+		return raw
+	}
+	step := int64((ttl / 4) / time.Second)
+	if step < 60 {
+		step = 60
+	}
+	return ((raw + step - 1) / step) * step
+}
+
 // Sign 为 key 签发操作令牌。authorizedTenant 必须是服务端已授权的租户；
 // 与 key.TenantID 不一致时返回 ErrTenantMismatch。
 func (s *Signer) Sign(authorizedTenant string, key ObjectKey, op Operation, ttl time.Duration) (string, error) {
@@ -44,7 +58,7 @@ func (s *Signer) Sign(authorizedTenant string, key ObjectKey, op Operation, ttl 
 	if err := key.EnsureTenant(authorizedTenant); err != nil {
 		return "", err
 	}
-	exp := time.Now().Add(ttl).Unix()
+	exp := quantizedExpiry(time.Now(), ttl)
 	payload := signPayload(key.TenantID, key.String(), string(op), exp)
 	mac := hmac.New(sha256.New, s.secret)
 	mac.Write([]byte(payload))

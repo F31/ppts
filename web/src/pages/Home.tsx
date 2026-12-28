@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   getQuota,
   getStorageUsage,
@@ -66,33 +66,42 @@ export function Home({ identity, role, roleReady }: { identity: ClientIdentity; 
   const [createMode, setCreateMode] = useState<'new' | 'import' | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
 
-  const canNarration = roleReady && can(role, 'narration.read', capabilities);
   const canCreateProject = roleReady && can(role, 'project.create', capabilities);
   const canJobControl = roleReady && can(role, 'job.control', capabilities);
+  const loadSeqRef = useRef(0);
 
   const load = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     setError('');
     setStatsError('');
+
+    // 统计类请求与项目/任务列表同时发起，不再等列表完成后再串行打第二波；
+    // loadSeqRef 防止旧请求晚返回覆盖新数据。
+    const month = new Date().toISOString().slice(0, 7);
+    const statsPromise = Promise.all([
+      settle(() => getUsage(identity, month)),
+      settle(() => getStorageUsage(identity)),
+      settle(() => getQuota(identity))
+    ]);
+
     try {
       const [projectPage, jobList] = await Promise.all([
         listProjectsPage(identity, { pageSize: SUMMARY_WINDOW }),
         listJobs(identity)
       ]);
+      if (seq !== loadSeqRef.current) return;
       setProjects(projectPage.projects);
       setJobs(jobList);
     } catch (err) {
+      if (seq !== loadSeqRef.current) return;
       setError(describeApiError(err, t('home.loadFailed'), t));
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) setLoading(false);
     }
 
-    const month = new Date().toISOString().slice(0, 7);
-    const [usage, storage, quota] = await Promise.all([
-      settle(() => getUsage(identity, month)),
-      settle(() => getStorageUsage(identity)),
-      settle(() => getQuota(identity))
-    ]);
+    const [usage, storage, quota] = await statsPromise;
+    if (seq !== loadSeqRef.current) return;
     setUsageSeconds(usage.data ? usage.data.secondsUsed : null);
     setStorageBytes(storage.data ? storage.data.totalBytes : null);
     setStorageCap(quota.data && quota.data.maxStorageBytes > 0 ? quota.data.maxStorageBytes : null);
@@ -115,7 +124,6 @@ export function Home({ identity, role, roleReady }: { identity: ClientIdentity; 
   const activeJobCount = Object.keys(activeJobByProject).length;
   const continueProject = projects.find((p) => activeJobByProject[p.id]) ?? projects[0];
   const { summaries, reload: reloadSummaries } = useProjectSummaries(identity, projects, {
-    voiceRead: canNarration,
     withTodos: true,
     pipelineProjectId: continueProject?.id
   });

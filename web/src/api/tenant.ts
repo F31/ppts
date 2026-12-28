@@ -7,6 +7,7 @@
 import type { Folder, Member, ProjectOrg, Role, StorageUsage, Tag, TenantPolicy, TenantQuota, TenantUsage } from '../types';
 import type { ClientIdentity } from './identity';
 import { connectJSON, deleteJSON, getJSON, postJSON, putJSON } from './http';
+import { identityScopeKey, sharedRead } from './readCache';
 const RESOURCE_LIST_TIMEOUT_MS = 60_000;
 // ---- 租户（TenantService） ----
 
@@ -164,11 +165,15 @@ export async function removeMember(identity: ClientIdentity, userId: string): Pr
 }
 
 export async function getQuota(identity: ClientIdentity): Promise<TenantQuota> {
-  return connectJSON<TenantQuota>(identity, '/ppts.v1.TenantService/Quota', {});
+  return sharedRead(`tenant-quota:${identityScopeKey(identity)}`, 20_000, () =>
+    connectJSON<TenantQuota>(identity, '/ppts.v1.TenantService/Quota', {})
+  );
 }
 
 export async function getUsage(identity: ClientIdentity, month?: string): Promise<TenantUsage> {
-  return connectJSON<TenantUsage>(identity, '/ppts.v1.TenantService/Usage', { month: month ?? '' });
+  return sharedRead(`tenant-usage:${identityScopeKey(identity)}:${month ?? ''}`, 20_000, () =>
+    connectJSON<TenantUsage>(identity, '/ppts.v1.TenantService/Usage', { month: month ?? '' })
+  );
 }
 
 export async function getStorageUsage(identity: ClientIdentity): Promise<StorageUsage> {

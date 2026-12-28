@@ -13,6 +13,7 @@
     "artifact-share:check": "node artifact-share-console-check.mjs",
     "artifact-share:self-test": "node artifact-share-console-check.mjs --self-test",
     "core:test": "node --experimental-strip-types --test core-check.mjs",
+    "readcache:test": "node --experimental-strip-types --test read-cache-check.mjs",
     "polling:test": "node --experimental-strip-types --test polling-check.mjs",
     "freeze:test": "node --experimental-strip-types --test player-freeze-check.mjs",
     "fps:test": "node --experimental-strip-types --test player-fps-check.mjs",

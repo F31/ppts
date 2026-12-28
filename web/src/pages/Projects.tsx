@@ -43,7 +43,6 @@ export function Projects({ identity, role, roleReady }: { identity: ClientIdenti
   const canArchive = roleReady && can(role, 'project.archive', capabilities);
   const canExport = roleReady && can(role, 'export.create', capabilities);
   const canOrganize = roleReady && can(role, 'project.organize', capabilities);
-  const canNarration = roleReady && can(role, 'narration.read', capabilities);
 
   const fetchPage = useCallback(async (cursor: string) => {
     setLoading(true);
@@ -79,7 +78,7 @@ export function Projects({ identity, role, roleReady }: { identity: ClientIdenti
 
   const currentPage = pages[pageIndex];
   const projects = currentPage?.items ?? [];
-  const { summaries, reload: reloadSummaries } = useProjectSummaries(identity, projects, { voiceRead: canNarration });
+  const { summaries, reload: reloadSummaries } = useProjectSummaries(identity, projects, {});
 
   const cards = useMemo(() => projects.map((p) => {
     const job = activeJobs[p.id];

@@ -9,14 +9,17 @@ import type { Job } from '../types';
 import type { ClientIdentity } from './identity';
 import { connectJSON, getJSON } from './http';
 import { identityHeaders } from './identity';
+import { identityScopeKey, sharedRead } from './readCache';
 // ---- 任务（JobService） ----
 
 export async function listJobs(identity: ClientIdentity, projectId?: string): Promise<Job[]> {
-  const data = await connectJSON<{ jobs?: Job[] }>(identity, '/ppts.v1.JobService/List', {
-    projectId: projectId ?? '',
-    pageSize: 50
+  return sharedRead(`jobs-list:${identityScopeKey(identity)}:${projectId ?? ''}`, 5_000, async () => {
+    const data = await connectJSON<{ jobs?: Job[] }>(identity, '/ppts.v1.JobService/List', {
+      projectId: projectId ?? '',
+      pageSize: 50
+    });
+    return data.jobs ?? [];
   });
-  return data.jobs ?? [];
 }
 
 export type JobPage = { jobs: Job[]; nextCursor: string };
@@ -25,16 +28,20 @@ export async function listJobsPage(
   identity: ClientIdentity,
   params: { projectId?: string; cursor?: string; pageSize: number }
 ): Promise<JobPage> {
-  const data = await connectJSON<{ jobs?: Job[]; nextCursor?: { value?: string } }>(
-    identity,
-    '/ppts.v1.JobService/List',
-    {
-      projectId: params.projectId ?? '',
-      pageSize: params.pageSize,
-      ...(params.cursor ? { cursor: { value: params.cursor } } : {})
-    }
-  );
-  return { jobs: data.jobs ?? [], nextCursor: data.nextCursor?.value ?? '' };
+  const load = async () => {
+    const data = await connectJSON<{ jobs?: Job[]; nextCursor?: { value?: string } }>(
+      identity,
+      '/ppts.v1.JobService/List',
+      {
+        projectId: params.projectId ?? '',
+        pageSize: params.pageSize,
+        ...(params.cursor ? { cursor: { value: params.cursor } } : {})
+      }
+    );
+    return { jobs: data.jobs ?? [], nextCursor: data.nextCursor?.value ?? '' };
+  };
+  if (params.cursor) return load();
+  return sharedRead(`jobs-page:${identityScopeKey(identity)}:${params.projectId ?? ''}:${params.pageSize}`, 5_000, load);
 }
 
 export async function getJob(identity: ClientIdentity, jobId: string): Promise<Job> {

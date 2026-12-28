@@ -14,6 +14,7 @@ const gateNames = [
   'route:check',
   'artifact-share:check',
   'core:test',
+  'readcache:test',
   'polling:test',
   'freeze:test',
   'fps:test',

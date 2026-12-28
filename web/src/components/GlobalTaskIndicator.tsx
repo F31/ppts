@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { listJobsPage } from '../api';
+import { listJobs } from '../api';
 import type { Job } from '../types';
 import { useSession } from '../session';
 import { useI18n } from '../i18n';
@@ -29,8 +29,9 @@ export function GlobalTaskIndicator({ compact = false, onActiveCountChange }: { 
 
   const refresh = useCallback(async () => {
     if (!identity) return;
-    const page = await listJobsPage(identity, { pageSize: 12 });
-    setJobs(page.jobs);
+    // 与首页 listJobs 共用短 TTL 缓存（相同 key 合并为一次请求），本组件自行截断展示条数。
+    const list = await listJobs(identity);
+    setJobs(list);
   }, [identity]);
 
   useEffect(() => {
