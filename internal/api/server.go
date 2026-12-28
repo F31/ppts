@@ -3,12 +3,14 @@ package api
 import (
 	"context"
 	"expvar"
+	"io"
 	"io/fs"
 	"log"
 	"net/http"
 	"net/http/pprof"
 	"os"
 	"path"
+	"strconv"
 	"strings"
 	"time"
 
@@ -511,6 +513,14 @@ func spaFallbackHandler(fsys fs.FS) http.HandlerFunc {
 				// 避免像旧 nginx 规则那样把 favicon.svg 这类非哈希资源也缓存一年。
 				if strings.HasPrefix(p, hashedAssetPrefix) {
 					w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+				} else {
+					w.Header().Set("Cache-Control", "public, max-age=3600")
+				}
+				if isPrecompressibleExt(ext) {
+					w.Header().Set("Vary", "Accept-Encoding")
+					if servePrecompressedStatic(w, r, fsys, name) {
+						return
+					}
 				}
 				fileServer.ServeHTTP(w, r)
 				return
@@ -519,6 +529,79 @@ func spaFallbackHandler(fsys fs.FS) http.HandlerFunc {
 			return
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		// index.html 不带内容哈希：要求每次使用前验证，保证发新版后立即引用新哈希资源。
+		w.Header().Set("Cache-Control", "no-cache")
 		http.ServeFileFS(w, r, fsys, "index.html")
 	}
+}
+
+func isPrecompressibleExt(ext string) bool {
+	switch ext {
+	case ".js", ".mjs", ".css", ".json", ".svg", ".html":
+		return true
+	default:
+		return false
+	}
+}
+
+// servePrecompressedStatic 下发构建期生成的 .br / .gz 旁路文件。
+// Content-Type 必须按原始文件名推导（如 text/javascript），Content-Length 则由 ServeContent
+// 按压缩文件实际大小写出；ServeContent 同步执行完后立即关闭文件句柄。
+func servePrecompressedStatic(w http.ResponseWriter, r *http.Request, fsys fs.FS, name string) bool {
+	type candidate struct{ enc, suffix string }
+	cands := make([]candidate, 0, 2)
+	if acceptsEncoding(r.Header, "br") {
+		cands = append(cands, candidate{"br", ".br"})
+	}
+	if acceptsEncoding(r.Header, "gzip") {
+		cands = append(cands, candidate{"gzip", ".gz"})
+	}
+	for _, c := range cands {
+		compressedName := name + c.suffix
+		fi, err := fs.Stat(fsys, compressedName)
+		if err != nil || fi.IsDir() {
+			continue
+		}
+		f, err := fsys.Open(compressedName)
+		if err != nil {
+			continue
+		}
+		rs, ok := f.(io.ReadSeeker)
+		if !ok {
+			_ = f.Close()
+			continue
+		}
+		w.Header().Set("Content-Encoding", c.enc)
+		http.ServeContent(w, r, path.Base(name), fi.ModTime(), rs)
+		_ = f.Close()
+		return true
+	}
+	return false
+}
+
+// acceptsEncoding 解析 Accept-Encoding（支持大小写、q=0 拒绝与通配符 *），防止把显式禁用 br 的客户端发 br。
+func acceptsEncoding(h http.Header, target string) bool {
+	for _, headerVal := range h.Values("Accept-Encoding") {
+		for _, item := range strings.Split(headerVal, ",") {
+			parts := strings.Split(item, ";")
+			name := strings.ToLower(strings.TrimSpace(parts[0]))
+			if name != target && name != "*" {
+				continue
+			}
+			allowed := true
+			for _, param := range parts[1:] {
+				kv := strings.SplitN(strings.TrimSpace(param), "=", 2)
+				if len(kv) != 2 || !strings.EqualFold(kv[0], "q") {
+					continue
+				}
+				if q, err := strconv.ParseFloat(strings.TrimSpace(kv[1]), 64); err == nil && q <= 0 {
+					allowed = false
+				}
+			}
+			if allowed {
+				return true
+			}
+		}
+	}
+	return false
 }

@@ -151,7 +151,7 @@ function AppContent() {
 
   // 会话恢复后从服务端核实权威角色、operator、能力与 limits（而非只信 localStorage 自报字段）。
   const refreshSessionProfile = useCallback(async () => {
-    const info = await getAuthSession();
+    const info = await getAuthSession(identity ?? undefined);
     setSessionProfile({
       role: info.role,
       capabilities: info.capabilities,
@@ -162,17 +162,28 @@ function AppContent() {
       },
       features: info.features
     });
-    setIdentity((prev) => prev ? {
-      ...prev,
-      tenantId: info.tenant_id || prev.tenantId,
-      userId: info.user_id || prev.userId,
-      tenantName: info.tenant_name || prev.tenantName,
-      tenantType: info.tenant_type || prev.tenantType,
-      account: info.account || prev.account,
-      emailVerified: info.email_verified,
-      operator: info.operator
-    } : prev);
-  }, []);
+    setIdentity((prev) => {
+      if (!prev) return prev;
+      const next: ClientIdentity = {
+        ...prev,
+        tenantId: info.tenant_id || prev.tenantId,
+        userId: info.user_id || prev.userId,
+        tenantName: info.tenant_name || prev.tenantName,
+        tenantType: info.tenant_type || prev.tenantType,
+        account: info.account || prev.account,
+        emailVerified: info.email_verified,
+        operator: info.operator
+      };
+      const unchanged = next.tenantId === prev.tenantId &&
+        next.userId === prev.userId &&
+        next.tenantName === prev.tenantName &&
+        next.tenantType === prev.tenantType &&
+        next.account === prev.account &&
+        next.emailVerified === prev.emailVerified &&
+        next.operator === prev.operator;
+      return unchanged ? prev : next;
+    });
+  }, [identity]);
 
   useEffect(() => {
     if (!identity) {
@@ -242,8 +253,9 @@ function AppContent() {
     [identity, localIdentity, loginDev, loginLocal, loginOIDC, loginEmail, logout, sessionProfile, refreshSessionProfile]
   );
 
-  // 未完成 OIDC 回调 / 本地模式探测判定前不闪登录页（深链接登录 A05）。
-  if (!oidcDone || !localAuthDone) {
+  // 未完成 OIDC 回调 / 本地模式探测判定前不闪登录页（深链接登录 A05）；
+  // 已有本地会话身份时后台并行探测本地模式，不再拿 /auth/config 阻塞首屏挂载。
+  if (!oidcDone || (!localAuthDone && !identity)) {
     return <div className="splash-screen">{t('app.restoring')}</div>;
   }
   // 公开区（作品广场 / 广场作品播放 / 私密分享播放）无需登录：必须在身份判定之前返回，

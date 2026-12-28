@@ -5,6 +5,7 @@
 // 因此既有调用方的 import 路径无需任何改动。
 
 import { requestJSON, requestVoid } from '../core';
+import { identityHeaders, type ClientIdentity } from './identity';
 // ---- 邮箱/手机自助注册与登录（B5-M4 + 第一批认证闭环）----
 export type EmailAuthResult = {
   access_token: string;
@@ -123,8 +124,13 @@ export type AuthSessionInfo = {
 };
 
 // getAuthSession 从服务端拉取当前会话的权威角色、能力清单与运行限制（非 localStorage 缓存）。
-export async function getAuthSession(): Promise<AuthSessionInfo> {
-  return requestJSON<AuthSessionInfo>({ method: 'GET', url: '/auth/session', label: 'auth session' });
+export async function getAuthSession(identity?: ClientIdentity): Promise<AuthSessionInfo> {
+  return requestJSON<AuthSessionInfo>({
+    method: 'GET',
+    url: '/auth/session',
+    headers: identity ? identityHeaders(identity) : undefined,
+    label: 'auth session'
+  });
 }
 
 // postAuth 通用无认证 POST（注册/登录/验证/重置），解析后端 {code,message} 错误体。

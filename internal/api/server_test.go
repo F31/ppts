@@ -2549,12 +2549,12 @@ func TestSPAFallbackServesWebRoot(t *testing.T) {
 		wantBody   string
 		wantCache  string
 	}{
-		{"客户端路由回退 index.html", http.MethodGet, "/projects/abc/timeline", http.StatusOK, "<html>app</html>", ""},
+		{"客户端路由回退 index.html", http.MethodGet, "/projects/abc/timeline", http.StatusOK, "<html>app</html>", "no-cache"},
 		{"哈希资源命中并强缓存", http.MethodGet, "/assets/app-abc123.js", http.StatusOK, "console.log(1)", "public, max-age=31536000, immutable"},
 		{"缺失的静态资源 404 而不回退", http.MethodGet, "/assets/missing.js", http.StatusNotFound, "", ""},
 		{"系统前缀不参与回退", http.MethodGet, "/healthz", http.StatusNotFound, "", ""},
 		{"HEAD 与 GET 同权（同 nginx 拓扑）", http.MethodHead, "/assets/app-abc123.js", http.StatusOK, "", "public, max-age=31536000, immutable"},
-		{"HEAD 客户端路由同样回退", http.MethodHead, "/projects/abc/timeline", http.StatusOK, "", ""},
+		{"HEAD 客户端路由同样回退", http.MethodHead, "/projects/abc/timeline", http.StatusOK, "", "no-cache"},
 		{"非 GET/HEAD 一律不服务", http.MethodPost, "/assets/app-abc123.js", http.StatusNotFound, "", ""},
 	}
 	for _, tc := range cases {
@@ -2566,6 +2566,62 @@ func TestSPAFallbackServesWebRoot(t *testing.T) {
 			}
 			if tc.wantBody != "" && !strings.Contains(rec.Body.String(), tc.wantBody) {
 				t.Fatalf("body = %q, want contains %q", rec.Body.String(), tc.wantBody)
+			}
+			if got := rec.Header().Get("Cache-Control"); got != tc.wantCache {
+				t.Fatalf("Cache-Control = %q, want %q", got, tc.wantCache)
+			}
+		})
+	}
+}
+
+func TestSPAFallbackServesPrecompressedAssets(t *testing.T) {
+	dist := fstest.MapFS{
+		"index.html":              {Data: []byte("<html>app</html>")},
+		"assets/app-abc123.js":    {Data: []byte("console.log('plain')")},
+		"assets/app-abc123.js.br": {Data: []byte("br-bytes")},
+		"assets/app-abc123.js.gz": {Data: []byte("gz-bytes")},
+		"assets/onlygz-def.js":    {Data: []byte("plain-gz-only")},
+		"assets/onlygz-def.js.gz": {Data: []byte("only-gz-bytes")},
+	}
+	handler := spaFallbackHandler(dist)
+	cases := []struct {
+		name, method, url, acceptEncoding string
+		wantEncoding, wantBody, wantCache string
+	}{
+		{"brotli 优先", http.MethodGet, "/assets/app-abc123.js", "gzip, br", "br", "br-bytes", "public, max-age=31536000, immutable"},
+		{"br q=0 回退 gzip", http.MethodGet, "/assets/app-abc123.js", "br;q=0, gzip;q=1", "gzip", "gz-bytes", "public, max-age=31536000, immutable"},
+		{"缺少 br 文件时回退 gzip", http.MethodGet, "/assets/onlygz-def.js", "br, gzip", "gzip", "only-gz-bytes", "public, max-age=31536000, immutable"},
+		{"客户端不支持压缩时原文", http.MethodGet, "/assets/app-abc123.js", "", "", "console.log('plain')", "public, max-age=31536000, immutable"},
+		{"HEAD 同样返回压缩编码头", http.MethodHead, "/assets/app-abc123.js", "br", "br", "", "public, max-age=31536000, immutable"},
+		{"index.html no-cache", http.MethodGet, "/", "br, gzip", "", "<html>app</html>", "no-cache"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(tc.method, tc.url, nil)
+			if tc.acceptEncoding != "" {
+				req.Header.Set("Accept-Encoding", tc.acceptEncoding)
+			}
+			handler(rec, req)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status = %d, want 200", rec.Code)
+			}
+			if got := rec.Header().Get("Content-Encoding"); got != tc.wantEncoding {
+				t.Fatalf("Content-Encoding = %q, want %q", got, tc.wantEncoding)
+			}
+			if tc.wantBody != "" && rec.Body.String() != tc.wantBody {
+				t.Fatalf("body = %q, want %q", rec.Body.String(), tc.wantBody)
+			}
+			if strings.HasPrefix(tc.url, "/assets/") {
+				if got := rec.Header().Get("Vary"); !strings.Contains(got, "Accept-Encoding") {
+					t.Fatalf("Vary = %q, want Accept-Encoding", got)
+				}
+				if tc.method == http.MethodGet && tc.wantBody != "" {
+					ct := rec.Header().Get("Content-Type")
+					if strings.HasSuffix(tc.url, ".js") && !strings.Contains(ct, "javascript") {
+						t.Fatalf("Content-Type = %q, want javascript (not compressed suffix mime)", ct)
+					}
+				}
 			}
 			if got := rec.Header().Get("Cache-Control"); got != tc.wantCache {
 				t.Fatalf("Cache-Control = %q, want %q", got, tc.wantCache)

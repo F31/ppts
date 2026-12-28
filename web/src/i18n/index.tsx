@@ -7,14 +7,16 @@ import {
   useState,
   type ReactNode
 } from 'react';
+import zhMessages from './zh.json';
+import enMessages from './en.json';
 
 export type Lang = 'zh' | 'en';
 type Messages = Record<string, string>;
 
-// 语言资源按需加载：仅在切换到对应语言时才动态 import 该语言的 JSON。
-const loaders: Record<Lang, () => Promise<{ default: Messages }>> = {
-  zh: () => import('./zh.json'),
-  en: () => import('./en.json')
+// 词典同步内置在主包：首屏无需二次拉取语言 chunk 即可渲染，切换语言即时完成。
+const messagesByLang: Record<Lang, Messages> = {
+  zh: zhMessages,
+  en: enMessages
 };
 
 const STORAGE_KEY = 'ppts.lang';
@@ -40,30 +42,18 @@ function initialLang(): Lang {
 
 export function I18nProvider({ children }: { children: ReactNode }) {
   const [lang, setLangState] = useState<Lang>(initialLang);
-  const [messages, setMessages] = useState<Messages | null>(null);
+  const messages = messagesByLang[lang];
 
   useEffect(() => {
-    let cancelled = false;
-    loaders[lang]().then((mod) => {
-      if (!cancelled) setMessages(mod.default);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [lang]);
-
-  useEffect(() => {
-    if (typeof document !== 'undefined') {
-      document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
-    }
-    if (typeof localStorage !== 'undefined') localStorage.setItem(STORAGE_KEY, lang);
+    document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
+    localStorage.setItem(STORAGE_KEY, lang);
   }, [lang]);
 
   const setLang = useCallback((next: Lang) => setLangState(next), []);
 
   const t = useCallback(
     (key: string, vars?: Record<string, string | number>) => {
-      let text = messages?.[key] ?? key;
+      let text = messages[key] ?? key;
       if (vars) {
         for (const [name, value] of Object.entries(vars)) {
           text = text.split(`{${name}}`).join(String(value));
@@ -77,18 +67,14 @@ export function I18nProvider({ children }: { children: ReactNode }) {
   const value = useMemo<I18nValue>(
     () => ({
       lang,
-      ready: messages !== null,
+      ready: true,
       setLang,
       toggle: () => setLangState((current) => (current === 'zh' ? 'en' : 'zh')),
       t
     }),
-    [lang, messages, setLang, t]
+    [lang, setLang, t]
   );
 
-  // 资源加载完成前不渲染，避免闪现 key（JSON 很小，通常 <50ms）。
-  if (messages === null) {
-    return null;
-  }
   return <I18nContext.Provider value={value}>{children}</I18nContext.Provider>;
 }
 

@@ -1,5 +1,8 @@
-import { writeFileSync } from 'node:fs';
-import { defineConfig } from 'vite';
+import { writeFileSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { gzipSync, brotliCompressSync, constants } from 'node:zlib';
+import { join } from 'node:path';
+import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 
 // 开发态 API 目标：默认 8080；若被其他服务占用，用 PPTS_DEV_API_TARGET 覆盖（如 8081）。
@@ -27,10 +30,34 @@ const REST_PREFIXES = [
   '/debug/vars'
 ];
 
+// 为 JS/CSS 预生成 brotli(.br) 与 gzip(.gz) 旁路文件，Go 静态服务直接按 Accept-Encoding 下发，
+// 无需运行期压缩，也不依赖反向代理自身的压缩开关（经 Nginx 反代时 Content-Encoding 原样透传）。
+function precompressAssets(): Plugin {
+  return {
+    name: 'precompress-assets',
+    closeBundle() {
+      const assetsDir = fileURLToPath(new URL('./dist/assets', import.meta.url));
+      for (const entry of readdirSync(assetsDir)) {
+        if (!entry.endsWith('.js') && !entry.endsWith('.css')) continue;
+        const full = join(assetsDir, entry);
+        if (!statSync(full).isFile()) continue;
+        const buf = readFileSync(full);
+        if (buf.byteLength < 1024) continue;
+        writeFileSync(`${full}.br`, brotliCompressSync(buf, { params: { [constants.BROTLI_PARAM_QUALITY]: 9 } }));
+        writeFileSync(`${full}.gz`, gzipSync(buf, { level: 9 }));
+      }
+    }
+  };
+}
+
 export default defineConfig({
   // 注意：不要在这里 define VITE_ALLOW_DEV_IDENTITY —— 发行版登录页不允许出现开发身份入口。
   // 开发态（vite dev）由 auth.ts 的 import.meta.env.DEV 自动放行；确有联调需要时用
   // `VITE_ALLOW_DEV_IDENTITY=true npm run build` 显式构建。
+  build: {
+    // 主包内置中英双语词典以消除语言包二次往返，brotli 后约 149KB，放宽默认 500KB 原文告警线。
+    chunkSizeWarningLimit: 600
+  },
   plugins: [
     react(),
     {
@@ -45,7 +72,8 @@ export default defineConfig({
         // 用 import.meta.url 定位，避免 cwd 不同（npm 在 web/ 下跑，CI 也一样）时写错地方。
         writeFileSync(new URL('./dist/.gitkeep', import.meta.url), '');
       }
-    }
+    },
+    precompressAssets()
   ],
   server: {
     port: 5173,
