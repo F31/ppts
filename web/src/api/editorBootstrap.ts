@@ -8,7 +8,7 @@ export type EditorBootstrapPayload = {
   slides: SlideSummary[] | null;
   revisionNo: number;
   parseStatus: ProjectParseStatus | null;
-  render?: { slides?: Array<{ slideId: string; url: string }>; renderer?: string };
+  render?: { slides?: Array<{ slideId: string; url: string }>; thumbs?: Array<{ slideId: string; url: string }>; renderer?: string };
   narration?: NarrationStatus | null;
   manifest?: PlaybackManifest | null;
   narrationErr?: string;

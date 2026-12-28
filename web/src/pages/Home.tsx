@@ -109,7 +109,8 @@ export function Home({ identity, role, roleReady }: { identity: ClientIdentity; 
     if (usage.error || storage.error) {
       setStatsError(describeApiError(usage.error ?? storage.error, t('home.statsFailed'), t));
     }
-  }, [identity, t]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [identity?.tenantId, identity?.userId, identity?.accessToken, identity?.cookieSession, t]);
 
   useEffect(() => { void load(); }, [load, reloadKey]);
 

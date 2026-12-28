@@ -146,7 +146,7 @@ func summarizeProjectForCard(ctx context.Context, d *projectSummaryDeps, tenantI
 			if pg.Key == "" {
 				continue
 			}
-			dto.CoverURL = signProjectCover(ctx, d.objects, tenantID, pg.Key)
+			dto.CoverURL = signPageThumbnailURL(ctx, d.objects, tenantID, pg.Key)
 			break
 		}
 	}
@@ -299,7 +299,7 @@ func loadSummaryPageManifest(ctx context.Context, jobs JobStore, objects objects
 	return nil
 }
 
-func signProjectCover(ctx context.Context, objects objectstore.ObjectStore, tenantID, rawPNGKey string) *string {
+func signPageThumbnailURL(ctx context.Context, objects objectstore.ObjectStore, tenantID, rawPNGKey string) *string {
 	if objects == nil {
 		return nil
 	}

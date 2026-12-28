@@ -24,6 +24,8 @@ export type Session = {
   features?: Record<string, boolean>;
   /** 重新从 /auth/session 拉取角色、能力与 features（403 权限变更同步时调用）。 */
   refreshSession?: () => Promise<void>;
+  /** /auth/session 是否已完成本轮加载；完成前不提前用 listMembers 做并行兜底请求。 */
+  sessionLoaded?: boolean;
 };
 
 export const SessionContext = createContext<Session | null>(null);

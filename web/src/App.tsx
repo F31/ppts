@@ -64,11 +64,14 @@ function AppContent() {
   // localAuthDone：本地模式探测是否完成（避免探测期间闪现登录页）。
   const [localAuthDone, setLocalAuthDone] = useState(false);
   const [sessionProfile, setSessionProfile] = useState<{ role?: Role; capabilities?: string[]; limits?: SessionLimits; features?: Record<string, boolean> } | null>(null);
+  const [sessionLoaded, setSessionLoaded] = useState(() => !identity);
   // localIdentity：服务端声明的本地固定身份。非空即「本实例没有账号体系」，
   // 此时不存在可完成的登出（见 localAuth.ts）。
   const [localIdentity, setLocalIdentity] = useState<LocalIdentity | null>(null);
   // localRef：401 处理器注册在挂载时，拿不到后续 state，用 ref 读最新值。
   const localRef = useRef<LocalIdentity | null>(null);
+  const identityRef = useRef<ClientIdentity | null>(identity);
+  identityRef.current = identity;
 
   // 单租户本地模式自动进入：探测 /auth/config，local=true 时以固定本地身份进入，无需登录。
   // PostgreSQL 多租户模式返回 email_password（无 local 字段），不触发自动进入。
@@ -151,7 +154,7 @@ function AppContent() {
 
   // 会话恢复后从服务端核实权威角色、operator、能力与 limits（而非只信 localStorage 自报字段）。
   const refreshSessionProfile = useCallback(async () => {
-    const info = await getAuthSession(identity ?? undefined);
+    const info = await getAuthSession(identityRef.current ?? undefined);
     setSessionProfile({
       role: info.role,
       capabilities: info.capabilities,
@@ -183,18 +186,22 @@ function AppContent() {
         next.operator === prev.operator;
       return unchanged ? prev : next;
     });
-  }, [identity]);
+  }, []);
 
   useEffect(() => {
     if (!identity) {
       setSessionProfile(null);
+      setSessionLoaded(true);
       return;
     }
-    // /auth/session 未提供或网络失败：保留原有 listMembers 角色回退链路。
-    refreshSessionProfile().catch(() => undefined);
+    setSessionLoaded(false);
+    let cancelled = false;
+    // /auth/session 未提供或网络失败：settled 后保留原有 listMembers 角色回退链路。
+    refreshSessionProfile().catch(() => undefined).finally(() => { if (!cancelled) setSessionLoaded(true); });
+    return () => { cancelled = true; };
     // 只随身份主键变化拉取，避免因 operator 等字段回填导致 identity 引用变化而循环。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [identity?.tenantId, identity?.userId, identity?.accessToken, Boolean(localIdentity), refreshSessionProfile]);
+  }, [identity?.tenantId, identity?.userId, identity?.accessToken, identity?.cookieSession, Boolean(localIdentity), refreshSessionProfile]);
 
   const loginDev = useCallback((next: ClientIdentity) => {
     saveDevIdentity({ tenantId: next.tenantId, userId: next.userId });
@@ -248,9 +255,9 @@ function AppContent() {
       identity, local: Boolean(localIdentity), loginDev, loginLocal, loginOIDC, loginEmail, logout,
       serverRole: sessionProfile?.role, capabilities: sessionProfile?.capabilities,
       limits: sessionProfile?.limits, features: sessionProfile?.features,
-      refreshSession: refreshSessionProfile
+      refreshSession: refreshSessionProfile, sessionLoaded
     }),
-    [identity, localIdentity, loginDev, loginLocal, loginOIDC, loginEmail, logout, sessionProfile, refreshSessionProfile]
+    [identity, localIdentity, loginDev, loginLocal, loginOIDC, loginEmail, logout, sessionProfile, refreshSessionProfile, sessionLoaded]
   );
 
   // 未完成 OIDC 回调 / 本地模式探测判定前不闪登录页（深链接登录 A05）；
@@ -325,7 +332,7 @@ function AppContent() {
 
 function AuthenticatedApp({ identity, parts, query }: { identity: ClientIdentity; parts: string[]; query: URLSearchParams }) {
   const { t } = useI18n();
-  const { serverRole, capabilities: grantedCaps } = useSession();
+  const { serverRole, capabilities: grantedCaps, sessionLoaded = true } = useSession();
   const [role, setRole] = useState<Role | undefined>(undefined);
   // B4-M1：角色是否已解析完成。未完成时不渲染越权路由的"无权"占位（避免闪现），
   // 也不提前暴露管理菜单，保证菜单与后端一致（A22）。
@@ -335,14 +342,16 @@ function AuthenticatedApp({ identity, parts, query }: { identity: ClientIdentity
   const [roleError, setRoleError] = useState('');
   const [roleReloadKey, setRoleReloadKey] = useState(0);
 
-  // 角色从服务端授权读取（TenantService.Members）；失败不阻塞页面。
-  // members 未配置时服务端返回 Unimplemented → role 保持 undefined，此时服务端 requireRole 放行，
-  // 前端同样不隐藏（见 permissions.ts can()）。
+  // 优先采用 /auth/session 下发的权威角色；仅当本轮 /auth/session 已完成但未给出角色时才回退 listMembers。
   useEffect(() => {
     if (serverRole) {
       setRole(serverRole);
       setRoleError('');
       setRoleReady(true);
+      return;
+    }
+    if (!sessionLoaded) {
+      setRoleReady(false);
       return;
     }
     let cancelled = false;
@@ -366,7 +375,7 @@ function AuthenticatedApp({ identity, parts, query }: { identity: ClientIdentity
     return () => {
       cancelled = true;
     };
-  }, [identity, t, roleReloadKey, serverRole]);
+  }, [identity, t, roleReloadKey, serverRole, sessionLoaded]);
 
   const section = parts[0] ?? 'home';
 

@@ -69,7 +69,8 @@ export function AppShell({ children, role, roleReady = true }: { children: React
       .then((page) => { if (!cancelled) setRecentProjects(page.projects.slice(0, 4)); })
       .catch(() => { if (!cancelled) setRecentProjects([]); });
     return () => { cancelled = true; };
-  }, [identity, isEditorRoute]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [identity?.tenantId, identity?.userId, identity?.accessToken, identity?.cookieSession, isEditorRoute]);
 
   useEffect(() => {
     if (isEditorRoute || !identity) return;
@@ -81,7 +82,8 @@ export function AppShell({ children, role, roleReady = true }: { children: React
       setQuotaLimit(quota.data && quota.data.monthlySeconds > 0 ? quota.data.monthlySeconds : null);
     });
     return () => { cancelled = true; };
-  }, [identity, isEditorRoute]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [identity?.tenantId, identity?.userId, identity?.accessToken, identity?.cookieSession, isEditorRoute]);
 
   const visibleSettings = visibleSettingsMenus(role, roleReady, {
     personalTenant: identity?.tenantType === 'personal',

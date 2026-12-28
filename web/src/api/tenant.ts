@@ -177,7 +177,9 @@ export async function getUsage(identity: ClientIdentity, month?: string): Promis
 }
 
 export async function getStorageUsage(identity: ClientIdentity): Promise<StorageUsage> {
-  return connectJSON<StorageUsage>(identity, '/ppts.v1.TenantService/StorageUsage', {});
+  return sharedRead(`tenant-storage:${identityScopeKey(identity)}`, 20_000, () =>
+    connectJSON<StorageUsage>(identity, '/ppts.v1.TenantService/StorageUsage', {})
+  );
 }
 
 export async function getPolicy(identity: ClientIdentity): Promise<TenantPolicy> {

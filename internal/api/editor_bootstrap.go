@@ -65,14 +65,17 @@ func (d *editorBootstrapDeps) handleBootstrap(w http.ResponseWriter, r *http.Req
 
 	ctx := r.Context()
 	var (
-		wg           sync.WaitGroup
-		slidesResp   *connect.Response[pptsv1.GetSlidesResponse]
-		slidesErr    error
-		narrationMap map[string]any
-		manifestRaw  json.RawMessage
-		narErr       error
+		wg             sync.WaitGroup
+		slidesResp     *connect.Response[pptsv1.GetSlidesResponse]
+		slidesErr      error
+		narrationMap   map[string]any
+		manifestRaw    json.RawMessage
+		narErr         error
+		renderSlides   = make([]editorSlideRenderItem, 0)
+		renderThumbs   = make([]editorSlideRenderItem, 0)
+		renderRenderer string
 	)
-	wg.Add(2)
+	wg.Add(3)
 	go func() {
 		defer wg.Done()
 		slidesResp, slidesErr = d.projectSvc.GetSlides(ctx, connect.NewRequest(&pptsv1.GetSlidesRequest{
@@ -82,6 +85,24 @@ func (d *editorBootstrapDeps) handleBootstrap(w http.ResponseWriter, r *http.Req
 	go func() {
 		defer wg.Done()
 		narrationMap, manifestRaw, narErr = buildWebPlaybackBundle(ctx, d, principal.TenantID, pid, targetRev)
+	}()
+	go func() {
+		defer wg.Done()
+		// 侧栏缩略图走 640px JPEG 缩略图（缓存复用封面缩略图），避免侧栏把几十张原尺寸 PNG 全拉下来抢占播放带宽。
+		if m := loadSummaryPageManifest(ctx, d.jobs, d.objects, principal.TenantID, pid, targetRev); m != nil {
+			renderRenderer = m.Renderer
+			if m.Renderer != app.RendererUnavailable {
+				renderSlides = signEditorPages(ctx, d.objects, principal.TenantID, m.Pages)
+				for _, pg := range m.Pages {
+					if pg.SlideID == "" || pg.Key == "" {
+						continue
+					}
+					if u := signPageThumbnailURL(ctx, d.objects, principal.TenantID, pg.Key); u != nil {
+						renderThumbs = append(renderThumbs, editorSlideRenderItem{SlideID: pg.SlideID, URL: *u})
+					}
+				}
+			}
+		}
 	}()
 	wg.Wait()
 
@@ -126,17 +147,6 @@ func (d *editorBootstrapDeps) handleBootstrap(w http.ResponseWriter, r *http.Req
 		}
 		resp["slides"] = slArr
 		resp["revisionNo"] = revOut
-
-		// 渲染图 URL 与页面状态同请求下发，前端无需等 slides 状态后再发一轮 slides/render。
-		renderSlides := make([]editorSlideRenderItem, 0)
-		renderer := ""
-		if m := loadSummaryPageManifest(ctx, d.jobs, d.objects, principal.TenantID, pid, int(revOut)); m != nil {
-			renderer = m.Renderer
-			if m.Renderer != app.RendererUnavailable {
-				renderSlides = signEditorPages(ctx, d.objects, principal.TenantID, m.Pages)
-			}
-		}
-		resp["render"] = map[string]any{"slides": renderSlides, "renderer": renderer}
 	} else {
 		// 解析文档尚未产出（原前端走 HTTP 404 再调 parse-status 的良性分支）：服务端直接算状态，浏览器无 404 噪音。
 		ps, err := computeProjectParseStatus(ctx, d.jobs, d.objects, d.projects, principal.TenantID, principal.UserID, pid)
@@ -145,8 +155,8 @@ func (d *editorBootstrapDeps) handleBootstrap(w http.ResponseWriter, r *http.Req
 			return
 		}
 		resp["parseStatus"] = ps
-		resp["render"] = map[string]any{"slides": []editorSlideRenderItem{}, "renderer": ""}
 	}
+	resp["render"] = map[string]any{"slides": renderSlides, "thumbs": renderThumbs, "renderer": renderRenderer}
 	writeJSON(w, http.StatusOK, resp)
 }
 

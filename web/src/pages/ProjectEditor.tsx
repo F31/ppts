@@ -253,6 +253,7 @@ export function ProjectEditor({
   const [exportAnimationLoading, setExportAnimationLoading] = useState(false);
   // B2 M2：真实渲染缩略图 / 属性抽屉 / 未保存状态。
   const [renderUrls, setRenderUrls] = useState<Record<string, string>>({});
+  const [renderThumbUrls, setRenderThumbUrls] = useState<Record<string, string>>({});
   // 服务端渲染器（LibreOffice/poppler）缺失：解析会成功但没有页面图。
   // 与 probeErrors.thumbnails（请求失败）刻意分成两个状态——两者外观都是"没有缩略图"，
   // 但一个是环境未配置、一个是请求出错，混为一谈就无法定位。
@@ -398,6 +399,7 @@ export function ProjectEditor({
     setNarrationStatus({ phase: 'idle', message: '' });
     setRealManifest(null);
     setRenderUrls({});
+    setRenderThumbUrls({});
     setRenderUnavailable(false);
     void (async () => {
       try {
@@ -428,7 +430,10 @@ export function ProjectEditor({
         if (res.slides && slidesArr.length > 0) {
           const map: Record<string, string> = {};
           for (const item of res.render?.slides ?? []) map[item.slideId] = item.url;
+          const thumbMap: Record<string, string> = {};
+          for (const item of res.render?.thumbs ?? []) thumbMap[item.slideId] = item.url;
           setRenderUrls(map);
+          setRenderThumbUrls(thumbMap);
           // 服务端显式声明"渲染器缺失"时必须与"页面图还没出"区分，透传给界面提示。
           setRenderUnavailable(res.render?.renderer === 'unavailable');
           clearProbe('thumbnails');
@@ -2361,7 +2366,7 @@ export function ProjectEditor({
             <div className="thumb-list">
               {renderUnavailable && <p className="form-hint ws-render-warn">{t('editor.rendererUnavailable')}</p>}
               {slidesState.slides.map((slide, index) => {
-                const thumb = renderUrls[slide.slideId];
+                const thumb = renderThumbUrls[slide.slideId] ?? renderUrls[slide.slideId];
                 return (
                   <button
                     key={slide.slideId}
