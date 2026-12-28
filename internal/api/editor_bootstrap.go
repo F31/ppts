@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"strconv"
 	"sync"
-	"time"
 
 	"connectrpc.com/connect"
 	"google.golang.org/protobuf/encoding/protojson"
@@ -214,7 +213,6 @@ func buildWebPlaybackBundle(ctx context.Context, d *editorBootstrapDeps, tenantI
 		// 状态可读但清单暂不可得：调用方按错误显式提示，不把清单置空伪装成功。
 		return map[string]any{"ready": false, "timelineKey": "", "pagePngKeys": []string{}, "revisionNo": revNo}, nil, err
 	}
-	applyWebAudioToManifest(ctx, d.objects, d.playbackSvc.parser, mResp.Msg.Resources, 15*time.Minute)
 	raw, err := protojson.Marshal(mResp.Msg)
 	if err != nil {
 		return statusMap, nil, err

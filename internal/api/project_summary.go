@@ -17,6 +17,7 @@ import (
 	"github.com/F31/ppts/internal/app"
 	"github.com/F31/ppts/internal/artifact"
 	"github.com/F31/ppts/internal/audit"
+	"github.com/F31/ppts/internal/imageutil"
 	"github.com/F31/ppts/internal/integrations/objectstore"
 	"github.com/F31/ppts/internal/membership"
 	"github.com/F31/ppts/internal/narration"
@@ -320,7 +321,7 @@ func signPageThumbnailURL(ctx context.Context, objects objectstore.ObjectStore, 
 		_ = rawRC.Close()
 		if rerr == nil {
 			if img, _, derr := image.Decode(bytes.NewReader(raw)); derr == nil {
-				if jpg, eerr := encodeJPEGThumbnail(img, 640, 80); eerr == nil {
+				if jpg, eerr := imageutil.EncodeJPEG(img, 640, 80); eerr == nil {
 					if perr := objects.Put(ctx, thumbKey, bytes.NewReader(jpg), objectstore.ObjectMeta{ContentType: "image/jpeg", Size: int64(len(jpg))}); perr == nil {
 						if u := signSummaryObjectURL(ctx, objects, thumbKey); u != nil {
 							return u

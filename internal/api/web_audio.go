@@ -15,17 +15,16 @@ import (
 	"sync"
 	"time"
 
-	pptsv1 "github.com/F31/ppts/gen/ppts/v1"
 	"github.com/F31/ppts/internal/config"
 	"github.com/F31/ppts/internal/integrations/objectstore"
 )
 
-// Web 播放音频压缩：原配音段是未压缩 WAV（平均 ~2.7MB，最大 >10MB），窄出口带宽下按 <audio> preload=auto
-// 整段拉取会很慢。这里把播放清单中的音频 URL 指向能力签名保护的 /ppts/audio-web/{webKey}：
-//   - webKey 由原 WAV key 派生（AssetID+"-aac96", Ext="m4a"），复用对象 HMAC 令牌（绑定 key/op/exp）鉴权；
-//   - 首次请求用 ffmpeg 转成 96kbps AAC(.m4a) 并写入对象存储缓存，之后直接发缓存文件（带 ETag/Range/10 分钟私有缓存）；
-//   - 原 WAV 对象完全不动，视频渲染与导出仍用无损原音；令牌校验基于 HMAC 能力，不依赖登录 Cookie。
-const webAudioSuffix = "-aac96"
+// Web 播放音频压缩：TTS 原音是 24kHz 单声道未压缩 WAV（384kbps PCM），按 <audio> 播放整段拉取很慢。
+// 播放清单里的音频 URL 指向能力签名保护的 /ppts/audio-web/{webKey}：
+//   - webKey 由原 WAV key 派生（AssetID+"-aac64", Ext="m4a"），复用对象 HMAC 令牌（绑定 key/op/exp）鉴权；
+//   - 首次请求用 ffmpeg 转成 64kbps 单声道 AAC(.m4a) 并写入对象存储缓存，之后直接发缓存文件（带 ETag/Range/缓存头）；
+//   - 原 WAV 对象完全不动，视频渲染与导出仍用原音；能力令牌鉴权不依赖登录 Cookie。
+const webAudioSuffix = "-aac64"
 
 type webAudioHandler struct {
 	objects objectstore.ObjectStore
@@ -60,7 +59,7 @@ func (h *webAudioHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 并发首次请求只转码一次（粗粒度互斥即可：正常播放一次只请求一段，缓存命中无需加锁）。
+	// 并发首次请求只转码一次（正常播放一次只请求一段，缓存命中走无锁快路径）。
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.serveCached(w, r, k) {
@@ -132,39 +131,23 @@ func (h *webAudioHandler) serveCached(w http.ResponseWriter, r *http.Request, ke
 	return true
 }
 
-// applyWebAudioToManifest 把清单中的音频资源 URL 替换为 AAC 能力签名 URL（不改动资源 key，避免影响按 key 映射的调用方）。
-func applyWebAudioToManifest(ctx context.Context, objects objectstore.ObjectStore, parser signedURLParser, resources []*pptsv1.PlaybackResource, ttl time.Duration) {
-	if objects == nil || parser == nil {
-		return
+// signWebAudioResourceURL 为 WAV 音频段签发对应 64k AAC 能力 URL（仅 local 对象后端可重写时生效）。
+func signWebAudioResourceURL(ctx context.Context, objects objectstore.ObjectStore, parser signedURLParser, wavKey objectstore.ObjectKey, ttl time.Duration) (string, bool) {
+	if objects == nil || parser == nil || wavKey.Ext != "wav" {
+		return "", false
 	}
-	for _, r := range resources {
-		if r == nil || r.Type != pptsv1.PlaybackResourceType_PLAYBACK_RESOURCE_TYPE_AUDIO || r.Key == "" {
-			continue
-		}
-		wavKey, err := objectstore.Parse(r.Key)
-		if err != nil {
-			continue
-		}
-		if u := webAudioSignedURL(ctx, objects, parser, wavKey, ttl); u != "" {
-			r.SignedUrl = u
-			r.ContentType = "audio/mp4"
-		}
-	}
-}
-
-func webAudioSignedURL(ctx context.Context, objects objectstore.ObjectStore, parser signedURLParser, wavKey objectstore.ObjectKey, ttl time.Duration) string {
 	webKey := wavKey
 	webKey.AssetID += webAudioSuffix
 	webKey.Ext = "m4a"
 	signed, err := objects.SignedURL(ctx, webKey, objectstore.OpRead, ttl)
 	if err != nil {
-		return ""
+		return "", false
 	}
 	u := rewriteLocalSignedURL(parser, signed)
-	if parser != nil && strings.HasPrefix(u, "/ppts/object/") {
-		return strings.Replace(u, "/ppts/object/", "/ppts/audio-web/", 1)
+	if !strings.HasPrefix(u, "/ppts/object/") {
+		return "", false
 	}
-	return ""
+	return strings.Replace(u, "/ppts/object/", "/ppts/audio-web/", 1), true
 }
 
 func resolveFFmpegBinary() string {
@@ -187,7 +170,7 @@ func runFFmpegAAC(ctx context.Context, inWav, outM4A string) error {
 	if bin == "" {
 		return errors.New("ffmpeg binary not found")
 	}
-	cmd := exec.CommandContext(ctx, bin, "-y", "-v", "error", "-i", inWav, "-vn", "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", outM4A)
+	cmd := exec.CommandContext(ctx, bin, "-y", "-v", "error", "-i", inWav, "-vn", "-ac", "1", "-c:a", "aac", "-b:a", "64k", "-movflags", "+faststart", outM4A)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		msg := strings.TrimSpace(string(out))

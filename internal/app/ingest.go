@@ -235,6 +235,8 @@ func (h *ParseHandler) renderPages(ctx context.Context, job *pipeline.Job, srcKe
 			fail()
 			return nil
 		}
+		// 同步预生成同像素尺寸 JPEG Web 预览（尽力而为；失败不阻塞解析，播放端首次请求可懒兜底生成）。
+		_, _ = WritePagePreview(ctx, h.objects, key, page.PNG)
 		entries = append(entries, PageEntry{SlideID: src.SlideID, Index: src.Index, Key: key.String()})
 		pngs = append(pngs, page.PNG)
 	}

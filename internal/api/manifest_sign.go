@@ -73,14 +73,38 @@ func buildSignedManifestResources(ctx context.Context, objects objectstore.Objec
 					errs[i] = err
 					continue
 				}
-				signed, err := objects.SignedURL(ctx, key, objectstore.OpRead, ttl)
+				// 浏览器 <audio> 播放优先下发 64k AAC 能力 URL（原 WAV key 保留给导出）；失败回退原 WAV。
+				if sp.typ == pptsv1.PlaybackResourceType_PLAYBACK_RESOURCE_TYPE_AUDIO {
+					if webURL, ok := signWebAudioResourceURL(ctx, objects, parser, key, ttl); ok {
+						out[i] = &pptsv1.PlaybackResource{
+							Type: sp.typ, Key: key.String(), SignedUrl: webURL,
+							ContentType: "audio/mp4", SizeBytes: meta.Size, ContentHash: meta.ContentHash,
+							SlideId: sp.slideID, SegmentId: sp.segmentID,
+						}
+						continue
+					}
+				}
+				// 浏览器 <img> 页图优先下发同像素尺寸 JPEG 预览（worker 预生成，缺失懒生成），Key 仍为原 PNG 键。
+				signKey := key
+				contentType := meta.ContentType
+				sizeBytes := meta.Size
+				if sp.typ == pptsv1.PlaybackResourceType_PLAYBACK_RESOURCE_TYPE_PAGE_PNG {
+					if pk, perr := app.EnsurePagePreview(ctx, objects, key); perr == nil {
+						signKey = pk
+						contentType = "image/jpeg"
+						if pm, serr := objectstore.StatObject(ctx, objects, pk); serr == nil {
+							sizeBytes = pm.Size
+						}
+					}
+				}
+				signed, err := objects.SignedURL(ctx, signKey, objectstore.OpRead, ttl)
 				if err != nil {
 					errs[i] = err
 					continue
 				}
 				out[i] = &pptsv1.PlaybackResource{
 					Type: sp.typ, Key: key.String(), SignedUrl: rewriteLocalSignedURL(parser, signed),
-					ContentType: meta.ContentType, SizeBytes: meta.Size, ContentHash: meta.ContentHash,
+					ContentType: contentType, SizeBytes: sizeBytes, ContentHash: meta.ContentHash,
 					SlideId: sp.slideID, SegmentId: sp.segmentID,
 				}
 			}

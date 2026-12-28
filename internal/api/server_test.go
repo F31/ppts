@@ -2075,7 +2075,11 @@ func TestPlaybackManifestSignsAllRequiredResources(t *testing.T) {
 		if res.GetSignedUrl() == "" || res.GetKey() == "" {
 			t.Fatalf("resource missing url/key: %+v", res)
 		}
-		if !strings.HasPrefix(res.GetSignedUrl(), "/ppts/object/") {
+		if res.GetType() == pptsv1.PlaybackResourceType_PLAYBACK_RESOURCE_TYPE_AUDIO {
+			if !strings.HasPrefix(res.GetSignedUrl(), "/ppts/audio-web/") {
+				t.Fatalf("audio resource should use AAC web-audio url: %+v", res)
+			}
+		} else if !strings.HasPrefix(res.GetSignedUrl(), "/ppts/object/") {
 			t.Fatalf("local resource url not rewritten: %+v", res)
 		}
 		counts[res.GetType()]++
@@ -2810,7 +2814,11 @@ func TestArtifactManifestRouteMounted(t *testing.T) {
 		t.Fatalf("manifest = %+v", payload)
 	}
 	for _, res := range payload.Resources {
-		if !strings.HasPrefix(res.SignedUrl, "/ppts/object/") {
+		if res.Type == "PLAYBACK_RESOURCE_TYPE_AUDIO" {
+			if !strings.HasPrefix(res.SignedUrl, "/ppts/audio-web/") {
+				t.Fatalf("audio resource should use AAC web-audio url: %+v", res)
+			}
+		} else if !strings.HasPrefix(res.SignedUrl, "/ppts/object/") {
 			t.Fatalf("resource url not rewritten: %+v", res)
 		}
 	}

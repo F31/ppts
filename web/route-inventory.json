@@ -206,7 +206,7 @@
         "/ppts/audio-web"
       ],
       "disposition": "keep",
-      "reason": "浏览器直传，令牌即授权（HMAC 绑定 tenant/key/op/expiry），不能套会话认证。DELETE 默认不挂载，需 PPTS_OBJECT_ALLOW_DELETE=true（Phase 0.4）。 GET /ppts/audio-web/{key} 复用同一对象 HMAC 能力令牌（令牌即授权，不能套会话认证），首次请求把 -aac96.m4a 对应的原 WAV 转码为 96kbps AAC 并落对象缓存，之后直接发缓存 .m4a（带 ETag/Range）。"
+      "reason": "浏览器直传，令牌即授权（HMAC 绑定 tenant/key/op/expiry），不能套会话认证。DELETE 默认不挂载，需 PPTS_OBJECT_ALLOW_DELETE=true（Phase 0.4）。 GET /ppts/audio-web/{key} 复用同一对象 HMAC 能力令牌（令牌即授权，不能套会话认证），首次请求把 -aac64.m4a 对应的原 WAV 转码为 64kbps 单声道 AAC 并落对象缓存，之后直接发缓存 .m4a（带 ETag/Range）。"
     },
     "tenant-invites": {
       "name": "组织成员邮箱邀请",

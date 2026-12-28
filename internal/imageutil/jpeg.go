@@ -1,4 +1,5 @@
-package api
+// Package imageutil 提供纯标准库的图片缩放与 JPEG 编码工具（无外部进程/第三方库依赖）。
+package imageutil
 
 import (
 	"bytes"
@@ -8,11 +9,11 @@ import (
 	"image/jpeg"
 )
 
-// encodeJPEGThumbnail 用纯标准库双线性插值把页图缩到最大宽度 maxWidth（不放大），编码为 JPEG。
-// 不引入外部缩放库，供首页/项目列表封面缩略图首次访问时按需生成并落对象存储缓存。
-func encodeJPEGThumbnail(src image.Image, maxWidth, quality int) ([]byte, error) {
+// EncodeJPEG 用双线性插值把图片缩到最大宽度 maxWidth（不放大），编码为 JPEG。
+// maxWidth 大于等于原图宽度时保持原始像素尺寸，调用方若依赖像素坐标（焦点/裁切）不会偏移。
+func EncodeJPEG(src image.Image, maxWidth, quality int) ([]byte, error) {
 	if src == nil || maxWidth <= 0 || quality <= 0 || quality > 100 {
-		return nil, errors.New("invalid thumbnail parameters")
+		return nil, errors.New("invalid jpeg encode parameters")
 	}
 	b := src.Bounds()
 	w, h := b.Dx(), b.Dy()
@@ -33,7 +34,6 @@ func encodeJPEGThumbnail(src image.Image, maxWidth, quality int) ([]byte, error)
 	out := image.NewNRGBA(image.Rect(0, 0, dstW, dstH))
 
 	for y := 0; y < dstH; y++ {
-		// 目标像素中心映射回源像素坐标，四邻域双线性插值。
 		sy := (float64(y)+0.5)*float64(h)/float64(dstH) - 0.5
 		y0 := int(sy)
 		if sy < 0 {
