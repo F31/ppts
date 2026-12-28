@@ -21,6 +21,7 @@ type Props = {
   realManifest: PlaybackManifest | null;
   activeStageImageURL?: string;
   activeSlideTitle?: string;
+  measuredSeconds?: number;
   onSlideSelect: (slideId: string) => void;
   renderUnavailable: boolean;
   notesSlideID: string;
@@ -49,6 +50,7 @@ export function EditorStagePanel({
   realManifest,
   activeStageImageURL,
   activeSlideTitle,
+  measuredSeconds,
   onSlideSelect,
   renderUnavailable,
   notesSlideID,
@@ -62,7 +64,12 @@ export function EditorStagePanel({
   return (
     <section className="ws-stage" aria-label={t('editor.slidePreview')}>
       <div className="stage-top">
-        <span>{t('editor.pageOfLabel', { current: activeIndex >= 0 ? activeIndex + 1 : 0, total: pageCount })}</span>
+        <span>
+          {t('editor.pageOfLabel', { current: activeIndex >= 0 ? activeIndex + 1 : 0, total: pageCount })}
+          {measuredSeconds !== undefined && (
+            <> · {t('editor.measuredDuration', { seconds: measuredSeconds.toFixed(1) })}</>
+          )}
+        </span>
         <div className="stage-top-controls">
           {slidesMode === 'real' && activeSlideID && (
             <button type="button" className="ws-notes-toggle" onClick={onToggleNotes} aria-pressed={notesOpen}>

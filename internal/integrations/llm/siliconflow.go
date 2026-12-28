@@ -252,6 +252,9 @@ func (p *SiliconFlowProvider) ExtractVisual(ctx context.Context, req VisualExtra
 		"⑤ visual_photo：若含实拍照片或产品图，说明主体、场景与它可能支撑的页面主题（只基于可见特征）；\n" +
 		"⑥ visual_table_image：若表格是图片而非可编辑表格，说明表头含义、关键行与明显趋势，供讲解引用。\n" +
 		"置信度 0–0.85；看不清或不确定的内容不要写。"
+	if region := strings.TrimSpace(req.Region); region != "" {
+		prompt = "以下图片是 PPT 页面中的一个局部裁剪元素（" + region + "），请只针对该局部可见内容提取观察：" + prompt
+	}
 	payload := chatRequest{
 		Model: p.visionModel,
 		Messages: []chatMessage{

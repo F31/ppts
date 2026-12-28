@@ -1893,5 +1893,6 @@
   "err.reportCorrupt": "The report file is corrupted or unreadable. Generate it again.",
   "editor.exportScriptTitle": "Export script as Markdown",
   "editor.exportScriptMarkdown": "Export Markdown (.md)",
-  "editor.exportScriptJson": "Export JSON (.json)"
+  "editor.exportScriptJson": "Export JSON (.json)",
+  "editor.measuredDuration": "Measured {seconds}s"
 }

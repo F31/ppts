@@ -44,6 +44,9 @@ type VisualExtractRequest struct {
 	Language    string
 	SlideID     string
 	ImagePNG    []byte
+	// Region 非空表示这是页面中的局部裁剪元素（如「图片：产品架构图」），
+	// 视觉模型应聚焦该区域而非整页场景。
+	Region string
 }
 
 // VisualAnchor is a model-observed source fact. It is deliberately low-trust:

@@ -1893,5 +1893,6 @@
   "err.reportCorrupt": "报告文件损坏或无法读取，请重新生成",
   "editor.exportScriptTitle": "导出讲稿 Markdown",
   "editor.exportScriptMarkdown": "导出 Markdown（.md）",
-  "editor.exportScriptJson": "导出 JSON（.json）"
+  "editor.exportScriptJson": "导出 JSON（.json）",
+  "editor.measuredDuration": "实测 {seconds} 秒"
 }

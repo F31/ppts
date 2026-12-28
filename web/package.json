@@ -46,7 +46,8 @@
     "typecheck:strict": "tsc -p tsconfig.json --noEmit --noUnusedLocals --noUnusedParameters --incremental false",
     "pronunciation:test": "node --experimental-strip-types --test pronunciation-rules-check.mjs",
     "slidepreload:test": "node --experimental-strip-types --test slide-preload-check.mjs",
-    "scriptexport:test": "node --experimental-strip-types --test script-export-check.mjs"
+    "scriptexport:test": "node --experimental-strip-types --test script-export-check.mjs",
+    "playbacktiming:test": "node --experimental-strip-types --test playback-timing-check.mjs"
   },
   "dependencies": {
     "@vitejs/plugin-react": "6.1.1",

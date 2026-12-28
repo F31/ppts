@@ -89,6 +89,7 @@ import { VoiceSettingsPanel } from './projectEditor/VoiceSettingsPanel';
 import { useOneDraftForm } from './projectEditor/useOneDraftForm';
 import { useSlideNotes } from './projectEditor/useSlideNotes';
 import { useSlideImagePreload } from './projectEditor/slidePreload';
+import { slideDurationsFromManifest } from '../playbackTiming';
 import { collectScriptSlides, buildScriptMarkdown, buildScriptJson, scriptExportFilename, downloadTextFile } from '../scriptExport';
 import { useVoiceDraft } from './projectEditor/useVoiceDraft';
 import { useVoicePreview } from './projectEditor/useVoicePreview';
@@ -718,6 +719,7 @@ export function ProjectEditor({
   const stageSlideIds = useMemo(() => (slidesState.mode === 'real' ? slidesState.slides.map((s) => s.slideId) : []), [slidesState]);
   const warmStageSlide = useSlideImagePreload(stageSlideIds, stageImageUrls, activeSlideID, isReady);
   const activeStageImageURL = activeSlide ? stageImageUrls[activeSlide.slideId] : undefined;
+  const slideDurations = useMemo(() => slideDurationsFromManifest(realManifest), [realManifest]);
   const activeRealScript = isReady ? realScripts[activeSlideID] : undefined;
   const activeIndex = isReady ? slidesState.slides.findIndex((slide) => slide.slideId === activeSlideID) : -1;
   const segmentStartUs = useMemo(() => {
@@ -2320,6 +2322,7 @@ export function ProjectEditor({
           realManifest={realManifest}
           activeStageImageURL={activeStageImageURL}
           activeSlideTitle={activeSlide?.title}
+          measuredSeconds={activeSlideID ? slideDurations[activeSlideID] : undefined}
           onSlideSelect={handleSlideSelect}
           renderUnavailable={renderUnavailable}
           notesSlideID={notesSlideID}

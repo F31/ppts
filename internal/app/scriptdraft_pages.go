@@ -13,7 +13,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	"image/draw"
+	"image/png"
 	"io"
+	"math"
+	"sort"
 	"strings"
 
 	"github.com/F31/ppts/internal/integrations/llm"
@@ -22,10 +27,21 @@ import (
 )
 
 // parsedShape 是 parsedPage 内形状的最小读取视图。
+type parsedBox struct {
+	X      int64 `json:"X"`
+	Y      int64 `json:"Y"`
+	Width  int64 `json:"Width"`
+	Height int64 `json:"Height"`
+}
+
 type parsedShape struct {
 	ID              string             `json:"id"`
+	Name            string             `json:"name,omitempty"`
+	AltText         string             `json:"altText,omitempty"`
 	Kind            string             `json:"kind"`
+	Opaque          bool               `json:"opaque,omitempty"`
 	Text            string             `json:"text"`
+	Bounds          *parsedBox         `json:"bounds,omitempty"`
 	ChartType       string             `json:"chartType,omitempty"`
 	TableCells      [][]string         `json:"tableCells,omitempty"`
 	TableRows       int                `json:"tableRows,omitempty"`
@@ -40,10 +56,12 @@ type parsedChartSerie struct {
 
 // parsedPage 是 document.json 页面的最小读取视图。
 type parsedPage struct {
-	Index     int           `json:"index"`
-	SlideID   string        `json:"slideId"`
-	NotesText string        `json:"notesText"`
-	Shapes    []parsedShape `json:"shapes"`
+	Index          int           `json:"index"`
+	SlideID        string        `json:"slideId"`
+	NotesText      string        `json:"notesText"`
+	Shapes         []parsedShape `json:"shapes"`
+	SlideWidthEMU  int64         `json:"-"`
+	SlideHeightEMU int64         `json:"-"`
 }
 
 // 事实级别（Requirement）：决定该事实进入校验基准的方式。
@@ -107,10 +125,16 @@ func (h *ScriptDraftHandler) loadPages(ctx context.Context, tenantID, projectID 
 		return nil, err
 	}
 	var doc struct {
-		Pages []parsedPage `json:"pages"`
+		SlideWidthEMU  int64        `json:"slideWidthEmu"`
+		SlideHeightEMU int64        `json:"slideHeightEmu"`
+		Pages          []parsedPage `json:"pages"`
 	}
 	if err := json.Unmarshal(data, &doc); err != nil {
 		return nil, fmt.Errorf("script_draft: invalid parsed document: %w", err)
+	}
+	for i := range doc.Pages {
+		doc.Pages[i].SlideWidthEMU = doc.SlideWidthEMU
+		doc.Pages[i].SlideHeightEMU = doc.SlideHeightEMU
 	}
 	return doc.Pages, nil
 }
@@ -251,6 +275,35 @@ func (h *ScriptDraftHandler) visualAnchors(ctx context.Context, vision llm.Visio
 	if err != nil {
 		return nil
 	}
+	seen := map[string]bool{}
+	out := make([]narration.SourceAnchor, 0, len(visual)+3)
+	addVisual := func(items []llm.VisualAnchor) {
+		for _, a := range visualToAnchors(pg.SlideID, items) {
+			dedupeKey := a.Kind + "\x00" + a.Raw
+			if seen[dedupeKey] {
+				continue
+			}
+			seen[dedupeKey] = true
+			out = append(out, a)
+		}
+	}
+	addVisual(visual)
+	// 图片/未解析对象按形状 bbox 裁图放大后再理解一次：整页缩略图里架构图小字/截图细节容易糊掉。
+	// 每页最多 3 个最大元素，结果随 slideInsight 快照缓存，不会每次成稿重调视觉模型。
+	for _, crop := range buildVisualCrops(pg, img) {
+		cropVisual, cerr := vision.ExtractVisual(ctx, llm.VisualExtractRequest{
+			LogicalOpID: tenantID + ":" + projectID + ":" + pg.SlideID + ":visual:" + crop.Key,
+			Language:    language, SlideID: pg.SlideID, ImagePNG: crop.PNG, Region: crop.Label,
+		})
+		if cerr != nil {
+			continue
+		}
+		addVisual(cropVisual)
+	}
+	return out
+}
+
+func visualToAnchors(slideID string, visual []llm.VisualAnchor) []narration.SourceAnchor {
 	out := make([]narration.SourceAnchor, 0, len(visual))
 	for _, v := range visual {
 		raw := strings.TrimSpace(v.Raw)
@@ -268,7 +321,122 @@ func (h *ScriptDraftHandler) visualAnchors(ctx context.Context, vision llm.Visio
 		if confidence <= 0 || confidence > 0.85 {
 			confidence = 0.7
 		}
-		out = append(out, narration.SourceAnchor{SlideID: pg.SlideID, Kind: kind, Raw: raw, Confidence: confidence})
+		out = append(out, narration.SourceAnchor{SlideID: slideID, Kind: kind, Raw: raw, Confidence: confidence})
 	}
 	return out
+}
+
+type visualCrop struct {
+	Key   string
+	Label string
+	PNG   []byte
+}
+
+// buildVisualCrops 把页面里的图片/Opaque 形状按 bbox 裁成局部 PNG：
+// 过滤掉接近整页的大图与过小的装饰元素，按面积取前 3 个，避免视觉调用爆炸。
+func buildVisualCrops(pg parsedPage, pagePNG []byte) []visualCrop {
+	if pg.SlideWidthEMU <= 0 || pg.SlideHeightEMU <= 0 || len(pagePNG) == 0 {
+		return nil
+	}
+	img, err := png.Decode(bytes.NewReader(pagePNG))
+	if err != nil {
+		return nil
+	}
+	bounds := img.Bounds()
+	if bounds.Dx() == 0 || bounds.Dy() == 0 {
+		return nil
+	}
+	type candidate struct {
+		rect  image.Rectangle
+		key   string
+		label string
+		area  int
+	}
+	cands := make([]candidate, 0, 4)
+	scaleX := float64(bounds.Dx()) / float64(pg.SlideWidthEMU)
+	scaleY := float64(bounds.Dy()) / float64(pg.SlideHeightEMU)
+	for i, sh := range pg.Shapes {
+		if sh.Bounds == nil || !cropEligibleShape(sh) {
+			continue
+		}
+		x0 := int(math.Round(float64(sh.Bounds.X) * scaleX))
+		y0 := int(math.Round(float64(sh.Bounds.Y) * scaleY))
+		x1 := int(math.Round(float64(sh.Bounds.X+sh.Bounds.Width) * scaleX))
+		y1 := int(math.Round(float64(sh.Bounds.Y+sh.Bounds.Height) * scaleY))
+		if x1 <= x0 || y1 <= y0 {
+			continue
+		}
+		pad := int(math.Round(float64(min(x1-x0, y1-y0)) * 0.04))
+		if pad < 6 {
+			pad = 6
+		}
+		rect := image.Rect(x0-pad, y0-pad, x1+pad, y1+pad).Intersect(bounds)
+		if rect.Dx() < 64 || rect.Dy() < 64 {
+			continue
+		}
+		ratio := float64(rect.Dx()*rect.Dy()) / float64(bounds.Dx()*bounds.Dy())
+		if ratio < 0.015 || ratio > 0.85 {
+			continue
+		}
+		key := strings.TrimSpace(sh.ID)
+		if key == "" {
+			key = fmt.Sprintf("crop-%d", i)
+		}
+		cands = append(cands, candidate{rect: rect, key: key, label: cropLabel(sh), area: rect.Dx() * rect.Dy()})
+	}
+	if len(cands) == 0 {
+		return nil
+	}
+	sort.SliceStable(cands, func(i, j int) bool { return cands[i].area > cands[j].area })
+	if len(cands) > 3 {
+		cands = cands[:3]
+	}
+	out := make([]visualCrop, 0, len(cands))
+	for _, c := range cands {
+		sub := image.NewRGBA(image.Rect(0, 0, c.rect.Dx(), c.rect.Dy()))
+		draw.Draw(sub, sub.Bounds(), img, c.rect.Min, draw.Src)
+		var buf bytes.Buffer
+		if err := png.Encode(&buf, sub); err != nil {
+			continue
+		}
+		out = append(out, visualCrop{Key: c.key, Label: c.label, PNG: buf.Bytes()})
+	}
+	return out
+}
+
+func cropEligibleShape(sh parsedShape) bool {
+	kind := strings.ToLower(strings.TrimSpace(sh.Kind))
+	if strings.Contains(kind, "table") || strings.Contains(kind, "chart") {
+		return false
+	}
+	if sh.Opaque {
+		return true
+	}
+	for _, k := range []string{"picture", "image", "graphicframe", "ole", "smartart", "object"} {
+		if strings.Contains(kind, k) {
+			return true
+		}
+	}
+	return false
+}
+
+func cropLabel(sh parsedShape) string {
+	kind := "图片"
+	lower := strings.ToLower(strings.TrimSpace(sh.Kind))
+	switch {
+	case strings.Contains(lower, "smartart"):
+		kind = "SmartArt"
+	case strings.Contains(lower, "graphicframe"):
+		kind = "图形框"
+	case strings.Contains(lower, "ole"):
+		kind = "嵌入对象"
+	}
+	name := strings.TrimSpace(sh.Name)
+	if name == "" {
+		name = strings.TrimSpace(sh.AltText)
+	}
+	if name != "" {
+		return kind + "：" + truncateRunes(name, 24)
+	}
+	return kind
 }
