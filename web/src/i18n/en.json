@@ -1883,5 +1883,12 @@
   "editor.startGenerate": "Start generating script",
   "jobs.active": "{count} job(s) in progress, auto-refreshing.",
   "projects.downloadPpt": "Download",
-  "projects.view": "View"
+  "projects.view": "View",
+  "err.accountDisabled": "Your account is disabled. Contact your administrator.",
+  "err.tooManySlides": "Too many slides. Reduce the slide count and try again.",
+  "err.noSlides": "No slides found in this document.",
+  "err.notConfigured": "This capability is not configured yet. Contact your administrator.",
+  "err.locked": "This content is locked. Unlock it before editing.",
+  "err.reportNotReady": "The report is not ready yet. Try again shortly.",
+  "err.reportCorrupt": "The report file is corrupted or unreadable. Generate it again."
 }

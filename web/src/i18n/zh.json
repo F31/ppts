@@ -1883,5 +1883,12 @@
   "editor.startGenerate": "开始生成讲稿",
   "jobs.active": "{count} 个任务进行中，页面自动刷新。",
   "projects.downloadPpt": "下载",
-  "projects.view": "查看"
+  "projects.view": "查看",
+  "err.accountDisabled": "账号已停用，请联系管理员",
+  "err.tooManySlides": "页数超出上限，请精简后再试",
+  "err.noSlides": "文档中没有可讲解的页面",
+  "err.notConfigured": "该能力尚未配置，请联系管理员",
+  "err.locked": "内容已锁定，请先解锁后再操作",
+  "err.reportNotReady": "报告尚未生成完成，请稍后重试",
+  "err.reportCorrupt": "报告文件损坏或无法读取，请重新生成"
 }

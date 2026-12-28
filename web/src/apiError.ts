@@ -64,7 +64,29 @@ const CODE_MESSAGE_KEYS: Record<string, string> = {
   tts_failed: 'err.ttsFailed',
   email_unverified: 'err.emailUnverified',
   already_exists: 'err.conflict',
-  http_409: 'err.conflict'
+  http_409: 'err.conflict',
+  exists: 'err.conflict',
+  validation_failed: 'err.invalidArgument',
+  account_disabled: 'err.accountDisabled',
+  unauthorized: 'err.unauthenticated',
+  feature_unavailable: 'err.unavailable',
+  too_many_slides: 'err.tooManySlides',
+  no_slides: 'err.noSlides',
+  not_configured: 'err.notConfigured',
+  locked: 'err.locked',
+  gateway_not_found: 'err.resourceNotFound',
+  revision_not_found: 'err.resourceNotFound',
+  script_not_found: 'err.resourceNotFound',
+  slide_not_found: 'err.resourceNotFound',
+  page_not_found: 'err.resourceNotFound',
+  idempotency_conflict: 'err.conflict',
+  invalid_content_type: 'err.invalidArgument',
+  invalid_job_id: 'err.invalidArgument',
+  invalid_path: 'err.invalidArgument',
+  invalid_revision: 'err.invalidArgument',
+  invalid_source_revision: 'err.invalidArgument',
+  report_not_ready: 'err.reportNotReady',
+  report_corrupt: 'err.reportCorrupt'
 };
 
 function isInvalidArgumentCode(code: string): boolean {
