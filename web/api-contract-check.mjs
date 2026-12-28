@@ -230,6 +230,33 @@ function normaliseRoute(path) {
   }
 }
 
+// 不变量 6：apiError.ts 的数据化错误码映射表引用的 i18n 文案 key 必须同时存在于 zh/en 词典。
+//
+// 数据表里的 key 是普通字符串而非 t('...') 调用，i18n-check 的「引用不存在 key」检查只扫
+// t() 实参，漏报这里；一旦写错 key，界面会原样显示 err.xxx。
+{
+  const errPath = join(SRC, 'apiError.ts');
+  const errSrc = readFileSync(errPath, 'utf8');
+  const block = errSrc.match(/const CODE_MESSAGE_KEYS[\s\S]*?\n\};/);
+  if (!block) {
+    errors.push('src/apiError.ts: 未找到 CODE_MESSAGE_KEYS 映射表，契约门禁解析可能已失效。');
+  } else {
+    const keys = [...block[0].matchAll(/'([a-z][A-Za-z0-9_.]*)'/g)]
+      .map((m) => m[1])
+      .filter((k) => k.includes('.'));
+    if (keys.length < 30) {
+      errors.push(`src/apiError.ts: 只解析到 ${keys.length} 条错误文案 key（预期 30+），映射表解析可能已失效。`);
+    }
+    const zh = JSON.parse(readFileSync(join(SRC, 'i18n', 'zh.json'), 'utf8'));
+    const en = JSON.parse(readFileSync(join(SRC, 'i18n', 'en.json'), 'utf8'));
+    for (const key of new Set(keys)) {
+      if (!(key in zh) || !(key in en)) {
+        errors.push(`src/apiError.ts: CODE_MESSAGE_KEYS 引用的 i18n key「${key}」在 zh.json/en.json 缺失，界面会原样显示该 key。`);
+      }
+    }
+  }
+}
+
 if (errors.length > 0) {
   console.error(`FAIL：API 契约检查未通过（${errors.length} 项）\n`);
   for (const e of errors) console.error(' - ' + e);

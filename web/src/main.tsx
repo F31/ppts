@@ -6,6 +6,7 @@ import { ThemeProvider } from './ThemeContext';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { migrateLegacyHash } from './router';
 import './styles.css';
+import './styles-modern.css';
 import './theme.css';
 import './protoLayout.css';
 
