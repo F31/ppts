@@ -207,6 +207,10 @@ func runServer() error {
 	animationRollout := animationRolloutFromEnv(logger)
 	previewRenderer, previewAssets, previewReason := animationPreviewFromEnv(logger, animationOn)
 
+	var tenantAdmin api.TenantAdminStore
+	if ta, ok := stores.tenant.(api.TenantAdminStore); ok {
+		tenantAdmin = ta
+	}
 	server := &http.Server{
 		Addr: addr,
 		Handler: observability.RequestLogger(
@@ -218,6 +222,7 @@ func runServer() error {
 						Audit: stores.audit, Members: api.NewCachedMemberStore(stores.members, 3*time.Second),
 						Lifecycle: stores.tenant, Storage: stores.tenant,
 						Archive: stores.tenant, TenantStatus: api.NewCachedTenantStatusChecker(stores.tenant, 3*time.Second),
+						TenantAdmin:    tenantAdmin,
 						Auth:           authenticator,
 						DevHeaders:     config.Bool("PPTS_AUTH_DEV_HEADERS", false),
 						LocalPrincipal: localPrincipal,

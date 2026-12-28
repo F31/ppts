@@ -66,8 +66,12 @@ type Options struct {
 	Storage      TenantStorageReader
 	Archive      TenantArchiveReader
 	TenantStatus TenantStatusChecker
-	Auth         Authenticator
-	DevHeaders   bool
+	// TenantAdmin 显式传入底层租户控制面存储（ListTenantsPage/Suspend 等）。
+	// 不要复用 opt.TenantStatus 做接口断言：生产上 TenantStatus 是 CachedTenantStatusChecker
+	// 装饰器，只实现 TenantActive，断言失败会让 /admin/* 静默漏挂并落进 SPA HTML。
+	TenantAdmin TenantAdminStore
+	Auth        Authenticator
+	DevHeaders  bool
 	// LocalPrincipal 非空时启用单租户本地模式（SQLite profile）：所有请求以此固定身份运行，无登录。
 	LocalPrincipal *Principal
 	Pronunciation  pronunciation.Store
@@ -321,17 +325,21 @@ func NewHandler(projects project.ProjectStore, uploads upload.Store, scripts nar
 		// 修改密码需已认证，独立于公开注册/登录端点用 auth 中间件挂载。
 		mux.Handle("POST /auth/change-password", auth(http.HandlerFunc(authDeps.handleChangePassword)))
 	}
-	// 运营商后台（第二批）：仅 PPTS_OPERATOR_USER_IDS 中的用户可访问；tenant store
-	// 运营商后台（第二批）：仅 PPTS_OPERATOR_USER_IDS 中的用户可访问；tenant store
-	// （opt.TenantStatus 的底层 *tenant.PGStore）实现 ListTenants/Suspend/Resume 时挂载。
-	if ta, ok := opt.TenantStatus.(TenantAdminStore); ok {
-		registerAdminRoutes(mux, &adminDeps{
-			operatorIDs: authSettingsFromEnv(opt.PriceVersion).operatorIDs,
-			tenants:     ta,
-			quota:       opt.UsageStore,
-			logger:      opt.Logger,
-		}, auth)
+	// 运营商后台：仅 PPTS_OPERATOR_USER_IDS 中的用户可访问。优先取显式 TenantAdmin，
+	// 兼容仅设置 TenantStatus 的既有测试；store 未提供或 operator 未配置时由
+	// registerAdminRoutes 内部在 auth 后返回 JSON 503，绝不落入 SPA HTML。
+	adminTenantStore := opt.TenantAdmin
+	if adminTenantStore == nil {
+		if ta, ok := opt.TenantStatus.(TenantAdminStore); ok {
+			adminTenantStore = ta
+		}
 	}
+	registerAdminRoutes(mux, &adminDeps{
+		operatorIDs: authSettingsFromEnv(opt.PriceVersion).operatorIDs,
+		tenants:     adminTenantStore,
+		quota:       opt.UsageStore,
+		logger:      opt.Logger,
+	}, auth)
 	registerSessionRoutes(mux, auth, opt, pool)
 	// 单租户本地模式（SQLite profile）：暴露 /auth/config 告知前端"无需登录"，
 	// 前端据此以固定本地身份自动进入，跳过登录页。local=true 时 email_password 恒 false。
@@ -490,7 +498,8 @@ func spaFallbackHandler(fsys fs.FS) http.HandlerFunc {
 			return
 		}
 		p := r.URL.Path
-		if strings.HasPrefix(p, "/ppts/object") || strings.HasPrefix(p, "/healthz") || strings.HasPrefix(p, "/debug") {
+		// /admin 是前端运营页路由；/admin/ 下的子路径是管理端 API，未命中已挂路由时返回 404 而非 HTML。
+		if strings.HasPrefix(p, "/ppts/object") || strings.HasPrefix(p, "/healthz") || strings.HasPrefix(p, "/debug") || strings.HasPrefix(p, "/admin/") {
 			http.NotFound(w, r)
 			return
 		}

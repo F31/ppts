@@ -47,6 +47,8 @@ export function describeApiError(error: unknown, fallback: string, t?: Translato
           return t('invite.emailBoundOtherSpace');
         case 'invalid_role':
           return t('invite.invalidRole');
+        case 'unexpected_response':
+          return t('err.unexpectedResponse');
         case 'personal_tenant_no_members':
           return t('invite.personalSpaceNotice');
         case 'http_429':

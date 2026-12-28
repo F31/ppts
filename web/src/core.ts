@@ -326,7 +326,12 @@ export async function requestJSON<T>(opts: RequestOptions): Promise<T> {
   try {
     const text = await response.text();
     if (!text) return undefined as T;
-    return JSON.parse(text) as T;
+    try {
+      return JSON.parse(text) as T;
+    } catch {
+      // 未挂载的 GET API 落入 SPA 兜底时状态码是 200、body 是 <!doctype html>——转成统一 ConnectError。
+      throw new ConnectError('unexpected_response', `${opts.label ?? opts.url}: expected JSON but got non-JSON body`);
+    }
   } finally {
     bodyCleanupMap.get(response)?.();
     bodyCleanupMap.delete(response);

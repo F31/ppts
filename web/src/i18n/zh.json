@@ -1930,5 +1930,6 @@
   "collab.hasPassword": "已设口令",
   "collab.linkRevoked": "已撤回",
   "collab.linkExpiresAt": "有效期至 {time}",
-  "collab.copyLink": "复制链接"
+  "collab.copyLink": "复制链接",
+  "err.unexpectedResponse": "接口返回了非预期内容（服务路由未挂载或网关异常），请稍后重试"
 }

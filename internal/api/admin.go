@@ -19,7 +19,7 @@ type TenantAdminStore interface {
 	Resume(ctx context.Context, tenantID string) error
 }
 
-// adminDeps 是运营商后台依赖。operatorIDs 为空时整个 /admin 面不挂载（功能关闭）。
+// adminDeps 是运营商后台依赖。operatorIDs 为空或 tenants 为 nil 时，接口在 auth 后返回 503 feature_disabled。
 type adminDeps struct {
 	operatorIDs map[string]bool
 	tenants     TenantAdminStore
@@ -30,11 +30,13 @@ type adminDeps struct {
 // registerAdminRoutes 挂载运营商后台（跨租户查看 + 挂起/恢复）。仅 PPTS_OPERATOR_USER_IDS
 // 中的用户可访问；其余用户（含普通租户 owner）返回 403。
 func registerAdminRoutes(mux *http.ServeMux, d *adminDeps, auth func(http.Handler) http.Handler) {
-	if len(d.operatorIDs) == 0 || d.tenants == nil {
-		return
-	}
+	// 路由始终挂载（经 auth 保护）：未启用或缺 store 时返回 JSON 503 而不是落入 SPA HTML。
 	guard := func(h http.HandlerFunc) http.Handler {
 		return auth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if len(d.operatorIDs) == 0 || d.tenants == nil {
+				featureDisabledHandler("operator admin")(w, r)
+				return
+			}
 			p, ok := PrincipalFromContext(r.Context())
 			if !ok || !d.operatorIDs[p.UserID] {
 				http.Error(w, "operator privilege required", http.StatusForbidden)

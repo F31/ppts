@@ -142,6 +142,16 @@ test('POST 遇 503 不重试（含副作用的方法重试会重复写）', asyn
   }
 });
 
+test('200 但返回 HTML（SPA 兜底页）时抛 ConnectError(unexpected_response) 而非裸 SyntaxError', async () => {
+  const rec = installFetch([() => new Response('<!doctype html><html></html>', { status: 200, headers: { 'Content-Type': 'text/html' } })]);
+  try {
+    await assert.rejects(
+      requestJSON({ method: 'GET', url: '/admin/tenants' }),
+      (err) => err instanceof ConnectError && err.code === 'unexpected_response'
+    );
+  } finally { rec.restore(); }
+});
+
 test('503 feature_disabled 属于稳定能力声明，不做无意义重试', async () => {
   const rec = installFetch([() => new Response(JSON.stringify({ code: 'feature_disabled', message: 'disabled' }), { status: 503, headers: { 'Content-Type': 'application/json' } })]);
   try {

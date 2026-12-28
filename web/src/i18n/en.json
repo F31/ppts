@@ -1930,5 +1930,6 @@
   "collab.hasPassword": "Password protected",
   "collab.linkRevoked": "Revoked",
   "collab.linkExpiresAt": "Expires {time}",
-  "collab.copyLink": "Copy link"
+  "collab.copyLink": "Copy link",
+  "err.unexpectedResponse": "Unexpected non-JSON response from server (route missing or gateway error). Please retry."
 }
