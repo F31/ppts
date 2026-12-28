@@ -157,3 +157,31 @@ func scanRows(row rowScanner) (*Artifact, error) {
 func scan(row pgx.Row) (*Artifact, error) {
 	return scanRows(row)
 }
+
+// ListByProjectIDs 批量读取多个项目的成品元数据（单行 SQL），供批量摘要使用。
+func (s *PGStore) ListByProjectIDs(ctx context.Context, tenantID string, projectIDs []string) ([]*Artifact, error) {
+	if len(projectIDs) == 0 {
+		return []*Artifact{}, nil
+	}
+	items := []*Artifact{}
+	err := tenant.Run(ctx, s.pool, tenantID, func(ctx context.Context, tx pgx.Tx) error {
+		rows, qErr := tx.Query(ctx, `SELECT `+artifactColumns+` FROM artifacts
+			WHERE tenant_id=$1 AND project_id=ANY($2) ORDER BY created_at DESC`, tenantID, projectIDs)
+		if qErr != nil {
+			return qErr
+		}
+		defer rows.Close()
+		for rows.Next() {
+			a, sErr := scanRows(rows)
+			if sErr != nil {
+				return sErr
+			}
+			items = append(items, a)
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		return nil, err
+	}
+	return items, nil
+}

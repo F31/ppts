@@ -974,3 +974,41 @@ func recordJobEvent(ctx context.Context, tx pgx.Tx, job *Job) error {
 		job.TenantID, job.ProjectID, job.ID, string(job.State), job.Progress, snapshot)
 	return err
 }
+
+// ListSucceededByKinds 一次查询多个项目、多种 kind 的成功任务（按 created_at 倒序），供批量摘要消除逐项目 SQL。
+func (s *PGStore) ListSucceededByKinds(ctx context.Context, tenantID string, projectIDs []string, kinds []JobKind) ([]*Job, error) {
+	if len(projectIDs) == 0 || len(kinds) == 0 {
+		return nil, nil
+	}
+	kindStrs := make([]string, 0, len(kinds))
+	for _, k := range kinds {
+		if k != "" {
+			kindStrs = append(kindStrs, string(k))
+		}
+	}
+	if len(kindStrs) == 0 {
+		return nil, nil
+	}
+	out := []*Job{}
+	err := tenant.Run(ctx, s.pool, tenantID, func(ctx context.Context, tx pgx.Tx) error {
+		rows, err := tx.Query(ctx,
+			"SELECT "+jobSelectColumns+" FROM jobs WHERE tenant_id=$1 AND project_id = ANY($2) AND kind = ANY($3) AND state='succeeded' ORDER BY created_at DESC",
+			tenantID, projectIDs, kindStrs)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			job, serr := scanJob(rows)
+			if serr != nil {
+				return serr
+			}
+			out = append(out, job)
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}

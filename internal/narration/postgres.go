@@ -488,3 +488,108 @@ func loadRevisionTx(ctx context.Context, tx pgx.Tx, scriptID string) *Revision {
 	}
 	return &r
 }
+
+// ListSummaryByProjects 一次批量读取多项目指定目标版本（含 legacy 0 回退）的讲稿与分段，供批量摘要使用。
+func (s *PGStore) ListSummaryByProjects(ctx context.Context, tenantID string, revisionsByProject map[string]int, language string) (map[string][]*Revision, error) {
+	out := make(map[string][]*Revision, len(revisionsByProject))
+	if len(revisionsByProject) == 0 {
+		return out, nil
+	}
+	pids := make([]string, 0, len(revisionsByProject))
+	revs := make([]int, 0, len(revisionsByProject))
+	for pid, rev := range revisionsByProject {
+		pids = append(pids, pid)
+		revs = append(revs, rev)
+		out[pid] = []*Revision{}
+	}
+	err := tenant.Run(ctx, s.pool, tenantID, func(ctx context.Context, tx pgx.Tx) error {
+		rows, qerr := tx.Query(ctx,
+			`SELECT n.id, n.tenant_id, n.project_id, n.slide_id, n.language, n.mode, n.status, n.revision, n.audio_revision, n.source_revision_no, n.updated_at
+			 FROM narration_scripts n
+			 JOIN unnest($3::text[], $4::int[]) AS rp(pid, rev) ON rp.pid = n.project_id AND n.source_revision_no IN (rp.rev, 0)
+			 WHERE n.tenant_id=$1 AND n.language=$2
+			 ORDER BY n.project_id, n.slide_id, n.source_revision_no DESC`,
+			tenantID, language, pids, revs)
+		if qerr != nil {
+			return qerr
+		}
+		seen := make(map[string]map[string]bool, len(pids))
+		collected := make([]*Revision, 0, len(pids))
+		for rows.Next() {
+			var r Revision
+			if serr := rows.Scan(&r.ID, &r.TenantID, &r.ProjectID, &r.SlideID, &r.Language,
+				&r.Mode, &r.Status, &r.Revision, &r.AudioRevision, &r.SourceRevisionNo, &r.UpdatedAt); serr != nil {
+				rows.Close()
+				return serr
+			}
+			seenProj := seen[r.ProjectID]
+			if seenProj == nil {
+				seenProj = make(map[string]bool)
+				seen[r.ProjectID] = seenProj
+			}
+			if seenProj[r.SlideID] {
+				continue
+			}
+			seenProj[r.SlideID] = true
+			byProjectPtr := &r
+			out[r.ProjectID] = append(out[r.ProjectID], byProjectPtr)
+			collected = append(collected, byProjectPtr)
+		}
+		if rerr := rows.Err(); rerr != nil {
+			rows.Close()
+			return rerr
+		}
+		rows.Close()
+		ids := make([]string, len(collected))
+		for i, r := range collected {
+			ids[i] = r.ID
+		}
+		byScript, serr := loadSegmentsManyTx(ctx, tx, ids)
+		if serr != nil {
+			return serr
+		}
+		for _, r := range collected {
+			r.Segments = byScript[r.ID]
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// CountDraftSegmentsByProjectIDs 一次 GROUP BY 统计多个项目的 draft 分段数（无 draft 的项目为 0）。
+func (s *PGStore) CountDraftSegmentsByProjectIDs(ctx context.Context, tenantID string, projectIDs []string) (map[string]int, error) {
+	out := make(map[string]int, len(projectIDs))
+	for _, id := range projectIDs {
+		out[id] = 0
+	}
+	if len(projectIDs) == 0 {
+		return out, nil
+	}
+	err := tenant.Run(ctx, s.pool, tenantID, func(ctx context.Context, tx pgx.Tx) error {
+		rows, qerr := tx.Query(ctx,
+			`SELECT n.project_id, COUNT(*) FROM narration_segments seg
+			 JOIN narration_scripts n ON n.id = seg.script_id
+			 WHERE n.tenant_id=$1 AND n.project_id = ANY($2) AND seg.status='draft'
+			 GROUP BY n.project_id`, tenantID, projectIDs)
+		if qerr != nil {
+			return qerr
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var pid string
+			var n int
+			if serr := rows.Scan(&pid, &n); serr != nil {
+				return serr
+			}
+			out[pid] = n
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}

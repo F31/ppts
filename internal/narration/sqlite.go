@@ -504,3 +504,104 @@ func nonNilStrings(s []string) []string {
 	}
 	return s
 }
+
+// ListSummaryByProjects 批量读取多项目目标版本（含 legacy 0 回退）讲稿并一次加载分段，供批量摘要使用。
+func (s *SQLiteStore) ListSummaryByProjects(ctx context.Context, tenantID string, revisionsByProject map[string]int, language string) (map[string][]*Revision, error) {
+	out := make(map[string][]*Revision, len(revisionsByProject))
+	if len(revisionsByProject) == 0 {
+		return out, nil
+	}
+	args := make([]any, 0, 2+len(revisionsByProject))
+	args = append(args, tenantID, language)
+	for pid := range revisionsByProject {
+		args = append(args, pid)
+		out[pid] = []*Revision{}
+	}
+	q := `SELECT ` + sqScriptColumns + ` FROM narration_scripts
+		WHERE tenant_id = ? AND language = ? AND project_id IN (` +
+		strings.TrimSuffix(strings.Repeat("?,", len(revisionsByProject)), ",") + `)
+		ORDER BY project_id, slide_id, source_revision_no DESC`
+	rows, err := s.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[string]map[string]bool, len(revisionsByProject))
+	collected := make([]*Revision, 0)
+	for rows.Next() {
+		r, serr := sqScanScript(rows)
+		if serr != nil {
+			rows.Close()
+			return nil, serr
+		}
+		wantRev, ok := revisionsByProject[r.ProjectID]
+		if !ok || (r.SourceRevisionNo != wantRev && r.SourceRevisionNo != 0) {
+			continue
+		}
+		seenProj := seen[r.ProjectID]
+		if seenProj == nil {
+			seenProj = make(map[string]bool)
+			seen[r.ProjectID] = seenProj
+		}
+		if seenProj[r.SlideID] {
+			continue
+		}
+		seenProj[r.SlideID] = true
+		out[r.ProjectID] = append(out[r.ProjectID], r)
+		collected = append(collected, r)
+	}
+	if rerr := rows.Err(); rerr != nil {
+		rows.Close()
+		return nil, rerr
+	}
+	rows.Close()
+	ids := make([]string, len(collected))
+	for i, r := range collected {
+		ids[i] = r.ID
+	}
+	byScript, err := s.sqLoadSegmentsMany(ctx, s.db, ids)
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range collected {
+		r.Segments = byScript[r.ID]
+	}
+	return out, nil
+}
+
+// CountDraftSegmentsByProjectIDs 一次 GROUP BY 统计多个项目的 draft 分段数（无 draft 的项目为 0）。
+func (s *SQLiteStore) CountDraftSegmentsByProjectIDs(ctx context.Context, tenantID string, projectIDs []string) (map[string]int, error) {
+	out := make(map[string]int, len(projectIDs))
+	for _, id := range projectIDs {
+		out[id] = 0
+	}
+	if len(projectIDs) == 0 {
+		return out, nil
+	}
+	args := make([]any, 0, 1+len(projectIDs))
+	args = append(args, tenantID)
+	for _, id := range projectIDs {
+		args = append(args, id)
+	}
+	q := `SELECT n.project_id, COUNT(*) FROM narration_segments seg
+		JOIN narration_scripts n ON n.id = seg.script_id
+		WHERE n.tenant_id = ? AND n.project_id IN (` +
+		strings.TrimSuffix(strings.Repeat("?,", len(projectIDs)), ",") + `) AND seg.status = 'draft'
+		GROUP BY n.project_id`
+	rows, err := s.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var pid string
+		var n int
+		if serr := rows.Scan(&pid, &n); serr != nil {
+			return nil, serr
+		}
+		out[pid] = n
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}

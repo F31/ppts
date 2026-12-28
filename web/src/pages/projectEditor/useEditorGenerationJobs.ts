@@ -10,9 +10,22 @@ export type EditorGenerationJobsState = {
   refreshNow: () => void;
 };
 
+// 比较影响徽章展示的关键字段：未变化时复用原数组引用，避免每次轮询都触发整个编辑器重渲染。
+function sameJobList(prev: Job[], next: Job[]): boolean {
+  if (prev.length !== next.length) return false;
+  for (let i = 0; i < prev.length; i++) {
+    const a = prev[i], b = next[i];
+    if (a.jobId !== b.jobId || a.state !== b.state || a.progressPercent !== b.progressPercent || a.kind !== b.kind) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /**
  * 编辑器活跃生成任务（配音/讲稿）感知：
- * - 有活跃任务 5s 轮询，无活跃任务降为 20s；页面隐藏暂停、失败指数退避、单飞保护由 usePolling 保证；
+ * - 挂载先探测一次；仅在存在活跃生成任务时保持 5s 轮询，无活跃任务即停止定时轮询（不空挂 20s 后台请求）；
+ * - intervalMs 固定为常量，避免活跃数变化时改变 intervalMs 触发 usePolling 立即重发一次请求；
  * - 配音任务由活跃转为结束时触发 onNarrationEnded（重建播放清单）；
  * - 轮询失败交给 usePolling 退避，不升级为页面错误（保持上一次结果）。
  */
@@ -22,6 +35,7 @@ export function useEditorGenerationJobs(
   onNarrationEnded: () => void,
 ): EditorGenerationJobsState {
   const [activeGenJobs, setActiveGenJobs] = useState<Job[]>([]);
+  const [checkedOnce, setCheckedOnce] = useState(false);
   const narrationActiveRef = useRef(false);
   const onEndRef = useRef(onNarrationEnded);
   onEndRef.current = onNarrationEnded;
@@ -32,13 +46,15 @@ export function useEditorGenerationJobs(
     const hadActiveNarration = narrationActiveRef.current;
     const hasActiveNarration = active.some((job) => job.kind === 'narration');
     narrationActiveRef.current = hasActiveNarration;
-    setActiveGenJobs(active);
+    setActiveGenJobs((prev) => (sameJobList(prev, active) ? prev : active));
+    setCheckedOnce(true);
     if (hadActiveNarration && !hasActiveNarration) {
       onEndRef.current();
     }
   }, [identity, projectId]);
 
-  usePolling(fetchActiveGenJobs, { intervalMs: activeGenJobs.length > 0 ? 5000 : 20000 });
+  // enabled=false 时 usePolling 不建定时器；refreshNow 发现新活跃任务后 activeGenJobs 变非空会自动重新开启轮询。
+  usePolling(fetchActiveGenJobs, { intervalMs: 5000, enabled: !checkedOnce || activeGenJobs.length > 0 });
   const refreshNow = useCallback(() => {
     void fetchActiveGenJobs().catch(() => {});
   }, [fetchActiveGenJobs]);

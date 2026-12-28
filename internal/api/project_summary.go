@@ -27,8 +27,8 @@ import (
 )
 
 // 批量项目摘要：一次请求替代原先前端逐项目 4~6 个 REST 接口的扇出（首页/项目列表 6N 请求）。
-// 只读取页清单 PageManifest（而非逐版本完整解析文档 loadProjectDocuments），讲稿只查当前源版本一次，
-// 封面按需生成并缓存 640px JPEG 缩略图，避免卡片直接下载 MB 级整页 PNG。
+// 后端侧先做批量预取（讲稿/草稿数/成品/成功任务优先走集合 SQL，不支持批量接口的存储回退逐项目查询），
+// 再用纯函数组装各项目 DTO；任务与页清单经请求级缓存复用，避免循环里重复打 SQL。
 
 type projectSummaryDeps struct {
 	jobs      JobStore
@@ -76,7 +76,8 @@ func handleProjectSummaryBatch(w http.ResponseWriter, r *http.Request, d *projec
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	if err := requireRole(r.Context(), d.members, membership.RoleViewer); err != nil {
+	ctx := withRequestCache(r.Context())
+	if err := requireRole(ctx, d.members, membership.RoleViewer); err != nil {
 		writeConnectError(w, err)
 		return
 	}
@@ -98,12 +99,12 @@ func handleProjectSummaryBatch(w http.ResponseWriter, r *http.Request, d *projec
 		return
 	}
 	// 与原 draft-count / stale 端点的 RoleEditor 门禁一致：viewer 不计算 draft/stale 待办。
-	editorOK := requireRole(r.Context(), d.members, membership.RoleEditor) == nil
+	editorOK := requireRole(ctx, d.members, membership.RoleEditor) == nil
 	includeTodos := body.IncludeTodos && editorOK
 	language := requestLanguage(r.Header)
 
 	seen := make(map[string]struct{}, len(body.ProjectIDs))
-	summaries := make(map[string]projectSummaryDTO, len(body.ProjectIDs))
+	allowed := make([]*project.Project, 0, len(body.ProjectIDs))
 	for _, rawID := range body.ProjectIDs {
 		pid := strings.TrimSpace(rawID)
 		if pid == "" {
@@ -113,20 +114,171 @@ func handleProjectSummaryBatch(w http.ResponseWriter, r *http.Request, d *projec
 			continue
 		}
 		seen[pid] = struct{}{}
-		p, override, err := resolveProject(r.Context(), d.projects, d.members, principal.TenantID, principal.UserID, pid)
+		p, override, err := resolveProject(ctx, d.projects, d.members, principal.TenantID, principal.UserID, pid)
 		if err != nil || p == nil {
 			// 不可访问的项目不出现在摘要结果中（与原逐接口 404 后前端降级为空摘要一致，且不泄露存在性）。
 			continue
 		}
 		if override {
-			recordAdminOverride(r.Context(), d.recorder, "project.admin_override_access", pid, map[string]any{"surface": "project_summary"})
+			recordAdminOverride(ctx, d.recorder, "project.admin_override_access", pid, map[string]any{"surface": "project_summary"})
 		}
-		summaries[pid] = summarizeProjectForCard(r.Context(), d, principal.TenantID, p, language, includeTodos)
+		allowed = append(allowed, p)
+	}
+
+	localDeps := *d
+	if d.jobs != nil {
+		localDeps.jobs = newRequestJobCache(d.jobs)
+	}
+	inputs := prefetchProjectSummaryInputs(ctx, &localDeps, principal.TenantID, allowed, language, includeTodos)
+	summaries := make(map[string]projectSummaryDTO, len(allowed))
+	for _, p := range allowed {
+		summaries[p.ID] = buildProjectSummaryDTO(ctx, &localDeps, principal.TenantID, p, inputs[p.ID], includeTodos)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"summaries": summaries})
 }
 
-func summarizeProjectForCard(ctx context.Context, d *projectSummaryDeps, tenantID string, p *project.Project, language string, includeTodos bool) projectSummaryDTO {
+type summaryProjectInputs struct {
+	jobsOK    bool
+	narJobs   []*pipeline.Job
+	scriptsOK bool
+	scripts   []*narration.Revision
+	drafts    *int
+	artsOK    bool
+	arts      []*artifact.Artifact
+}
+
+type scriptsBatchLister interface {
+	ListSummaryByProjects(ctx context.Context, tenantID string, revisionsByProject map[string]int, language string) (map[string][]*narration.Revision, error)
+}
+
+type draftsBatchCounter interface {
+	CountDraftSegmentsByProjectIDs(ctx context.Context, tenantID string, projectIDs []string) (map[string]int, error)
+}
+
+type artifactsBatchLister interface {
+	ListByProjectIDs(ctx context.Context, tenantID string, projectIDs []string) ([]*artifact.Artifact, error)
+}
+
+func prefetchProjectSummaryInputs(ctx context.Context, d *projectSummaryDeps, tenantID string, projects []*project.Project, language string, includeTodos bool) map[string]summaryProjectInputs {
+	pids := make([]string, 0, len(projects))
+	revByPID := make(map[string]int, len(projects))
+	inputs := make(map[string]summaryProjectInputs, len(projects))
+	for _, p := range projects {
+		pids = append(pids, p.ID)
+		revByPID[p.ID] = int(p.CurrentRevision)
+		inputs[p.ID] = summaryProjectInputs{}
+	}
+
+	// 1. 成功任务：批量预热并回填缓存（parse + narration 两类），再逐项目从缓存取 narration 列表（命中零 SQL）。
+	if d.jobs != nil {
+		jc, _ := d.jobs.(*requestJobCache)
+		if jc != nil {
+			_, _ = jc.listSucceededByKinds(ctx, tenantID, pids, []pipeline.JobKind{pipeline.KindNarration, pipeline.KindParse})
+		}
+		for pid, in := range inputs {
+			nar, err := d.jobs.ListSucceededByKind(ctx, tenantID, pid, pipeline.KindNarration)
+			in.jobsOK = err == nil
+			if err == nil {
+				in.narJobs = nar
+			}
+			inputs[pid] = in
+		}
+	}
+
+	// 2. 讲稿列表：优先集合 SQL 一次查全部项目（含分段），失败或不支持时回退逐项目查询。
+	if d.scripts != nil {
+		loadedBatch := false
+		if b, ok := d.scripts.(scriptsBatchLister); ok {
+			if m, err := b.ListSummaryByProjects(ctx, tenantID, revByPID, language); err == nil {
+				loadedBatch = true
+				for pid, in := range inputs {
+					list := m[pid]
+					if list == nil {
+						list = []*narration.Revision{}
+					}
+					in.scriptsOK = true
+					in.scripts = list
+					inputs[pid] = in
+				}
+			}
+		}
+		if !loadedBatch {
+			for _, p := range projects {
+				list, err := d.scripts.ListByProject(ctx, tenantID, p.ID, int(p.CurrentRevision), language)
+				in := inputs[p.ID]
+				in.scriptsOK = err == nil
+				if err == nil {
+					in.scripts = list
+				}
+				inputs[p.ID] = in
+			}
+		}
+	}
+
+	// 3. draft 计数（仅 includeTodos）。
+	if includeTodos && d.scripts != nil {
+		loadedBatch := false
+		if b, ok := d.scripts.(draftsBatchCounter); ok {
+			if m, err := b.CountDraftSegmentsByProjectIDs(ctx, tenantID, pids); err == nil {
+				loadedBatch = true
+				for pid, in := range inputs {
+					n := m[pid]
+					in.drafts = &n
+					inputs[pid] = in
+				}
+			}
+		}
+		if !loadedBatch {
+			for pid, in := range inputs {
+				if n, err := d.scripts.CountDraftSegments(ctx, tenantID, pid); err == nil {
+					nCopy := n
+					in.drafts = &nCopy
+					inputs[pid] = in
+				}
+			}
+		}
+	}
+
+	// 4. 成品列表：优先一次集合查询后按项目分组（保留倒序），回退逐项目查询。
+	if d.artifacts != nil {
+		loadedBatch := false
+		if b, ok := d.artifacts.(artifactsBatchLister); ok {
+			if all, err := b.ListByProjectIDs(ctx, tenantID, pids); err == nil {
+				loadedBatch = true
+				byPID := make(map[string][]*artifact.Artifact, len(projects))
+				for _, pid := range pids {
+					byPID[pid] = []*artifact.Artifact{}
+				}
+				for _, a := range all {
+					if a == nil {
+						continue
+					}
+					if _, ok := byPID[a.ProjectID]; ok {
+						byPID[a.ProjectID] = append(byPID[a.ProjectID], a)
+					}
+				}
+				for pid, in := range inputs {
+					in.artsOK = true
+					in.arts = byPID[pid]
+					inputs[pid] = in
+				}
+			}
+		}
+		if !loadedBatch {
+			for pid, in := range inputs {
+				arts, err := d.artifacts.ListByProject(ctx, tenantID, pid)
+				in.artsOK = err == nil
+				if err == nil {
+					in.arts = arts
+				}
+				inputs[pid] = in
+			}
+		}
+	}
+	return inputs
+}
+
+func buildProjectSummaryDTO(ctx context.Context, d *projectSummaryDeps, tenantID string, p *project.Project, in summaryProjectInputs, includeTodos bool) projectSummaryDTO {
 	pid := p.ID
 	revNo := int(p.CurrentRevision)
 	dto := projectSummaryDTO{VoiceStatus: "unknown"}
@@ -159,104 +311,99 @@ func summarizeProjectForCard(ctx context.Context, d *projectSummaryDeps, tenantI
 	}
 
 	scriptBySlide := map[string]*narration.Revision{}
-	if d.scripts != nil && revNo > 0 {
-		if list, err := d.scripts.ListByProject(ctx, tenantID, pid, revNo, language); err == nil {
-			for _, s := range list {
-				if s == nil {
-					continue
-				}
-				scriptBySlide[s.SlideID] = s
+	if in.scriptsOK {
+		for _, s := range in.scripts {
+			if s == nil {
+				continue
 			}
-			count := 0
-			for _, s := range list {
-				if s != nil && len(s.Segments) > 0 {
-					count++
+			scriptBySlide[s.SlideID] = s
+		}
+		count := 0
+		for _, s := range in.scripts {
+			if s != nil && len(s.Segments) > 0 {
+				count++
+			}
+		}
+		dto.ScriptSlides = &count
+		if includeTodos {
+			staleCount := 0
+			for _, s := range in.scripts {
+				if s != nil && s.AudioRevision < s.Revision {
+					staleCount++
 				}
 			}
-			dto.ScriptSlides = &count
-			if includeTodos {
-				staleCount := 0
-				for _, s := range list {
-					if s != nil && s.AudioRevision < s.Revision {
-						staleCount++
-					}
-				}
-				dto.StaleSegments = &staleCount
-				if drafts, derr := d.scripts.CountDraftSegments(ctx, tenantID, pid); derr == nil {
-					dto.DraftSegments = &drafts
-				}
+			dto.StaleSegments = &staleCount
+			if in.drafts != nil {
+				d := *in.drafts
+				dto.DraftSegments = &d
 			}
 		}
 	}
 
-	if d.jobs != nil {
-		if narrationJobs, err := d.jobs.ListSucceededByKind(ctx, tenantID, pid, pipeline.KindNarration); err == nil {
-			dto.VoiceKnown = true
-			voiced := map[string]int64{}
-			for _, job := range narrationJobs {
-				if job == nil {
+	if d.jobs != nil && in.jobsOK {
+		dto.VoiceKnown = true
+		voiced := map[string]int64{}
+		for _, job := range in.narJobs {
+			if job == nil {
+				continue
+			}
+			var snap app.NarrationSnapshot
+			if err := json.Unmarshal([]byte(job.InputSnapshot), &snap); err != nil {
+				continue
+			}
+			if snap.RevisionNo != revNo {
+				continue
+			}
+			for _, slide := range snap.Slides {
+				if slide.SlideID == "" {
 					continue
 				}
-				var snap app.NarrationSnapshot
-				if err := json.Unmarshal([]byte(job.InputSnapshot), &snap); err != nil {
-					continue
-				}
-				if snap.RevisionNo != revNo {
-					continue
-				}
-				for _, slide := range snap.Slides {
-					if slide.SlideID == "" {
-						continue
-					}
-					if slide.ScriptRevision > voiced[slide.SlideID] {
-						voiced[slide.SlideID] = slide.ScriptRevision
-					}
+				if slide.ScriptRevision > voiced[slide.SlideID] {
+					voiced[slide.SlideID] = slide.ScriptRevision
 				}
 			}
-			voicedPages, stalePages := 0, 0
-			for slideID := range pageIDs {
-				scriptRev, ok := voiced[slideID]
-				if !ok {
-					continue
-				}
-				voicedPages++
-				if cur := scriptBySlide[slideID]; cur != nil && cur.Revision > scriptRev {
-					stalePages++
-				}
-			}
-			dto.VoicedPages = &voicedPages
-			dto.VoiceStatus = classifyVoiceStatus(dto.SlideCount, voicedPages, stalePages)
 		}
+		voicedPages, stalePages := 0, 0
+		for slideID := range pageIDs {
+			scriptRev, ok := voiced[slideID]
+			if !ok {
+				continue
+			}
+			voicedPages++
+			if cur := scriptBySlide[slideID]; cur != nil && cur.Revision > scriptRev {
+				stalePages++
+			}
+		}
+		dto.VoicedPages = &voicedPages
+		dto.VoiceStatus = classifyVoiceStatus(dto.SlideCount, voicedPages, stalePages)
 	}
 
-	if d.artifacts != nil {
-		if arts, err := d.artifacts.ListByProject(ctx, tenantID, pid); err == nil {
-			dto.HasExport = len(arts) > 0
-			var firstAny, firstMP4 *artifact.Artifact
-			for _, a := range arts {
-				if a == nil {
-					continue
-				}
-				if string(a.Format) == "mp4" {
-					dto.HasMP4 = true
-				}
-				if a.ObjectKey == "" {
-					continue
-				}
-				if firstAny == nil {
-					firstAny = a
-				}
-				if string(a.Format) == "mp4" && firstMP4 == nil {
-					firstMP4 = a
-				}
+	if d.artifacts != nil && in.artsOK {
+		dto.HasExport = len(in.arts) > 0
+		var firstAny, firstMP4 *artifact.Artifact
+		for _, a := range in.arts {
+			if a == nil {
+				continue
 			}
-			pick := firstMP4
-			if pick == nil {
-				pick = firstAny
+			if string(a.Format) == "mp4" {
+				dto.HasMP4 = true
 			}
-			if pick != nil {
-				dto.Downloadable = &projectSummaryDownloadable{ID: pick.ID, Format: string(pick.Format)}
+			if a.ObjectKey == "" {
+				continue
 			}
+			if firstAny == nil {
+				firstAny = a
+			}
+			if string(a.Format) == "mp4" && firstMP4 == nil {
+				firstMP4 = a
+			}
+		}
+		pick := firstMP4
+		if pick == nil {
+			pick = firstAny
+		}
+		if pick != nil {
+			dto.Downloadable = &projectSummaryDownloadable{ID: pick.ID, Format: string(pick.Format)}
 		}
 	}
 	return dto

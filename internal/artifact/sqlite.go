@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 
 	"github.com/google/uuid"
 
@@ -139,3 +140,34 @@ func (s *SQLiteStore) Delete(ctx context.Context, tenantID, id string) error {
 }
 
 var _ Store = (*SQLiteStore)(nil)
+
+// ListByProjectIDs 批量读取多个项目的成品元数据（单行 SQL），供批量摘要使用。
+func (s *SQLiteStore) ListByProjectIDs(ctx context.Context, tenantID string, projectIDs []string) ([]*Artifact, error) {
+	if len(projectIDs) == 0 {
+		return []*Artifact{}, nil
+	}
+	q := `SELECT ` + sqArtifactColumns + ` FROM artifacts WHERE tenant_id = ? AND project_id IN (` +
+		strings.TrimSuffix(strings.Repeat("?,", len(projectIDs)), ",") + `) ORDER BY created_at DESC`
+	args := make([]any, 0, 1+len(projectIDs))
+	args = append(args, tenantID)
+	for _, id := range projectIDs {
+		args = append(args, id)
+	}
+	rows, err := s.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []*Artifact{}
+	for rows.Next() {
+		a, err := sqScanArtifact(rows)
+		if err != nil {
+			return nil, err
+		}
+		items = append(items, a)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}

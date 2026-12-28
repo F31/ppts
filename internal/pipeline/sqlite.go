@@ -874,3 +874,44 @@ FROM jobs WHERE tenant_id = ? GROUP BY kind`, now, now, now, tenantID)
 func sqIsUnique(err error) bool {
 	return err != nil && strings.Contains(err.Error(), "UNIQUE constraint failed")
 }
+
+// ListSucceededByKinds 是 ListSucceededByKind 的批量版本（SQLite IN 占位符一次取回多项目多 kind）。
+func (s *SQLiteStore) ListSucceededByKinds(ctx context.Context, tenantID string, projectIDs []string, kinds []JobKind) ([]*Job, error) {
+	if len(projectIDs) == 0 || len(kinds) == 0 {
+		return nil, nil
+	}
+	kindStrs := make([]string, 0, len(kinds))
+	for _, k := range kinds {
+		if k != "" {
+			kindStrs = append(kindStrs, string(k))
+		}
+	}
+	if len(kindStrs) == 0 {
+		return nil, nil
+	}
+	q := "SELECT " + jobSelectColumns + " FROM jobs WHERE tenant_id = ? AND state = 'succeeded' AND project_id IN (" +
+		strings.TrimSuffix(strings.Repeat("?,", len(projectIDs)), ",") + ") AND kind IN (" +
+		strings.TrimSuffix(strings.Repeat("?,", len(kindStrs)), ",") + ") ORDER BY created_at DESC"
+	args := make([]any, 0, 1+len(projectIDs)+len(kindStrs))
+	args = append(args, tenantID)
+	for _, id := range projectIDs {
+		args = append(args, id)
+	}
+	for _, k := range kindStrs {
+		args = append(args, k)
+	}
+	rows, err := s.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []*Job{}
+	for rows.Next() {
+		j, serr := sqScanJob(rows)
+		if serr != nil {
+			return nil, serr
+		}
+		out = append(out, j)
+	}
+	return out, rows.Err()
+}

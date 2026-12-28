@@ -62,7 +62,12 @@ func (d *editorBootstrapDeps) handleBootstrap(w http.ResponseWriter, r *http.Req
 		}
 	}
 
-	ctx := r.Context()
+	if d.jobs != nil {
+		localD := *d
+		localD.jobs = newRequestJobCache(d.jobs)
+		d = &localD
+	}
+	ctx := withRequestCache(r.Context())
 	var (
 		wg             sync.WaitGroup
 		slidesResp     *connect.Response[pptsv1.GetSlidesResponse]
