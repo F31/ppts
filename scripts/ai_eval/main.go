@@ -42,6 +42,8 @@ type pageResult struct {
 	Deck      string   `json:"deck"`
 	Index     int      `json:"index"`
 	SlideID   string   `json:"slideId"`
+	SlideType string   `json:"slideType"`
+	Runes     int      `json:"runes,omitempty"`
 	OK        bool     `json:"ok"`
 	Missing   []string `json:"missing,omitempty"`
 	Inserted  []string `json:"inserted,omitempty"`
@@ -49,16 +51,26 @@ type pageResult struct {
 	DurationS float64  `json:"durationSeconds"`
 }
 
+type bucketStats struct {
+	Pages      int     `json:"pages"`
+	PagesOK    int     `json:"pagesOk"`
+	PagesError int     `json:"pagesErrored"`
+	PassRate   float64 `json:"passRate"`
+	AvgSeconds float64 `json:"avgSeconds"`
+	P95Seconds float64 `json:"p95Seconds"`
+}
+
 type report struct {
-	GeneratedAt    string       `json:"generatedAt"`
-	Model          string       `json:"model"`
-	PagesEvaluated int          `json:"pagesEvaluated"`
-	PagesOK        int          `json:"pagesOk"`
-	PagesFailed    int          `json:"pagesFailed"`
-	PagesErrored   int          `json:"pagesErrored"`
-	PassRate       float64      `json:"passRate"`
-	P95Seconds     float64      `json:"p95Seconds"`
-	Pages          []pageResult `json:"pages"`
+	GeneratedAt    string                 `json:"generatedAt"`
+	Model          string                 `json:"model"`
+	PagesEvaluated int                    `json:"pagesEvaluated"`
+	PagesOK        int                    `json:"pagesOk"`
+	PagesFailed    int                    `json:"pagesFailed"`
+	PagesErrored   int                    `json:"pagesErrored"`
+	PassRate       float64                `json:"passRate"`
+	P95Seconds     float64                `json:"p95Seconds"`
+	Buckets        map[string]bucketStats `json:"buckets"`
+	Pages          []pageResult           `json:"pages"`
 }
 
 func main() {
@@ -129,6 +141,7 @@ func main() {
 	rep.Model = modelOf()
 	rep.PassRate = float64(rep.PagesOK) / float64(rep.PagesEvaluated)
 	rep.P95Seconds = p95(rep.Pages)
+	rep.Buckets = summarizeBuckets(rep.Pages)
 
 	if err := os.MkdirAll(reportDir, 0o755); err != nil {
 		fatal(err)
@@ -143,6 +156,11 @@ func main() {
 	}
 	fmt.Printf("pages=%d ok=%d failed=%d errored=%d passRate=%.2f p95=%.2fs\n",
 		rep.PagesEvaluated, rep.PagesOK, rep.PagesFailed, rep.PagesErrored, rep.PassRate, rep.P95Seconds)
+	for _, kind := range sortedBucketNames(rep.Buckets) {
+		b := rep.Buckets[kind]
+		fmt.Printf("  bucket=%-5s pages=%d ok=%d errored=%d passRate=%.2f avg=%.2fs p95=%.2fs\n",
+			kind, b.Pages, b.PagesOK, b.PagesError, b.PassRate, b.AvgSeconds, b.P95Seconds)
+	}
 	fmt.Printf("report written to %s\n", out)
 	if *dumpPairs != "" {
 		if err := replay.WriteFile(*dumpPairs, rec); err != nil {
@@ -172,7 +190,7 @@ func inspect(ctx context.Context, reader *project.GoPPTXReader, path string) (*p
 
 // evalPage 返回逐页结果与模型**原始输出**（后者供 -dump-pairs 录制回放语料）。
 func evalPage(ctx context.Context, polisher llm.TextRewriter, deck string, pg *project.Page, source string) (pageResult, string) {
-	res := pageResult{Deck: deck, Index: pg.Index, SlideID: pg.SlideID}
+	res := pageResult{Deck: deck, Index: pg.Index, SlideID: pg.SlideID, SlideType: slideType(pg)}
 	started := time.Now()
 	defer func() { res.DurationS = time.Since(started).Seconds() }()
 
@@ -188,7 +206,7 @@ func evalPage(ctx context.Context, polisher llm.TextRewriter, deck string, pg *p
 			// 否则测到的是另一套规则：模型按指令写成"12 毫秒"却被按字面判违规，
 			// 通过率失真，还会把问题归因给模型。
 			Instructions: "把原文改写为更适合 PPT 演示讲解的自然口播稿；必须逐字保留所有数字、单位、日期、型号，不新增未经原文支持的数字。" +
-				validation.FormatMeasureHint() + validation.FormatEquivalenceHint() + "只输出正文。",
+				validation.FormatCountHint() + validation.FormatMeasureHint() + validation.FormatEquivalenceHint() + "只输出正文。",
 		})
 		if err == nil {
 			break
@@ -205,9 +223,82 @@ func evalPage(ctx context.Context, polisher llm.TextRewriter, deck string, pg *p
 	}
 	check := validation.CheckPreserved(source, result.Text)
 	res.OK = check.OK()
+	res.Runes = len([]rune(strings.TrimSpace(result.Text)))
 	res.Missing = validation.FormatEntities(check.Missing)
 	res.Inserted = validation.FormatEntities(check.Inserted)
 	return res, result.Text
+}
+
+// slideType 按页面包含的元素把语料页分桶（表格 > 图表 > 图片 > 备注 > 纯文本）。
+// 评测报告必须能回答"表格页/图表页通过率是否掉队"，而不是只给一个总通过率。
+func slideType(pg *project.Page) string {
+	hasNotes := strings.TrimSpace(pg.NotesText) != ""
+	hasImage := false
+	for _, sh := range pg.Shapes {
+		if sh == nil {
+			continue
+		}
+		if len(sh.TableCells) > 0 || strings.Contains(strings.ToLower(sh.Kind), "table") {
+			return "table"
+		}
+		if len(sh.ChartSeries) > 0 || strings.Contains(strings.ToLower(sh.Kind), "chart") {
+			return "chart"
+		}
+		kind := strings.ToLower(sh.Kind)
+		if strings.Contains(kind, "picture") || strings.Contains(kind, "image") || sh.Opaque {
+			hasImage = true
+		}
+	}
+	if hasImage {
+		return "image"
+	}
+	if hasNotes {
+		return "notes"
+	}
+	return "text"
+}
+
+func summarizeBuckets(pages []pageResult) map[string]bucketStats {
+	grouped := map[string][]pageResult{}
+	for _, p := range pages {
+		kind := p.SlideType
+		if kind == "" {
+			kind = "text"
+		}
+		grouped[kind] = append(grouped[kind], p)
+	}
+	out := make(map[string]bucketStats, len(grouped))
+	for kind, list := range grouped {
+		b := bucketStats{Pages: len(list)}
+		totalDur := 0.0
+		for _, p := range list {
+			if p.Error != "" {
+				b.PagesError++
+				continue
+			}
+			if p.OK {
+				b.PagesOK++
+			}
+			totalDur += p.DurationS
+		}
+		okAndFailed := len(list) - b.PagesError
+		if okAndFailed > 0 {
+			b.PassRate = float64(b.PagesOK) / float64(okAndFailed)
+			b.AvgSeconds = totalDur / float64(okAndFailed)
+		}
+		b.P95Seconds = p95(list)
+		out[kind] = b
+	}
+	return out
+}
+
+func sortedBucketNames(buckets map[string]bucketStats) []string {
+	names := make([]string, 0, len(buckets))
+	for name := range buckets {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
 }
 
 // pageText 拼接页面正文；为空时回退备注（与 ScriptDraftHandler 同口径）。

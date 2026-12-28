@@ -3,8 +3,9 @@ import { usePolling } from '../hooks/usePolling';
 import { downloadArtifactById } from '../artifactDownload';
 
 import { useExportCompletion } from './projectEditor/useExportCompletion';
-import { EditorThumbList } from './projectEditor/EditorThumbList';
 import { EditorStagePanel } from './projectEditor/EditorStagePanel';
+import { EditorTopBar } from './projectEditor/EditorTopBar';
+import { EditorPagesSidebar } from './projectEditor/EditorPagesSidebar';
 import { EditorShortcutsDialog } from './projectEditor/EditorShortcutsDialog';
 import {
   ConnectError,
@@ -2269,155 +2270,61 @@ export function ProjectEditor({
 
   return (
     <div className="ws-proto-root" data-testid="project-edit-view">
-      <header className="ws-top">
-        <div className="ws-top-left">
-          <Link to="/projects" className="icon-btn plain ws-back" title={t('editor.backToProjectsTitle')} aria-label={t('editor.backToProjects')}>
-            <Icon name="arrow-left" size={17} />
-          </Link>
-          <div className="ws-title-wrap">
-            <div className="ws-title" title={projectTitle || projectId}>{projectTitle || projectId}</div>
-            <div className="ws-sub">
-              {pageCount > 0 && <><span>{t('projects.pagesUnit', { n: pageCount })}</span><i /></>}
-              {revisions.length > 0 ? (
-                <select
-                  className="ws-version-select"
-                  value={initRevisionNo ?? currentRevision}
-                  onChange={(e) => {
-                    const v = Number(e.currentTarget.value);
-                    if (v === currentRevision) return;
-                    navigate(`/projects/${projectId}/editor${v === currentRevision ? '' : `?rev=${v}`}`);
-                  }}
-                  title={t('versions.openTitle')}
-                  aria-label={t('versions.openTitle')}
-                >
-                  {revisions.map((rv) => (
-                    <option key={rv.revisionNo} value={rv.revisionNo} disabled={rv.isCurrent}>
-                      v{rv.revisionNo} · {rv.displayName}{rv.isCurrent ? ` (${t('versions.current')})` : ''}
-                    </option>
-                  ))}
-                </select>
-              ) : (
-                <span className="version-chip">rev {currentRevision || 1}</span>
-              )}
-            </div>
-          </div>
-        </div>
-
-        <div className="ws-segment" role="tablist" aria-label={t('editor.modeSwitchLabel')}>
-          <button type="button" role="tab" aria-selected="true" className="active" data-mode-switch="edit" onClick={() => setEditorMode('edit')}>
-            <Icon name="edit" size={14} />{t('common.edit')}
-          </button>
-          <button type="button" role="tab" aria-selected="false" className="" data-mode-switch="preview" onClick={() => setEditorMode('preview')}>
-            <Icon name="play" size={14} />{t('library.preview')}
-          </button>
-        </div>
-
-        <div className="ws-top-right">
-          <div className="utility-group utility-inline">
-            <button type="button" className="util-btn" data-action="toggle-theme" onClick={toggleTheme} title={t('shell.themeToggle')} aria-label={t('shell.themeToggle')}>
-              <Icon name={theme === 'dark' ? 'moon' : 'sun'} size={15} />
-            </button>
-            <span className="util-divider" aria-hidden="true" />
-            <button type="button" className="util-btn" data-action="toggle-lang" onClick={toggleLang} title={t('shell.languageToggle')} aria-label={t('shell.languageToggle')}>
-              <span>{lang === 'zh' ? 'EN' : '中文'}</span>
-            </button>
-          </div>
-          <span className={`status-marker save-state ${unsaved ? 'unsaved' : ''} ${isReady ? '' : 'muted'}`}>
-            {unsaved ? t('editor.unsaved') : statusMarker}
-          </span>
-          <div className="ws-tool-icons">
-            <button type="button" className="icon-btn plain" onClick={() => setOneDraftOpen(true)} disabled={!isReady || draftStatus.phase === 'generating'} title={t('editor.oneDraft')} aria-label={t('editor.oneDraft')} data-action="open-one-draft">
-              <Icon name="edit" size={16} />
-            </button>
-            <button type="button" className="icon-btn plain" onClick={() => setProjectArtifactsOpen(true)} title={t('projectArtifacts.open')} aria-label={t('projectArtifacts.open')} data-action="open-project-artifacts">
-              <Icon name="file" size={16} />
-            </button>
-            <button type="button" className="icon-btn plain" onClick={() => setCollabOpen(true)} title={t('collab.open')} aria-label={t('collab.open')} data-action="open-project-collaboration">
-              <Icon name="users" size={16} />
-            </button>
-            <button type="button" className="icon-btn plain" onClick={() => setShortcutsOpen(true)} title={t('editor.shortcutsTitle')} aria-label={t('editor.shortcutsHelp')} data-action="open-shortcuts">
-              ?
-            </button>
-          </div>
-          {canExport && realManifest && (
-            <button
-              type="button"
-              className="button-ghost ws-top-btn"
-              data-action="open-export"
-              disabled={exporting}
-              onClick={() => { setExportError(''); setExportOpen(true); }}
-            >
-              {t('editor.export')}
-            </button>
-          )}
-          <button
-            type="button"
-            className="p-btn p-btn-accent ws-top-btn"
-            data-action="open-one-click"
-            disabled={!isReady}
-            onClick={() => setOneClickOpen(true)}
-          >
-            {oneClickRunning ? t('editor.oneClickRunning') : t('editor.oneClickShort')}
-          </button>
-        </div>
-      </header>
+      <EditorTopBar
+        projectTitle={projectTitle}
+        projectId={projectId}
+        pageCount={pageCount}
+        revisions={revisions}
+        currentRevision={currentRevision}
+        initRevisionNo={initRevisionNo}
+        onSelectRevision={(v) => {
+          if (v === currentRevision) return;
+          navigate(`/projects/${projectId}/editor${v === currentRevision ? '' : `?rev=${v}`}`);
+        }}
+        unsaved={unsaved}
+        isReady={isReady}
+        statusMarker={statusMarker}
+        draftGenerating={draftStatus.phase === 'generating'}
+        onOpenOneDraft={() => setOneDraftOpen(true)}
+        onOpenArtifacts={() => setProjectArtifactsOpen(true)}
+        onOpenCollab={() => setCollabOpen(true)}
+        onOpenShortcuts={() => setShortcutsOpen(true)}
+        canExport={canExport}
+        hasExportManifest={Boolean(realManifest)}
+        exporting={exporting}
+        onOpenExport={() => {
+          setExportError('');
+          setExportOpen(true);
+        }}
+        oneClickRunning={oneClickRunning}
+        onOpenOneClick={() => setOneClickOpen(true)}
+        onPreview={() => setEditorMode('preview')}
+      />
 
       {topAlerts}
 
       <div className={`ws-body ws-proto-body${scriptOpen ? '' : ' script-collapsed'}`}>
-        <aside className="ws-pages" aria-label={t('editor.pageList')}>
-          <div className="ws-pages-head">
-            <strong>{t('editor.pages')} <span>{pageCount || ''}</span></strong>
-            {isReady && (
-              <button
-                type="button"
-                className="p-btn p-btn-text"
-                onClick={toggleBatchMode}
-                aria-pressed={batchMode}
-                title={batchMode ? t('editor.animationBatchExit') : t('editor.animationBatchMode')}
-              >
-                {batchMode ? t('editor.animationBatchExit') : t('editor.animationBatchMode')}
-              </button>
-            )}
-          </div>
-          {batchMode && isReady && (
-            <div className="batch-panel ws-batch-panel">
-              <p className="form-hint">{t('editor.animationBatchSelected', { count: batchTargets(batchSelected, activeSlideID || '').length })}</p>
-              <div className="batch-actions">
-                <button type="button" disabled={!activeSlideID || batchBusy} onClick={() => void runBatchApply()}>
-                  {batchBusy ? t('editor.animationBatchApplying') : t('editor.animationBatchApply')}
-                </button>
-                <button type="button" disabled={!batchUndo || batchBusy} onClick={() => void runBatchUndo()}>
-                  {batchBusy ? t('editor.animationBatchUndoing') : t('editor.animationBatchUndo')}
-                </button>
-              </div>
-              {batchError && <p className="form-error" role="alert">{batchError}</p>}
-              {batchMessage && <p className="form-hint" role="status">{batchMessage}</p>}
-            </div>
-          )}
-          {!isReady ? (
-            slidesState.mode === 'failed' ? (
-              <div className="load-failure load-failure-stack" role="alert">
-                <p className="form-error">{slidesState.message}</p>
-                <button type="button" onClick={() => setSlidesReloadKey((key) => key + 1)}>{t('common.retry')}</button>
-              </div>
-            ) : (
-              <p className="empty-state">{slidesState.mode === 'loading' ? t('editor.loading') : slidesState.mode === 'empty' && slidesState.message ? slidesState.message : t('editor.noSlides')}</p>
-            )
-          ) : (
-            <EditorThumbList
-              slides={slidesState.slides}
-              thumbUrls={renderThumbUrls}
-              fullUrls={renderUrls}
-              renderUnavailable={renderUnavailable}
-              activeSlideId={activeSlideID}
-              batchMode={batchMode}
-              batchSelected={batchSelected}
-              onRowClick={onBatchRowClick}
-              onWarmSlide={warmStageSlide}
-            />
-          )}
-        </aside>
+        <EditorPagesSidebar
+          pageCount={pageCount}
+          slidesState={slidesState}
+          activeSlideID={activeSlideID}
+          batchMode={batchMode}
+          batchSelected={batchSelected}
+          batchBusy={batchBusy}
+          hasBatchUndo={Boolean(batchUndo)}
+          batchError={batchError}
+          batchMessage={batchMessage}
+          batchSelectedCount={batchTargets(batchSelected, activeSlideID || '').length}
+          onToggleBatchMode={toggleBatchMode}
+          onApplyBatch={() => void runBatchApply()}
+          onUndoBatch={() => void runBatchUndo()}
+          onRetrySlides={() => setSlidesReloadKey((key) => key + 1)}
+          thumbUrls={renderThumbUrls}
+          fullUrls={renderUrls}
+          renderUnavailable={renderUnavailable}
+          onRowClick={onBatchRowClick}
+          onWarmSlide={warmStageSlide}
+        />
 
         <EditorStagePanel
           activeIndex={activeIndex}

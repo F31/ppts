@@ -69,14 +69,17 @@ test('撤销前自检：快照不能为空、缺 ID 或重复', () => {
 
 test('前端必须复核成功响应、且只在拿到快照时开放撤销', () => {
   const src = readFileSync(new URL('./src/pages/ProjectEditor.tsx', import.meta.url), 'utf8');
+  const sidebar = readFileSync(new URL('./src/pages/projectEditor/EditorPagesSidebar.tsx', import.meta.url), 'utf8');
   assert.match(src, /batchApplyConsistent\(result\)/, '不能只信后端汇总数字');
   assert.match(src, /restorableSnapshots\(result\.previous\)/, '撤销快照必须自检');
   assert.match(src, /code === 'batch_ineligible'/, '预检拒绝必须单独说明逐页原因');
-  assert.match(src, /!batchUndo \|\| batchBusy/, '没有快照时撤销按钮必须禁用');
+  assert.match(sidebar, /!hasBatchUndo \|\| batchBusy/, '没有快照时撤销按钮必须禁用');
 });
 
 test('批量套用的错误文案必须用已登记的 i18n 键', () => {
-  const src = readFileSync(new URL('./src/pages/ProjectEditor.tsx', import.meta.url), 'utf8');
+  const pageSrc = readFileSync(new URL('./src/pages/ProjectEditor.tsx', import.meta.url), 'utf8');
+  const sidebarSrc = readFileSync(new URL('./src/pages/projectEditor/EditorPagesSidebar.tsx', import.meta.url), 'utf8');
+  const src = `${pageSrc}\n${sidebarSrc}`;
   const zh = JSON.parse(readFileSync(new URL('./src/i18n/zh.json', import.meta.url), 'utf8'));
   const en = JSON.parse(readFileSync(new URL('./src/i18n/en.json', import.meta.url), 'utf8'));
   // i18n-check 对「源码引用了不存在的 key」只告警不阻塞；批量套用这里是自己引入的洞：
