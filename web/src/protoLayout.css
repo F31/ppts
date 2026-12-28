@@ -692,3 +692,12 @@ html[data-theme="dark"] .p-cover-fallback small { color: #a9bdb2; }
   .ws-proto-root .ws-pages { max-height: 260px; }
   .ws-proto-root .ws-panel { min-height: 420px; }
 }
+
+/* 工作台最近项目：桌面默认单行 4 张卡片 */
+.home-recent-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+@media (max-width: 1100px) {
+  .home-recent-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 560px) {
+  .home-recent-grid { grid-template-columns: 1fr; }
+}

@@ -352,8 +352,8 @@ export function Home({ identity, role, roleReady }: { identity: ClientIdentity; 
             <h2>{t('home.recentProjects')}</h2>
             <Link to="/projects" className="p-btn p-btn-text">{t('home.viewAll')} →</Link>
           </div>
-          <div className="p-project-grid">
-            {projects.slice(0, 6).map((p) => (
+          <div className="p-project-grid home-recent-grid" data-testid="home-recent-grid">
+            {projects.slice(0, 4).map((p) => (
               <ProjectGalleryCard key={p.id} project={p} summary={summaries[p.id]} activeJob={activeJobByProject[p.id]} />
             ))}
           </div>
