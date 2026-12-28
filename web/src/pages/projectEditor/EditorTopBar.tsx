@@ -107,7 +107,7 @@ export function EditorTopBar({
             <span>{lang === 'zh' ? 'EN' : '中文'}</span>
           </button>
         </div>
-        <span className={`status-marker save-state ${unsaved ? 'unsaved' : ''} ${isReady ? '' : 'muted'}`}>
+        <span className={`status-marker save-state ${unsaved ? 'unsaved' : ''} ${isReady ? '' : 'muted'}`} role="status" aria-live="polite">
           {unsaved ? t('editor.unsaved') : statusMarker}
         </span>
         <div className="ws-tool-icons">

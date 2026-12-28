@@ -5,6 +5,7 @@ import { downloadArtifactById } from '../artifactDownload';
 import { useExportCompletion } from './projectEditor/useExportCompletion';
 import { EditorStagePanel } from './projectEditor/EditorStagePanel';
 import { EditorTopBar } from './projectEditor/EditorTopBar';
+import { EditorPreviewView } from './projectEditor/EditorPreviewView';
 import { EditorPagesSidebar } from './projectEditor/EditorPagesSidebar';
 import { EditorShortcutsDialog } from './projectEditor/EditorShortcutsDialog';
 import {
@@ -51,7 +52,6 @@ import {
   type VoiceModel
 } from '../api';
 import { describeApiError, isNotFound } from '../apiError';
-import { Player } from '../Player';
 import { can } from '../permissions';
 import type { AnimationStagePreview } from '../animationPreview';
 import { evaluateDraftJob, planScriptReuse, type DraftJobOutcome } from '../oneClickJob';
@@ -66,7 +66,6 @@ import { ScriptConflictError, ScriptEditor, type ScriptEditorHandle, type Script
 import type { ExportFormat, ExportOptions } from '../components/ExportDialog';
 import { ScriptCompareDialog } from '../components/ScriptCompareDialog';
 import { useI18n } from '../i18n';
-import { useTheme } from '../ThemeContext';
 import { Icon } from '../components/Icon';
 import { readDraftOffset } from '../syncOffset';
 import { Link, navigate, setNavigationGuard } from '../router';
@@ -125,8 +124,7 @@ export function ProjectEditor({
   role?: Role;
   roleReady?: boolean;
 }) {
-  const { t, lang, toggle: toggleLang } = useI18n();
-  const { theme, toggle: toggleTheme } = useTheme();
+  const { t, lang } = useI18n();
   const [slidesState, setSlidesState] = useState<SlidesState>({ mode: 'loading' });
 
   const scriptLanguageRef = useRef('');
@@ -2085,75 +2083,8 @@ export function ProjectEditor({
     </div>
   );
 
-  if (editorMode === 'preview') {
-    return (
-      <div className="p-play-root" data-testid="project-preview-view">
-        <header className="p-play-top">
-          <div className="p-play-top-left">
-            <span className="p-play-brand" aria-hidden="true">
-              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round">
-                <path d="M4.5 7.5A2.5 2.5 0 0 1 7 5h10a2.5 2.5 0 0 1 2.5 2.5v9A2.5 2.5 0 0 1 17 19H7a2.5 2.5 0 0 1-2.5-2.5z" />
-                <path d="m10 9.2 4.6 2.8L10 14.8z" fill="currentColor" stroke="none" />
-              </svg>
-            </span>
-            <div className="p-play-crumb">
-              <span>{t('editor.playPreviewLabel')}</span><i />
-              <strong>{projectTitle || projectId}</strong><i />
-              <span>{t('editor.pageOfLabel', { current: activeIndex >= 0 ? activeIndex + 1 : 1, total: pageCount || 0 })}</span>
-            </div>
-          </div>
-          <div className="p-play-top-right">
-            <div className="utility-group utility-inline">
-              <button type="button" className="util-btn" data-action="toggle-theme" onClick={toggleTheme} title={t('shell.themeToggle')} aria-label={t('shell.themeToggle')}>
-                <Icon name={theme === 'dark' ? 'moon' : 'sun'} size={15} />
-              </button>
-              <span className="util-divider" aria-hidden="true" />
-              <button type="button" className="util-btn" data-action="toggle-lang" onClick={toggleLang} title={t('shell.languageToggle')} aria-label={t('shell.languageToggle')}>
-                <span>{lang === 'zh' ? 'EN' : '中文'}</span>
-              </button>
-            </div>
-            <button type="button" className="p-btn p-btn-ghost p-btn-sm" data-action="back-to-edit" onClick={() => setEditorMode('edit')}>
-              <Icon name="arrow-left" size={14} />{t('editor.backToEdit')}
-            </button>
-            <button type="button" className="p-btn p-btn-ghost p-btn-sm" data-action="preview-share" onClick={() => setCollabOpen(true)}>
-              {t('projectShareAction')}
-            </button>
-            {canExport && realManifest && (
-              <button type="button" className="p-btn p-btn-primary p-btn-sm" data-action="open-export" disabled={exporting} onClick={() => { setExportError(''); setExportOpen(true); }}>
-                {t('editor.exportMp4')}
-              </button>
-            )}
-          </div>
-        </header>
-        {topAlerts}
-        <div className="p-play-body">
-          {realManifest ? (
-            <Player
-              layout="stage"
-              manifest={realManifest}
-              activeSlideId={activeSlideID || undefined}
-              activeImageUrl={activeStageImageURL}
-              activeImageLabel={activeSlide?.title}
-              onSlideChange={handleSlideSelect}
-              headerSlot={(
-                <div className="play-heading">
-                  <div><small>{t('editor.autoNarrationHint')}</small><h2>{activeSlide?.title || projectTitle || projectId}</h2></div>
-                  <span className="play-res">16:9</span>
-                </div>
-              )}
-            />
-          ) : (
-            <div className="p-play-empty">
-              <h2>{projectTitle || projectId}</h2>
-              <p>{t('editor.noVoicePreviewHint')}</p>
-              <div className="p-hero-actions">
-                <button type="button" className="p-btn p-btn-ghost" onClick={() => setEditorMode('edit')}>{t('editor.backToEdit')}</button>
-                <button type="button" className="p-btn p-btn-primary" disabled={!isReady} onClick={() => setOneClickOpen(true)}>{t('editor.oneClick')}</button>
-              </div>
-            </div>
-          )}
-        </div>
-
+  const editorOverlays = (
+    <>
       {oneClickOpen && (
         <OneClickDrawer
           dialogRef={oneClickDialogRef}
@@ -2264,7 +2195,35 @@ export function ProjectEditor({
       {shortcutsOpen && (
         <EditorShortcutsDialog dialogRef={shortcutsDialogRef} onClose={() => setShortcutsOpen(false)} />
       )}
-      </div>
+    </>
+  );
+
+  if (editorMode === 'preview') {
+    return (
+      <EditorPreviewView
+        projectTitle={projectTitle}
+        projectId={projectId}
+        activeIndex={activeIndex}
+        pageCount={pageCount}
+        activeSlideID={activeSlideID}
+        activeStageImageURL={activeStageImageURL}
+        activeSlideTitle={activeSlide?.title}
+        realManifest={realManifest}
+        isReady={isReady}
+        canExport={canExport}
+        exporting={exporting}
+        alerts={topAlerts}
+        onSlideSelect={handleSlideSelect}
+        onBackToEdit={() => setEditorMode('edit')}
+        onShare={() => setCollabOpen(true)}
+        onOpenExport={() => {
+          setExportError('');
+          setExportOpen(true);
+        }}
+        onOneClick={() => setOneClickOpen(true)}
+      >
+      {editorOverlays}
+      </EditorPreviewView>
     );
   }
 
@@ -2590,116 +2549,7 @@ export function ProjectEditor({
         )}
       </div>
 
-      {oneClickOpen && (
-        <OneClickDrawer
-          dialogRef={oneClickDialogRef}
-          t={t}
-          running={oneClickRunning}
-          steps={oneClickSteps}
-          mode={oneDraftMode}
-          overwrite={oneDraftOverwrite}
-          preset={oneClickPreset}
-          filmForm={oneClickFilmForm}
-          phase={oneClickPhase}
-          error={oneClickError}
-          done={oneClickDone}
-          canRun={canEditScript}
-          onClose={() => setOneClickOpen(false)}
-          onStepsChange={setOneClickSteps}
-          onModeChange={(mode) => patchDraftForm({ mode })}
-          onOverwriteChange={(overwrite) => patchDraftForm({ overwrite })}
-          onPresetChange={setOneClickPreset}
-          onFilmFormChange={setOneClickFilmForm}
-          directBeats={oneClickDirectBeats}
-          onDirectBeatsChange={setOneClickDirectBeats}
-          onRun={() => void runOneClick()}
-        />
-      )}
-
-      {oneDraftOpen && (
-        <OneDraftDrawer
-          dialogRef={oneDraftDialogRef}
-          t={t}
-          form={draftForm}
-          onFormChange={patchDraftForm}
-          plan={oneDraftPlan}
-          progress={oneDraftProgress}
-          result={oneDraftResult}
-          resultUnavailable={oneDraftResultUnavailable}
-          reasons={oneDraftReasons}
-          running={oneDraftRunning}
-          busy={draftStatus.phase === 'generating' || oneClickRunning}
-          canSubmit={canEditScript}
-          onClose={() => setOneDraftOpen(false)}
-          onSubmit={() => void submitOneDraft()}
-        />
-      )}
-
-      {projectArtifactsOpen && (
-        <Suspense fallback={null}>
-          <ProjectArtifactsDrawer
-            open={projectArtifactsOpen}
-            onClose={() => setProjectArtifactsOpen(false)}
-            identity={requestIdentity}
-            projectId={projectId}
-          />
-        </Suspense>
-      )}
-      {collabOpen && (
-        <Suspense fallback={null}>
-          <ProjectCollaborationPanel
-            open={collabOpen}
-            onClose={() => setCollabOpen(false)}
-            identity={requestIdentity}
-            projectId={projectId}
-            canEdit={roleReady && can(role, 'project.share')}
-            isOrgAdmin={role === 'ROLE_ADMIN' || role === 'ROLE_OWNER'}
-            personalTenant={identity?.tenantType === 'personal'}
-          />
-        </Suspense>
-      )}
-      {exportPreview && (
-        <Suspense fallback={null}>
-          <ArtifactPreviewModal
-            identity={requestIdentity}
-            artifactId={exportPreview.artifactId}
-            format={exportPreview.format}
-            onClose={() => setExportPreview(null)}
-          />
-        </Suspense>
-      )}
-      {exportOpen && realManifest && (
-        <Suspense fallback={null}>
-          <ExportDialog
-            manifest={realManifest}
-            busy={exporting}
-            error={exportError}
-            dropped={exportDropped}
-            animation={exportAnimation}
-            animationLoading={exportAnimationLoading}
-            onClose={() => {
-              setExportOpen(false);
-              setExportDropped('');
-            }}
-            onSubmit={(format, options) => void runExport(format, options)}
-          />
-        </Suspense>
-      )}
-      {compareOpen && (
-        <ScriptCompareDialog
-          data={compareData}
-          loading={compareLoading}
-          error={compareError}
-          canApply={canEditScript}
-          segmentCount={activeRealScript?.segments.length ?? 0}
-          onClose={() => setCompareOpen(false)}
-          onApply={applyScriptCompare}
-          onRetry={() => void openScriptCompare()}
-        />
-      )}
-      {shortcutsOpen && (
-        <EditorShortcutsDialog dialogRef={shortcutsDialogRef} onClose={() => setShortcutsOpen(false)} />
-      )}
+      {editorOverlays}
     </div>
   );
 }
