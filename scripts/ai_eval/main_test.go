@@ -48,3 +48,13 @@ func TestSummarizeBucketsPassRateAndP95(t *testing.T) {
 		t.Fatalf("image bucket = %+v", image)
 	}
 }
+
+func TestParseDeckFilter(t *testing.T) {
+	got := parseDeckFilter(" s113, s114 ,,")
+	if len(got) != 2 || !got["s113"] || !got["s114"] {
+		t.Fatalf("parseDeckFilter = %v", got)
+	}
+	if len(parseDeckFilter("")) != 0 {
+		t.Fatalf("empty filter should be empty map")
+	}
+}

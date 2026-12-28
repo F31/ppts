@@ -9,6 +9,9 @@
 // 未配置 LLM 供应商时跳过（exit 0），供无密钥环境/CI 占位。
 // 报告写入 testdata/ai-eval/report.json。
 //
+// 加 -decks s113,s114 -limit 20 可只抽样小跑真实模型基线；-report 可改报告路径。
+// 无模型密钥时可用 -coverage 只统计语料按页型覆盖（见 make eval-coverage）。
+//
 // 加 -dump-pairs <path> 时，顺带把每页 (原文, 成稿) 写成校验回放语料（真实模型输出，
 // 不预设对错，作为"判定基线"）：
 //
@@ -77,6 +80,9 @@ func main() {
 	dumpPairs := flag.String("dump-pairs", "",
 		"把每页 (原文, 成稿) 写成校验回放语料（记录模型输出的判定基线，不预设对错）")
 	coverageOnly := flag.Bool("coverage", false, "只统计语料按页型覆盖（不调用模型，无需密钥）")
+	limit := flag.Int("limit", 0, "最多评测页面数（0=全部），用于快速真实模型基线")
+	deckFilter := flag.String("decks", "", "只评测指定语料名（逗号分隔，如 s113,s114）")
+	reportPath := flag.String("report", filepath.Join(reportDir, "report.json"), "JSON 报告输出路径")
 	flag.Parse()
 
 	if *coverageOnly {
@@ -97,6 +103,17 @@ func main() {
 		fatal(err)
 	}
 	sort.Strings(decks)
+	filter := parseDeckFilter(*deckFilter)
+	if len(filter) > 0 {
+		kept := make([]string, 0, len(decks))
+		for _, deck := range decks {
+			name := strings.TrimSuffix(filepath.Base(deck), ".pptx")
+			if filter[name] {
+				kept = append(kept, deck)
+			}
+		}
+		decks = kept
+	}
 	if len(decks) == 0 {
 		fatal(errors.New("no corpus decks found; run go run ./scripts/gen_corpus first"))
 	}
@@ -107,6 +124,7 @@ func main() {
 	// 记的是真实模型输出的判定快照，不预设对错；对错判定由 replay 包的带 want 用例负责。
 	var rec []replay.Case
 
+	reachedLimit := false
 	for _, deckPath := range decks {
 		deck := strings.TrimSuffix(filepath.Base(deckPath), ".pptx")
 		doc, err := inspect(ctx, reader, deckPath)
@@ -114,6 +132,10 @@ func main() {
 			fatal(fmt.Errorf("%s: %w", deck, err))
 		}
 		for _, pg := range doc.Pages {
+			if *limit > 0 && rep.PagesEvaluated >= *limit {
+				reachedLimit = true
+				break
+			}
 			source := pageText(pg)
 			if strings.TrimSpace(source) == "" {
 				continue
@@ -140,6 +162,9 @@ func main() {
 			}
 			rep.PagesEvaluated++
 		}
+		if reachedLimit {
+			break
+		}
 	}
 	if rep.PagesEvaluated == 0 {
 		fatal(errors.New("no pages evaluated"))
@@ -149,14 +174,16 @@ func main() {
 	rep.P95Seconds = p95(rep.Pages)
 	rep.Buckets = summarizeBuckets(rep.Pages)
 
-	if err := os.MkdirAll(reportDir, 0o755); err != nil {
-		fatal(err)
+	if dir := filepath.Dir(*reportPath); dir != "" && dir != "." {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			fatal(err)
+		}
 	}
 	data, err := json.MarshalIndent(rep, "", "  ")
 	if err != nil {
 		fatal(err)
 	}
-	out := filepath.Join(reportDir, "report.json")
+	out := *reportPath
 	if err := os.WriteFile(out, data, 0o644); err != nil {
 		fatal(err)
 	}
@@ -378,6 +405,18 @@ func p95(pages []pageResult) float64 {
 	sort.Float64s(durations)
 	idx := int(float64(len(durations)-1) * 0.95)
 	return durations[idx]
+}
+
+// parseDeckFilter 解析 -decks 逗号分隔过滤清单（去空、忽略大小写）。
+func parseDeckFilter(raw string) map[string]bool {
+	out := map[string]bool{}
+	for _, part := range strings.Split(raw, ",") {
+		name := strings.ToLower(strings.TrimSpace(part))
+		if name != "" {
+			out[name] = true
+		}
+	}
+	return out
 }
 
 func fatal(err error) {
