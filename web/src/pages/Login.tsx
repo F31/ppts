@@ -3,6 +3,8 @@ import type { ClientIdentity } from '../api';
 import { oidcConfigured, isDevIdentityEnabled, startOIDCLogin } from '../auth';
 import { getAuthConfig, loginEmail, registerEmail, forgotPassword } from '../api';
 import { useI18n } from '../i18n';
+import { useTheme } from '../ThemeContext';
+import { Icon } from '../components/Icon';
 import { useSession } from '../session';
 import { useRoute } from '../router';
 import { describeApiError } from '../apiError';
@@ -32,6 +34,7 @@ function orgNameError(name: string): string | null {
 export function Login() {
   const { loginDev, loginLocal, loginEmail: loginEmailSession } = useSession();
   const { t, lang, toggle } = useI18n();
+  const { theme, toggle: toggleTheme } = useTheme();
   const route = useRoute();
   // 会话过期跳转回来时在顶部给出提示（/login?reason=session_expired）。
   const sessionExpired = route.query.get('reason') === 'session_expired';
@@ -216,9 +219,14 @@ export function Login() {
 
   return (
     <main className="login-page">
-      <button type="button" className="lang-toggle login-lang" onClick={toggle} title={t('shell.languageToggle')}>
-        {lang === 'zh' ? t('lang.en') : t('lang.zh')}
-      </button>
+      <div className="login-top-actions">
+        <button type="button" className="theme-toggle" onClick={toggleTheme} title={t('shell.themeToggle')} aria-label={t('shell.themeToggle')}>
+          <Icon name={theme === 'dark' ? 'sun' : 'moon'} size={16} />
+        </button>
+        <button type="button" className="lang-toggle login-lang" onClick={toggle} title={t('shell.languageToggle')}>
+          {lang === 'zh' ? t('lang.en') : t('lang.zh')}
+        </button>
+      </div>
       <aside className="login-brand">
         <span className="brand-mark">{t('shell.brand')}</span>
         <h1>{t('login.tagline')}</h1>

@@ -323,7 +323,7 @@ func probeLLM(ctx context.Context, cfg *Config) error {
 	}
 	req.Header.Set("Authorization", "Bearer "+cfg.APIKey)
 	req.Header.Set("Content-Type", "application/json")
-	client := &http.Client{Timeout: llmProbeTimeout}
+	client := newGuardedGatewayClient(llmProbeTimeout)
 	resp, err := client.Do(req)
 	if err != nil {
 		// 上游不响应时，用同一个凭据查 /v1/models 区分「配置错了」和「账户/服务出问题」。
@@ -370,10 +370,16 @@ func diagnoseLLMNoResponse(parent context.Context, cfg *Config, chatErr error) e
 			fmt.Sprintf("gateway: chat/completions did not respond: %v", chatErr)}
 	}
 	req.Header.Set("Authorization", "Bearer "+cfg.APIKey)
-	resp, err := (&http.Client{Timeout: llmCatalogTimeout}).Do(req)
+	resp, err := newGuardedGatewayClient(llmCatalogTimeout).Do(req)
 	if err != nil {
-		return &probeError{ProbeCodeNoResponse,
-			fmt.Sprintf("gateway: chat/completions did not respond (%v); /v1/models also unreachable: %v", chatErr, err)}
+		// 对话与目录接口都在传输层失败（DNS 解析失败、连接被拒/超时、TLS 握手被
+		// 重置等）：请求根本没到达上游，不能归类为「凭据与模型已通过校验」的
+		// no_response。真实故障（2026-12-21，云主机 apihub.agnes-ai.com）：DNS
+		// 被污染 + TLS SNI 重置，chat 30s 超时、/v1/models 5s 超时，旧实现返回
+		// no_response，管理面误报「凭据与模型 ID 均已通过上游校验」。
+		return &probeError{ProbeCodeUnreachable,
+			fmt.Sprintf("gateway: llm endpoint %s is unreachable (chat and /v1/models both failed at transport level): chat/completions: %v; /v1/models: %v; check upstream status, DNS, TLS/SNI and outbound network",
+				strings.TrimRight(cfg.BaseURL, "/"), chatErr, err)}
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))

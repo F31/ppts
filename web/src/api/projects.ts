@@ -29,18 +29,6 @@ export async function listArchivedProjects(identity: ClientIdentity): Promise<Ar
   return data.projects ?? [];
 }
 
-// listAllProjects 分页拉取全部未归档项目（上限 cap），供任务列表映射 projectId → 标题/版本。
-export async function listAllProjects(identity: ClientIdentity, cap = 500): Promise<Project[]> {
-  const out: Project[] = [];
-  let cursor = '';
-  do {
-    const page = await listProjectsPage(identity, { cursor, pageSize: 100 });
-    out.push(...page.projects);
-    cursor = page.nextCursor;
-  } while (cursor && out.length < cap);
-  return out;
-}
-
 // restoreProject 恢复已归档项目（需 ADMIN，与归档同级）。
 export async function restoreProject(identity: ClientIdentity, projectId: string): Promise<void> {
   await postJSON(identity, `/projects/${encodeURIComponent(projectId)}/restore`, {});

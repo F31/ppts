@@ -1,0 +1,31 @@
+.voice-props-body { display: grid; gap: 10px; }
+.voice-inline { display: block; }
+.voice-summary-strip { display: flex; align-items: center; gap: 11px; padding: 12px 13px; border-radius: 12px; background: var(--accent-tint); border: 1px solid var(--accent-border); }
+.voice-avatar { width: 36px; height: 36px; flex: none; border-radius: 50%; display: grid; place-items: center; background: var(--btn-accent-bg); color: var(--btn-accent-fg); font-size: 15px; font-weight: 700; }
+.voice-summary-text { flex: 1 1 auto; min-width: 0; display: grid; gap: 2px; }
+.voice-summary-text strong { color: var(--text-strong); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.voice-summary-text span { color: var(--text-muted); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.voice-rate-pill { flex: none; padding: 3px 8px; border-radius: 999px; background: var(--bg-surface); color: var(--text-body); font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.voice-card { margin: 0; padding: 12px 13px; border-radius: 12px; background: var(--bg-surface); border: 1px solid var(--border); box-shadow: none; display: grid; gap: 10px; }
+.voice-card-head { display: flex; align-items: center; gap: 7px; color: var(--text-muted); }
+.voice-card-head strong { color: var(--text-strong); font-size: 12.5px; font-weight: 640; }
+.voice-card-head svg { color: var(--accent); }
+.voice-grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.voice-grid-2 .field-label { min-width: 0; }
+.voice-grid-2 select { width: 100%; }
+.voice-preview { display: grid; gap: 7px; }
+.voice-preview-btn { display: inline-flex; align-items: center; gap: 6px; justify-self: start; }
+.voice-preview audio { width: 100%; height: 34px; }
+.voice-preview .narration-note { margin: 0; font-size: 11px; }
+.voice-hidden-check { padding: 2px 0; font-size: 12px; color: var(--text-body); }
+.voice-status-note { padding: 9px 11px; border-radius: 9px; background: var(--bg-surface-2); border: 1px solid var(--border-subtle); }
+.voice-status-note p { margin: 0; font-size: 11.5px; line-height: 1.55; }
+.voice-actions { display: flex; gap: 8px; flex-wrap: wrap; padding-top: 4px; }
+.voice-actions .button-primary { flex: 1 1 auto; }
+
+@media (max-width: 860px) {
+  .voice-grid-2 { grid-template-columns: minmax(0, 1fr); }
+}
+.voice-card button.button-ghost {
+  background: var(--bg-surface); color: var(--text-body); border: 1px solid var(--border); font-weight: 550; box-shadow: none;
+}

@@ -13,14 +13,13 @@
 //     这类走「动态前缀」放行，并在报告里显式列出，不静默。
 //   - **不剥离注释**：注释里写到的 key 也算「被引用」。这是宽松方向 —— 宁可漏报
 //     （死文案多留一轮），不可误报（阻塞构建会逼人绕过门禁）。
-//   - 门禁**不判断**「该删还是该留」：只报「新增孤儿」。存量保留项登记在
-//     i18n-orphans.baseline.json 里；分诊（死文案 → 删 / 未接线能力 → 留）
-//     必须人工完成，机器判不了「后端有没有对应端点」。
+//   - 零容忍孤儿：i18n-orphans.baseline.json 的 orphans 与动态前缀基线均保持为空，
+//     任何未被源码引用（且不走运行时拼接）的词条一律判 FAIL，不允许登记兜底。
 //
 // 用法：
 //   node i18n-check.mjs                     校验（退出码非 0 = 有新增孤儿或中英不对等）
 //   node i18n-check.mjs --update-baseline   分诊完成后登记当前孤儿与动态前缀
-//   （package.json 里为 npm run i18n:check；当前**未**挂进 build，沿用「先观察一轮」）
+//   （package.json 里为 npm run i18n:check，已挂进 npm run build）
 import { readFileSync, readdirSync, statSync, writeFileSync, existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join, relative } from 'node:path';
@@ -186,7 +185,7 @@ if (missingKeys.length) {
 console.log('');
 if (fails === 0) {
   console.log(
-    `OK：无新增零引用词条（存量基线 ${allowed.size} 条、当前孤儿 ${orphanAll.length} 条），` +
+    `OK：零孤儿词条（当前孤儿 ${orphanAll.length} 条，允许基线 ${allowed.size} 条），` +
       `中英键集合对等（${zhKeys.length} / ${enKeys.length}）。`
   );
 } else {

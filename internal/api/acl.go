@@ -34,7 +34,7 @@ func isTenantAdmin(ctx context.Context, members membership.Reader) bool {
 	if !ok || members == nil {
 		return false
 	}
-	role, err := members.GetRole(ctx, p.TenantID, p.UserID)
+	role, err := getRoleCached(ctx, members, p.TenantID, p.UserID)
 	return err == nil && roleRank(role) >= roleRank(membership.RoleAdmin)
 }
 

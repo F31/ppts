@@ -14,7 +14,7 @@ import (
 
 // B4-M6a：任务详情与列表的扩展信息（范围 / 受影响页 / 输入版本 / 执行步骤 / traceId）。
 //
-// 为什么走原生 HTTP 而不扩 proto：本环境 buf/protoc 不可用（见实施计划「架构约定」）。
+// 为什么走原生 HTTP 而不扩 proto：保留既有原生 HTTP 契约（proto 生成链已验证可用，新接口优先走 proto）。
 //
 // 现状核实（2026-09-16，逐文件核对，**更正实施计划旧结论「范围/阶段/受影响页服务端完全不存在」**）：
 //   - traceId：`jobs.traceparent`（migrations/0018_job_traceparent.sql）已存在，
@@ -78,20 +78,19 @@ type JobPager interface {
 }
 
 // registerJobDetailRoutes 挂载任务详情/摘要原生 HTTP 端点（B4-M6a）。
-func registerJobDetailRoutes(mux *http.ServeMux, jobs JobStore, slides jobSlideSource, auth func(http.Handler) http.Handler) {
+func registerJobDetailRoutes(mux *http.ServeMux, jobs JobStore, slides jobSlideSource, auth func(http.Handler) http.Handler, aclOpt ...projectACLCfg) {
+	acl := firstProjectACL(aclOpt)
 	mux.Handle("GET /jobs/{jid}/detail", auth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		publicJobDetail(w, r, jobs, slides)
+		publicJobDetail(w, r, jobs, slides, acl)
 	})))
 	// 列表批量取「范围/阶段/步骤计数」：单次请求替代逐任务查询，避免 N+1。
 	mux.Handle("GET /jobs/summary", auth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		publicJobsSummary(w, r, jobs)
+		publicJobsSummary(w, r, jobs, acl)
 	})))
 }
 
-// publicJobDetail 返回单个任务的扩展详情。
-// 步骤读取失败时**仍返回已拿到的 traceId/范围**，并以 stepsError 明确标注步骤不可用——
-// 部分可用好过整体失败，但绝不能让失败伪装成「没有步骤」。
-func publicJobDetail(w http.ResponseWriter, r *http.Request, jobs JobStore, slides jobSlideSource) {
+// publicJobDetail 返回单个任务的扩展详情（先校验任务所属项目的访问权）。
+func publicJobDetail(w http.ResponseWriter, r *http.Request, jobs JobStore, slides jobSlideSource, acl projectACLCfg) {
 	principal, err := requirePrincipal(r.Context())
 	if err != nil {
 		writeConnectError(w, err)
@@ -105,6 +104,12 @@ func publicJobDetail(w http.ResponseWriter, r *http.Request, jobs JobStore, slid
 	job, err := jobs.Get(r.Context(), jobID, principal.TenantID)
 	if err != nil {
 		writeConnectError(w, jobError(err))
+		return
+	}
+	if job == nil || !acl.authorizeHTTP(w, r, job.ProjectID) {
+		if job == nil {
+			writeConnectError(w, connect.NewError(connect.CodeNotFound, errors.New("job not found")))
+		}
 		return
 	}
 	fullScope := pipeline.ScopeOf(job.Kind, job.InputSnapshot)
@@ -144,10 +149,7 @@ func publicJobDetail(w http.ResponseWriter, r *http.Request, jobs JobStore, slid
 			"hasResult": st.ResultRef != "",
 		}
 		applyStepSubject(item, subjects[i])
-		// 逐页成稿（step_type=page）的 result_ref 存的是**人类可读的文本**，不是对象键：
-		//   · degraded/failed → 为什么没成稿（「第一版遗漏「数字 13」；修补调用失败」）；
-		//   · success 且非空 → "已放行但请核对"（按策略放行的概括计数，如「新增数字 4」）。
-		// 后者不能因为状态是成功就不下发：那正是最容易被当成"原文事实"的数字。
+		// 逐页成稿（step_type=page）的 result_ref 存的是**人类可读的文本**，不是对象键。
 		if st.StepType == "page" && st.ResultRef != "" {
 			item["reason"] = st.ResultRef
 			item["hasResult"] = false
@@ -171,12 +173,8 @@ func publicJobDetail(w http.ResponseWriter, r *http.Request, jobs JobStore, slid
 	writeJSON(w, http.StatusOK, body)
 }
 
-// publicJobsSummary 批量返回任务的「范围」，供任务列表的「范围」列与详情面板回退使用（B4-M6a）。
-//
-// 契约收窄（B4-M6b）：原先还返回 phase / stepTotal / stepCounts，但前端从未消费这三项
-// （阶段改由 /jobs/page 提供；步骤计数只在任务详情里展示）。留着不消费的字段，等于把一个
-// 「看起来有、实际不用」的能力摆给调用方，故一并去掉。
-func publicJobsSummary(w http.ResponseWriter, r *http.Request, jobs JobStore) {
+// publicJobsSummary 批量返回当前成员可见任务的「范围」。
+func publicJobsSummary(w http.ResponseWriter, r *http.Request, jobs JobStore, acl projectACLCfg) {
 	principal, err := requirePrincipal(r.Context())
 	if err != nil {
 		writeConnectError(w, err)
@@ -203,11 +201,12 @@ func publicJobsSummary(w http.ResponseWriter, r *http.Request, jobs JobStore) {
 		writeConnectError(w, connect.NewError(connect.CodeInternal, err))
 		return
 	}
+	list = acl.filterJobs(r.Context(), list)
 	out := make(map[string]any, len(list))
 	for _, job := range list {
 		out[job.ID] = map[string]any{"scope": scopeFor(string(job.Kind), job.InputSnapshot)}
 	}
-	// 请求但未返回的 ID（并发删除等）不补占位：前端按缺失显示「—」，不伪造范围。
+	// 请求但未返回的 ID（并发删除、无权限等）不补占位：前端按缺失显示「—」，不伪造范围。
 	writeJSON(w, http.StatusOK, map[string]any{"jobs": out})
 }
 

@@ -75,15 +75,16 @@ export function Watch({ publicId }: { publicId: string }) {
       <Link to="/explore" className="watch-back">
         ← {t('public.backToExplore')}
       </Link>
-      <div className="watch-stage">
-        {work.cover_url ? (
+      {work.cover_url && (
+        <div className="watch-stage">
           <img className="watch-cover" src={work.cover_url} alt={work.title} />
-        ) : (
-          <div className="watch-cover placeholder">{t('public.noCover')}</div>
-        )}
-      </div>
+        </div>
+      )}
       <div className="watch-info">
-        <span className="work-kind">{work.kind === 'featured' ? t('public.kindFeatured') : t('public.kindUser')}</span>
+        <div className="watch-meta-row">
+          <span className="work-kind">{work.kind === 'featured' ? t('public.kindFeatured') : t('public.kindUser')}</span>
+          {!work.cover_url && <span className="watch-no-cover-badge">{t('public.noCover')}</span>}
+        </div>
         <h1>{work.title}</h1>
         {work.summary ? <p className="watch-summary">{work.summary}</p> : null}
         {manifest ? (

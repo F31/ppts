@@ -15,6 +15,7 @@ import (
 	"github.com/F31/ppts/internal/integrations/objectstore"
 	"github.com/F31/ppts/internal/membership"
 	"github.com/F31/ppts/internal/pipeline"
+	"github.com/F31/ppts/internal/project"
 )
 
 type ExportService struct {
@@ -31,6 +32,7 @@ type ExportService struct {
 	// 走 RPC 导一次静态 mp4 就绕过了 REST 入口的限制——两条入口对同一份时间轴
 	// 给出两种"套餐"结果，是最难解释的一类不一致。
 	gate AnimationGate
+	acl  projectACLCfg
 }
 
 func NewExportService(jobs JobCreator, artifacts artifact.Store, objects objectstore.ObjectStore, members membership.Reader, recorder audit.Recorder, gate AnimationGate) *ExportService {
@@ -39,6 +41,12 @@ func NewExportService(jobs JobCreator, artifacts artifact.Store, objects objects
 		gate = deployGate{}
 	}
 	return &ExportService{jobs: jobs, artifacts: artifacts, objects: objects, parser: parser, members: members, recorder: recorder, gate: gate}
+}
+
+// WithProjectACL 注入项目级 ACL（导出与下载必须校验成员对目标项目的访问权）。
+func (s *ExportService) WithProjectACL(projects project.ProjectStore) *ExportService {
+	s.acl = projectACLCfg{projects: projects, members: s.members, recorder: s.recorder}
+	return s
 }
 
 // 导出/下载审计（P2-B2）。
@@ -82,11 +90,14 @@ func (s *ExportService) CreateExport(ctx context.Context, req *connect.Request[p
 	if projectID == "" || strings.TrimSpace(req.Msg.GetTimelineKey()) == "" {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("project_id and timeline_key are required"))
 	}
+	if _, err := s.acl.authorize(ctx, projectID); err != nil {
+		return nil, err
+	}
 	if err := ensureTenantKey(p.TenantID, req.Msg.GetTimelineKey()); err != nil {
 		return nil, err
 	}
-	// 时间轴必须属于本次导出的项目：跨项目时间轴会产出"内容来自 A、却挂在 B 名下"的成品，
-	// 成品库预览时页图/字幕与项目对不上（历史事故）。此处显式拒绝。
+	// 时间轴与页图都必须属于本次导出的项目：跨项目素材既会造成「内容来自 A、挂在 B 名下」，
+	// 也是跨项目窃取他人渲染页图的旁路。
 	if err := ensureProjectKey(p.TenantID, projectID, req.Msg.GetTimelineKey()); err != nil {
 		return nil, err
 	}
@@ -95,7 +106,7 @@ func (s *ExportService) CreateExport(ctx context.Context, req *connect.Request[p
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("page_png_keys are required for mp4 export"))
 	}
 	for _, key := range pageKeys {
-		if err := ensureTenantKey(p.TenantID, key); err != nil {
+		if err := ensureProjectKey(p.TenantID, projectID, key); err != nil {
 			return nil, err
 		}
 	}
@@ -150,6 +161,12 @@ func (s *ExportService) GetArtifact(ctx context.Context, req *connect.Request[pp
 	if err != nil {
 		return nil, artifactError(err)
 	}
+	if a == nil {
+		return nil, connect.NewError(connect.CodeNotFound, errors.New("artifact not found"))
+	}
+	if _, err := s.acl.authorize(ctx, a.ProjectID); err != nil {
+		return nil, err
+	}
 	return connect.NewResponse(toProtoArtifact(a)), nil
 }
 
@@ -169,13 +186,19 @@ func (s *ExportService) CreateDownload(ctx context.Context, req *connect.Request
 	if err != nil {
 		return nil, artifactError(err)
 	}
+	if a == nil {
+		return nil, connect.NewError(connect.CodeNotFound, errors.New("artifact not found"))
+	}
+	if _, err := s.acl.authorize(ctx, a.ProjectID); err != nil {
+		return nil, err
+	}
 	key, err := objectstore.Parse(a.ObjectKey)
 	if err != nil || key.EnsureTenant(p.TenantID) != nil {
 		return nil, connect.NewError(connect.CodeInternal, errors.New("artifact object key is invalid"))
 	}
 	url, err := s.objects.SignedURL(ctx, key, objectstore.OpRead, ttl)
 	if err != nil {
-		return nil, connect.NewError(connect.CodeInternal, err)
+		return nil, manifestSignError(err)
 	}
 	// 只记 TTL 与成品归属，签名 URL 绝不落审计（见文件头脱敏约束）。
 	recordExport(ctx, s.recorder, p.TenantID, p.UserID, "export.download", a.ID,

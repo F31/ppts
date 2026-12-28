@@ -126,7 +126,7 @@ export async function getJobsSummary(
 export type JobListSort = 'created' | 'updated' | 'phase' | 'pages';
 
 // JobListRow 是列表行：Job 的基本字段 + 阶段（来自 jobs.phase，空串=尚无步骤）。
-export type JobListRow = Job & { phase: string };
+export type JobListRow = Job & { phase: string; projectName?: string };
 
 export type JobsPageResult = {
   jobs: JobListRow[];

@@ -90,7 +90,7 @@ func (p *CosyVoiceProvider) SupportsReference() bool { return true }
 func NewCosyVoiceProvider(cfg CosyVoiceConfig) *CosyVoiceProvider {
 	client := cfg.HTTPClient
 	if client == nil {
-		client = &http.Client{Timeout: cosyVoiceTimeout}
+		client = newGuardedTTSClient(cosyVoiceTimeout)
 	}
 	if cfg.SampleRate <= 0 {
 		cfg.SampleRate = 24000

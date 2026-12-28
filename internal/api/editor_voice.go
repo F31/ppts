@@ -65,7 +65,7 @@ func editorSaveVoiceSettings(w http.ResponseWriter, r *http.Request, voiceStore 
 		return
 	}
 	var body projectVoiceSettingsPayload
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20)).Decode(&body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"code": "invalid_argument", "message": "invalid JSON body"})
 		return
 	}
@@ -201,7 +201,7 @@ func fetchTTSVoices(ctx context.Context, cfg *gateway.Config, path string) []str
 	if key := strings.TrimSpace(cfg.APIKey); key != "" {
 		req.Header.Set("Authorization", "Bearer "+key)
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := guardedExternalHTTPClient.Do(req)
 	if err != nil {
 		return nil
 	}

@@ -60,7 +60,7 @@ test('后端写分类码、类型带码、页面用码', () => {
   const handler = read('../internal/api/gateway.go');
   const providers = read('../internal/gateway/providers.go');
   const api = read('./src/api/gateway.ts');
-  const page = read('./src/GatewaySettings.tsx');
+  const page = read('./src/components/ModelGatewayManager.tsx') + '\n' + read('./src/components/modelGateway/GatewayCard.tsx');
   assert.match(handler, /resp\["probeCode"\] = gateway\.ProbeCodeOf\(probeErr\)/);
   assert.match(providers, /func ProbeCodeOf\(err error\) string/);
   assert.match(api, /probeCode\?: string/);

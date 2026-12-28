@@ -1,0 +1,31 @@
+.model-hub-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 5px;
+  padding: 5px;
+  margin-bottom: 4px;
+  border-radius: 15px;
+  background: var(--bg-sunken);
+  border: 1px solid var(--border);
+}
+.model-hub-tabs button {
+  height: 42px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border: 0;
+  border-radius: 11px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 13px;
+  font-weight: 600;
+}
+.model-hub-tabs button:hover { color: var(--text-strong); background: transparent; }
+.model-hub-tabs button.active { background: var(--bg-elevated); color: var(--text-strong); box-shadow: 0 2px 8px rgba(0, 0, 0, .08); }
+.model-hub-tabs button.active svg { color: var(--accent); }
+.model-hub-hint { margin: 0; color: var(--text-muted); font-size: 12px; }
+
+@media (max-width: 860px) {
+  .model-hub-tabs button { font-size: 12px; }
+}

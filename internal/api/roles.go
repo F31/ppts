@@ -40,7 +40,7 @@ func requireRole(ctx context.Context, reader membership.Reader, min membership.R
 	if err != nil {
 		return err
 	}
-	role, err := reader.GetRole(ctx, p.TenantID, p.UserID)
+	role, err := getRoleCached(ctx, reader, p.TenantID, p.UserID)
 	if errors.Is(err, membership.ErrNotFound) {
 		return connect.NewError(connect.CodePermissionDenied, errors.New("no role granted in tenant"))
 	}

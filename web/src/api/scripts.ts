@@ -141,28 +141,6 @@ export async function updateScript(
   });
 }
 
-// 讲稿「确认 / 锁定」的客户端封装（approveScript / lockScript / unlockScript）已移除：
-// 产品决定改为「按需编辑、不锁定」（commit 40387c6 的免确认编辑），后端
-// ScriptService/Approve、ScriptService/Lock 能力保留，但前端不再有入口，故不留死导出。
-
-// regenerateSegments 局部重生成选中分段（M2 M1 落地的 RegenerateSegments RPC）。
-// 返回 jobId；生成完成后需重新拉取讲稿。后端 NarrationService.RegenerateSegments。
-export async function regenerateSegments(
-  identity: ClientIdentity,
-  projectId: string,
-  slideId: string,
-  segmentIds: string[],
-  voiceId?: string
-): Promise<{ jobId: string }> {
-  const idempotencyKey = `regen-${projectId}-${slideId}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-  return connectJSON<{ jobId: string }>(identity, '/ppts.v1.NarrationService/RegenerateSegments', {
-    projectId,
-    slideId,
-    segmentIds,
-    voiceId: voiceId ?? ''
-  }, { 'Idempotency-Key': idempotencyKey });
-}
-
 // RewriteAction：段落工具栏"缩短/润色/衔接"对应的 LLM 改写动作，以及全页 AI 生成。
 export type RewriteAction = 'shorten' | 'polish' | 'transition' | 'ai_generated';
 

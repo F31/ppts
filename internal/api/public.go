@@ -249,7 +249,7 @@ func publicPublish(w http.ResponseWriter, r *http.Request, store public.Store, r
 		Summary        string `json:"summary"`
 		CoverObjectKey string `json:"cover_object_key"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20)).Decode(&body); err != nil {
 		http.Error(w, "invalid body", http.StatusBadRequest)
 		return
 	}
@@ -298,7 +298,7 @@ func publicFeature(w http.ResponseWriter, r *http.Request, store public.Store, m
 		Summary        string `json:"summary"`
 		CoverObjectKey string `json:"cover_object_key"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20)).Decode(&body); err != nil {
 		http.Error(w, "invalid body", http.StatusBadRequest)
 		return
 	}
@@ -345,7 +345,7 @@ func publicReview(w http.ResponseWriter, r *http.Request, store public.Store, me
 	var body struct {
 		Approve bool `json:"approve"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20)).Decode(&body); err != nil {
 		http.Error(w, "invalid body", http.StatusBadRequest)
 		return
 	}

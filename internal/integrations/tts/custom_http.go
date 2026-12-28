@@ -66,7 +66,7 @@ func NewCustomHTTPProvider(cfg CustomHTTPConfig) *CustomHTTPProvider {
 		if opts.TimeoutSeconds > 0 {
 			timeout = time.Duration(opts.TimeoutSeconds) * time.Second
 		}
-		client = &http.Client{Timeout: timeout}
+		client = newGuardedTTSClient(timeout)
 	}
 	return &CustomHTTPProvider{
 		baseURL:    strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/"),

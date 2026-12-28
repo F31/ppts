@@ -218,15 +218,16 @@ func (a *JWTAuthenticator) Authenticate(ctx context.Context, r *http.Request) (P
 	return Principal{TenantID: claims.Tid, UserID: claims.Sub}, true, nil
 }
 
-// tokenFromRequest 取令牌：优先 HttpOnly Cookie，其次 Authorization: Bearer。
+// tokenFromRequest 取令牌：显式 Authorization: Bearer 优先（API 调试/OIDC），其次 HttpOnly Cookie。
+// 避免浏览器残留 Cookie 掩盖调用方明确传入的 Bearer 身份。
 func tokenFromRequest(r *http.Request) string {
-	if c, err := r.Cookie(SessionCookieName); err == nil && strings.TrimSpace(c.Value) != "" {
-		return strings.TrimSpace(c.Value)
-	}
 	raw := strings.TrimSpace(r.Header.Get("Authorization"))
 	parts := strings.Fields(raw)
 	if len(parts) == 2 && strings.EqualFold(parts[0], "Bearer") {
 		return parts[1]
+	}
+	if c, err := r.Cookie(SessionCookieName); err == nil && strings.TrimSpace(c.Value) != "" {
+		return strings.TrimSpace(c.Value)
 	}
 	return ""
 }

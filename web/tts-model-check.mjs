@@ -21,7 +21,7 @@ const editor = readFileSync(new URL('./src/pages/ProjectEditor.tsx', import.meta
 // 试听的请求构造与样音清理已抽到 hook；断言跟随搬家，约束不变。
 const previewHook = readFileSync(new URL('./src/pages/projectEditor/useVoicePreview.ts', import.meta.url), 'utf8');
 // 语音属性抽屉也搬了家：模型/音色下拉在组件里，草稿值与保存动作在 useVoiceDraft。
-const propsDrawer = readFileSync(new URL('./src/pages/projectEditor/VoicePropsDrawer.tsx', import.meta.url), 'utf8');
+const voicePanel = readFileSync(new URL('./src/pages/projectEditor/VoiceSettingsPanel.tsx', import.meta.url), 'utf8');
 const voiceDraftHook = readFileSync(new URL('./src/pages/projectEditor/useVoiceDraft.ts', import.meta.url), 'utf8');
 
 test('试听请求键含模型：换模型后旧样音不能落到新选择上', () => {
@@ -111,7 +111,7 @@ test('语音属性抽屉：模型与音色必须绑同一份草稿值', () => {
   assert.match(editor, /draftVoice=\{voiceDraft\.draft\.voice\}/, '音色必须读同一份草稿值');
   assert.match(editor, /draftRate=\{voiceDraft\.draft\.ratePercent\}/, '语速也要跟着草稿值走');
   // 音色列表按所选模型过滤，换模型必须回落该模型的第一档，不能留着上一个模型的音色。
-  assert.match(propsDrawer, /models\.find\(\(model\) => model\.name === draftModel\)\?\.voices \?\? \[\]/);
+  assert.match(voicePanel, /models\.find\(\(model\) => model\.name === draftModel\)\?\.voices \?\? \[\]/);
   assert.match(
     voiceDraftHook,
     /model: name, voice: voiceOptions\(name\)\[0\] \?\? ''/,
@@ -125,7 +125,7 @@ test('保存失败不得关窗，草稿值要留在界面上', () => {
   assert.match(voiceDraftHook, /catch \(err\) \{[\s\S]{0,160}?return null;/, '保存异常要落到 error 并返回 null');
   // 页面必须"没拿到保存结果就提前返回"，不能无条件关窗。
   const gate = editor.indexOf('const saved = await voiceDraft.save();');
-  const close = editor.indexOf('setPropsOpen(false);', gate);
+  const close = editor.indexOf("setActiveScriptTab('script');", gate);
   const bail = editor.indexOf('if (!saved) return;', gate);
   assert.ok(gate > 0, '页面要真的调用 voiceDraft.save()');
   assert.ok(bail > gate && bail < close, '保存失败必须在关窗之前返回');

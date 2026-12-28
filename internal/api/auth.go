@@ -81,6 +81,7 @@ func AuthMiddlewareWithOptions(next http.Handler, opts AuthOptions) http.Handler
 			}
 		}
 		ctx := context.WithValue(r.Context(), principalKey{}, principal)
+		ctx = withRoleCache(ctx)
 		ctx = audit.WithClientIP(ctx, clientIP(r, opts.TrustProxy))
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})

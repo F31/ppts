@@ -54,7 +54,7 @@ func (h *ContextRuleHandler) create(w http.ResponseWriter, r *http.Request) {
 		Priority    int    `json:"priority"`
 		Enabled     bool   `json:"enabled"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20)).Decode(&req); err != nil {
 		http.Error(w, `{"code":"invalid","message":"invalid request body"}`, http.StatusBadRequest)
 		return
 	}
@@ -94,7 +94,7 @@ func (h *ContextRuleHandler) update(w http.ResponseWriter, r *http.Request) {
 		Priority    int    `json:"priority"`
 		Enabled     bool   `json:"enabled"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20)).Decode(&req); err != nil {
 		http.Error(w, `{"code":"invalid","message":"invalid request body"}`, http.StatusBadRequest)
 		return
 	}

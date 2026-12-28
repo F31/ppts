@@ -218,22 +218,22 @@ func NewHandler(projects project.ProjectStore, uploads upload.Store, scripts nar
 	})
 	path, handler := pptsv1connect.NewProjectServiceHandler(NewProjectService(projects, objects, opt.Members, opt.Audit, project.NewPgSlideNotesStore(objects)), handlerOpts...)
 	mux.Handle(path, auth(handler))
-	path, handler = pptsv1connect.NewUploadServiceHandler(NewUploadService(app.NewUploadService(uploads, projects, jobs, objects), objects, opt.Members, opt.Audit), handlerOpts...)
+	path, handler = pptsv1connect.NewUploadServiceHandler(NewUploadService(app.NewUploadService(uploads, projects, jobs, objects), objects, opt.Members, opt.Audit).WithProjectACL(projects), handlerOpts...)
 	mux.Handle(path, auth(handler))
 	// M3 ⑥：无备注页讲稿来源存储（pool 可用时启用；nil 时端点返回 feature_disabled）。
 	scriptSources := opt.ScriptSources
 	if scriptSources == nil && pool != nil {
 		scriptSources = app.NewScriptSourceStore(pool)
 	}
-	path, handler = pptsv1connect.NewScriptServiceHandler(NewScriptService(scripts, jobs, opt.Members, scriptSources), handlerOpts...)
+	path, handler = pptsv1connect.NewScriptServiceHandler(NewScriptService(scripts, jobs, opt.Members, scriptSources).WithProjectACL(projects, opt.Audit), handlerOpts...)
 	mux.Handle(path, auth(handler))
 	path, handler = pptsv1connect.NewNarrationServiceHandler(NewNarrationGenerationService(scripts, jobs, projects, objects, opt.Quota, opt.Policy, opt.Members, opt.Audit).WithVoiceSettings(opt.VoiceSettings), handlerOpts...)
 	mux.Handle(path, auth(handler))
-	path, handler = pptsv1connect.NewExportServiceHandler(NewExportService(jobs, artifacts, objects, opt.Members, opt.Audit, animationGate), handlerOpts...)
+	path, handler = pptsv1connect.NewExportServiceHandler(NewExportService(jobs, artifacts, objects, opt.Members, opt.Audit, animationGate).WithProjectACL(projects), handlerOpts...)
 	mux.Handle(path, auth(handler))
-	path, handler = pptsv1connect.NewPlaybackServiceHandler(NewPlaybackService(jobs, objects), handlerOpts...)
+	path, handler = pptsv1connect.NewPlaybackServiceHandler(NewPlaybackService(jobs, objects).WithProjectACL(projects, opt.Members, opt.Audit), handlerOpts...)
 	mux.Handle(path, auth(handler))
-	path, handler = pptsv1connect.NewJobServiceHandler(NewJobService(jobs, opt.Quota, opt.Audit, opt.Members), handlerOpts...)
+	path, handler = pptsv1connect.NewJobServiceHandler(NewJobService(jobs, opt.Quota, opt.Audit, opt.Members).WithProjectACL(projects, opt.Members, opt.Audit), handlerOpts...)
 	mux.Handle(path, auth(handler))
 	if opt.Usage != nil && opt.Policy != nil {
 		path, handler = pptsv1connect.NewTenantServiceHandler(NewTenantService(opt.Usage, opt.Policy, opt.Members, opt.Audit, opt.Lifecycle, objects, opt.Storage, opt.Archive), handlerOpts...)
@@ -331,6 +331,7 @@ func NewHandler(projects project.ProjectStore, uploads upload.Store, scripts nar
 			logger:      opt.Logger,
 		}, auth)
 	}
+	registerSessionRoutes(mux, auth, opt, pool)
 	// 单租户本地模式（SQLite profile）：暴露 /auth/config 告知前端"无需登录"，
 	// 前端据此以固定本地身份自动进入，跳过登录页。local=true 时 email_password 恒 false。
 	if opt.LocalPrincipal != nil {
@@ -353,8 +354,8 @@ func NewHandler(projects project.ProjectStore, uploads upload.Store, scripts nar
 	registerScriptRoutes(mux, scripts, opt.Members, projects, opt.Audit, opt.Gateway, auth)
 	// 成品列表路由（按项目列出产物，前端按快照聚合），供成品与版本页展示与下载（B3-M1）。
 	registerArtifactRoutes(mux, artifacts, opt.Members, projects, opt.Audit, jobs, objects, auth)
-	// 扩展产物格式导出（html_bundle，M6-1）：REST，绕过 proto enum（本机无 buf/protoc）。
-	NewBundleExportHandler(jobs, opt.Members, opt.Audit, opt.Animation, animationGate, opt.AnimationProbe, objects, opt.UsageStore).Register(mux, auth)
+	// 扩展产物格式导出（html_bundle，M6-1）：REST，绕过 proto enum（沿用既有 REST 契约）。
+	NewBundleExportHandler(jobs, opt.Members, opt.Audit, opt.Animation, animationGate, opt.AnimationProbe, objects, opt.UsageStore).WithProjectACL(projects, opt.Audit).Register(mux, auth)
 	// 核心创作编辑器辅助路由（真实渲染缩略图/预览 + 无备注页来源，B2 M2/M3）。
 	registerEditorRoutes(mux, &editorDeps{
 		jobs: jobs, objects: objects, scripts: scripts, scriptSources: scriptSources,
@@ -371,6 +372,8 @@ func NewHandler(projects project.ProjectStore, uploads upload.Store, scripts nar
 	registerVoicePreviewRoutes(mux, voicePreviewDeps{
 		gateways: opt.Gateway, provider: opt.VoicePreviewProvider, cloneResolver: cloneResolver,
 		projects: projects, members: opt.Members, recorder: opt.Audit,
+		limiter: newSharedLimiter(rateLimitBackend(pool, opt.Logger), "voice_preview", time.Hour, config.Int("PPTS_VOICE_PREVIEW_PER_HOUR", 30)),
+		usage:   opt.UsageStore, priceVersion: opt.PriceVersion,
 	}, auth)
 	// 我的音色（声音克隆）：资产 CRUD + 样本上传 + 克隆试听。
 	registerVoiceCloneRoutes(mux, voiceCloneDeps{
@@ -378,9 +381,10 @@ func NewHandler(projects project.ProjectStore, uploads upload.Store, scripts nar
 		provider: opt.VoicePreviewProvider, members: opt.Members, recorder: opt.Audit,
 	}, auth)
 	// 任务详情辅助路由（范围/受影响页/输入版本/执行步骤/traceId，B4-M6a）。
-	registerJobDetailRoutes(mux, jobs, jobDocumentLabels{projects: projects, objects: objects}, auth)
+	jobACL := projectACLCfg{projects: projects, members: opt.Members, recorder: opt.Audit}
+	registerJobDetailRoutes(mux, jobs, jobDocumentLabels{projects: projects, objects: objects}, auth, jobACL)
 	// 任务列表筛选/排序/翻页（阶段筛选 + 多键排序 + keyset 游标，B4-M6b）。
-	registerJobListRoutes(mux, jobs, auth)
+	registerJobListRoutes(mux, jobs, auth, jobACL)
 	// 成员档案富字段列表/编辑（原生 HTTP，绕过 proto，成员页展示 用户名/姓名/性别/出生年月/邮箱/电话/创建时间）。
 	registerMemberRoutes(mux, opt.Members, auth)
 	// 源版本历史只读端点（原生 HTTP，绕过 proto）：GET /projects/{pid}/revisions，供版本抽屉查看历史版本。
@@ -429,7 +433,7 @@ func NewHandler(projects project.ProjectStore, uploads upload.Store, scripts nar
 	case opt.WebFS != nil:
 		mux.Handle("/", spaFallbackHandler(opt.WebFS))
 	}
-	return mux
+	return SessionOriginGuard(mux, opt.TrustProxy)
 }
 
 // metricsTokenOK 复用 observability.MetricsTokenOK（fail-closed；未配置 token 一律拒绝）。

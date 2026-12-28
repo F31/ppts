@@ -76,7 +76,7 @@ export function ImportReportPage({ identity, projectId, revisionNo }: Props) {
   const editorHref = `/projects/${projectId}/editor${revisionNo && revisionNo > 0 ? `?rev=${revisionNo}` : ''}`;
 
   return (
-    <div className="page-stack">
+    <div className="page-stack report-page">
       <section className="page-header-row">
         <div>
           <span className="eyebrow">{t('report.eyebrow')}</span>
@@ -166,6 +166,7 @@ function ReadyView({ report, revision }: { report: ImportReport; revision: Impor
           <span className="stat-label">{t('report.statNotes')}</span>
           <span className="stat-value">{report.pagesWithNotes}</span>
           <span className="stat-note">{t('report.statNotesNote', { percent: coverage })}</span>
+          <div className="notes-coverage-bar" aria-hidden="true"><i style={{ width: `${coverage}%` }} /></div>
         </div>
         <div className="stat-card">
           <span className="stat-label">{t('report.statNoNotes')}</span>
@@ -218,6 +219,7 @@ function ReadyView({ report, revision }: { report: ImportReport; revision: Impor
           <h2>{t('report.pagesTitle')}</h2>
           <span className="stats-note">{t('report.pagesNote')}</span>
         </div>
+        <div className="table-scroll">
         <table className="data-table report-pages">
             <thead>
               <tr>
@@ -234,6 +236,7 @@ function ReadyView({ report, revision }: { report: ImportReport; revision: Impor
               ))}
             </tbody>
         </table>
+        </div>
       </section>
 
       {report.diagnostics && report.diagnostics.length > 0 && (

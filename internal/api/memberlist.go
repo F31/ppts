@@ -11,7 +11,7 @@ import (
 	"github.com/F31/ppts/internal/membership"
 )
 
-// registerMemberRoutes 挂载成员档案原生 HTTP 端点（buf/protoc 不可用，不新增 Connect RPC）：
+// registerMemberRoutes 挂载成员档案原生 HTTP 端点（历史原生 HTTP 契约保留；proto 生成链已由 scripts/proto-codegen-check.sh 验证）：
 //   - GET /members：返回租户成员富字段列表（任意成员可见，租户隔离），供成员与权限页展示；
 //   - PUT /members/{userId}：写入成员档案（admin 级，对应 member.manage 能力）。
 //   - GET/PUT /me/profile：当前用户维护自己的档案（不需要管理员权限）。
@@ -90,7 +90,7 @@ func updateMemberProfile(w http.ResponseWriter, r *http.Request, members members
 		BirthDate string `json:"birth_date"`
 		Phone     string `json:"phone"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20)).Decode(&body); err != nil {
 		writeConnectError(w, connect.NewError(connect.CodeInvalidArgument, err))
 		return
 	}
@@ -151,7 +151,7 @@ func updateMyProfile(w http.ResponseWriter, r *http.Request, members membership.
 		BirthDate string `json:"birth_date"`
 		Phone     string `json:"phone"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20)).Decode(&body); err != nil {
 		writeConnectError(w, connect.NewError(connect.CodeInvalidArgument, err))
 		return
 	}

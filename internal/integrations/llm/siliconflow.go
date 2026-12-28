@@ -57,7 +57,7 @@ func NewSiliconFlowProvider(cfg SiliconFlowConfig) (*SiliconFlowProvider, error)
 	}
 	client := cfg.Client
 	if client == nil {
-		client = &http.Client{Timeout: timeout}
+		client = newGuardedLLMClient(timeout)
 	}
 	return &SiliconFlowProvider{baseURL: base, apiKey: cfg.APIKey, model: model, visionModel: visionModel, client: client}, nil
 }

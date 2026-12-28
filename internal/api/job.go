@@ -12,6 +12,7 @@ import (
 	"github.com/F31/ppts/internal/audit"
 	"github.com/F31/ppts/internal/membership"
 	"github.com/F31/ppts/internal/pipeline"
+	"github.com/F31/ppts/internal/project"
 	"github.com/F31/ppts/internal/usage"
 )
 
@@ -42,11 +43,18 @@ type JobService struct {
 	quota   QuotaReleaser
 	audit   audit.Recorder
 	members membership.Reader
+	acl     projectACLCfg
 }
 
 // NewJobService 创建任务服务。
 func NewJobService(jobs JobStore, quota QuotaReleaser, auditor audit.Recorder, members membership.Reader) *JobService {
 	return &JobService{jobs: jobs, quota: quota, audit: auditor, members: members}
+}
+
+// WithProjectACL 注入项目级 ACL（owner/协作者/admin 旁路审计）。
+func (s *JobService) WithProjectACL(projects project.ProjectStore, members membership.Reader, recorder audit.Recorder) *JobService {
+	s.acl = projectACLCfg{projects: projects, members: members, recorder: recorder}
+	return s
 }
 
 // QuotaReleaser 是取消配音任务后释放预占额度所需的窄能力。
@@ -67,11 +75,15 @@ func (s *JobService) Get(ctx context.Context, req *connect.Request[pptsv1.GetJob
 	if err != nil {
 		return nil, jobError(err)
 	}
+	if job != nil {
+		if _, err := s.acl.authorize(ctx, job.ProjectID); err != nil {
+			return nil, err
+		}
+	}
 	return connect.NewResponse(toProtoJob(job)), nil
 }
 
-// List 返回租户任务；project_id 为空时列出该租户全部项目（任务中心全局视图），
-// 非空时仅列指定项目。租户隔离由 RLS 与 store 的 tenant_id 条件保证。
+// List 返回当前成员可见项目的任务（admin/owner 可见全租户）；project_id 非空时仅列指定项目。
 func (s *JobService) List(ctx context.Context, req *connect.Request[pptsv1.ListJobsRequest]) (*connect.Response[pptsv1.ListJobsResponse], error) {
 	p, err := requirePrincipal(ctx)
 	if err != nil {
@@ -83,7 +95,17 @@ func (s *JobService) List(ctx context.Context, req *connect.Request[pptsv1.ListJ
 	if req.Msg.GetCursor() != nil {
 		cursor = req.Msg.GetCursor().GetValue()
 	}
-	jobs, next, err := s.jobs.List(ctx, p.TenantID, projectID, state, cursor, int(req.Msg.GetPageSize()))
+	var jobs []*pipeline.Job
+	var next string
+	accessUser := s.acl.accessUser(ctx, p)
+	if lister, ok := s.jobs.(accessibleJobLister); ok {
+		jobs, next, err = lister.ListAccessible(ctx, p.TenantID, projectID, state, cursor, int(req.Msg.GetPageSize()), accessUser)
+	} else {
+		jobs, next, err = s.jobs.List(ctx, p.TenantID, projectID, state, cursor, int(req.Msg.GetPageSize()))
+		if err == nil && accessUser != "" {
+			jobs = s.acl.filterJobs(ctx, jobs)
+		}
+	}
 	if err != nil {
 		return nil, jobError(err)
 	}
@@ -109,6 +131,9 @@ func (s *JobService) Cancel(ctx context.Context, req *connect.Request[pptsv1.Can
 	jobID := strings.TrimSpace(req.Msg.GetJobId())
 	if jobID == "" {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("job_id is required"))
+	}
+	if err := authorizeJobByID(ctx, s.acl, s.jobs, jobID); err != nil {
+		return nil, err
 	}
 	job, err := s.jobs.Cancel(ctx, jobID, p.TenantID)
 	if err != nil {
@@ -151,6 +176,9 @@ func (s *JobService) WatchEvents(ctx context.Context, req *connect.Request[pptsv
 	if projectID == "" {
 		return connect.NewError(connect.CodeInvalidArgument, errors.New("project_id is required"))
 	}
+	if _, err := s.acl.authorize(ctx, projectID); err != nil {
+		return err
+	}
 	watcher, ok := s.jobs.(JobWatcher)
 	if !ok {
 		return connect.NewError(connect.CodeUnimplemented, errors.New("WatchEvents is not supported by the configured job store"))
@@ -188,6 +216,9 @@ func (s *JobService) RetryFailed(ctx context.Context, req *connect.Request[pptsv
 	jobID := strings.TrimSpace(req.Msg.GetJobId())
 	if jobID == "" {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("job_id is required"))
+	}
+	if err := authorizeJobByID(ctx, s.acl, s.jobs, jobID); err != nil {
+		return nil, err
 	}
 	job, err := s.jobs.RetryFailed(ctx, jobID, p.TenantID)
 	if err != nil {

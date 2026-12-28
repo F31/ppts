@@ -176,6 +176,8 @@ type JobFilter struct {
 	Phase string
 	Sort  string
 	Desc  bool
+	// AccessUser 非空时仅返回该用户可见项目（owner 或协作者）的任务；空串为不过滤。
+	AccessUser string
 }
 
 // JobPageRow 是任务列表页的一行：核心 Job 投影 + 列表所需的派生列（B4-M6b）。

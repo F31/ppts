@@ -9,6 +9,7 @@ import {
 } from '../api';
 import { describeApiError } from '../apiError';
 import { useI18n } from '../i18n';
+import { Icon } from '../components/Icon';
 
 type Tab = 'email' | 'sms';
 type Scope = 'tenant' | 'platform';
@@ -35,7 +36,7 @@ export function SettingsMessages({ identity }: { identity: ClientIdentity }) {
   }, [load]);
 
   return (
-    <div className="page-stack">
+    <div className="page-stack msg-page">
       <section className="page-header-row">
         <div>
           <span className="eyebrow">{t('messages.eyebrow')}</span>
@@ -43,12 +44,12 @@ export function SettingsMessages({ identity }: { identity: ClientIdentity }) {
           <small className="page-sub">{t('messages.subtitle')}</small>
         </div>
       </section>
-      <div className="tabs" role="tablist">
+      <div className="model-hub-tabs msg-tabs" role="tablist">
         <button
           type="button"
           role="tab"
           aria-selected={tab === 'email'}
-          className={`tab ${tab === 'email' ? 'selected' : ''}`}
+          className={tab === 'email' ? 'active' : ''}
           onClick={() => setTab('email')}
         >
           {t('messages.tabEmail')}
@@ -57,7 +58,7 @@ export function SettingsMessages({ identity }: { identity: ClientIdentity }) {
           type="button"
           role="tab"
           aria-selected={tab === 'sms'}
-          className={`tab ${tab === 'sms' ? 'selected' : ''}`}
+          className={tab === 'sms' ? 'active' : ''}
           onClick={() => setTab('sms')}
         >
           {t('messages.tabSms')}
@@ -159,7 +160,8 @@ function EmailChannel({
   const current = scope === 'platform' ? channels.platform_email : channels.email;
 
   return (
-    <section className="panel">
+    <section className="panel msg-card">
+      <header className="msg-card-head"><Icon name="mail" size={17} /><h2>{t('messages.tabEmail')}</h2></header>
       {isOperator && (
         <div className="field">
           <span className="field-label">{t('messages.scope')}</span>
@@ -244,25 +246,25 @@ function EmailChannel({
       {error && <p className="form-error" role="alert">{error}</p>}
       {saved && <p className="form-success" role="status">{t('messages.saved')}</p>}
       <div className="actions-row">
-        <button type="button" className="primary" disabled={saving} onClick={() => void save()}>
+        <button type="button" className="primary button-primary" disabled={saving} onClick={() => void save()}>
           {saving ? t('messages.saving') : t('messages.save')}
         </button>
       </div>
 
-      <hr className="divider" />
-      <h3>{t('messages.testTitle')}</h3>
-      <small className="field-hint">{t('messages.testHint')}</small>
-      <div className="actions-row">
-        <input value={testTo} placeholder={t('messages.testTo')} onChange={(e) => setTestTo(e.currentTarget.value)} />
-        <button type="button" disabled={testing || !testTo.trim()} onClick={() => void sendTest()}>
-          {testing ? t('messages.testing') : t('messages.test')}
-        </button>
+      <div className="msg-test-box">
+        <div className="msg-test-head"><strong>{t('messages.testTitle')}</strong><small className="field-hint">{t('messages.testHint')}</small></div>
+        <div className="actions-row msg-test-actions">
+          <input value={testTo} placeholder={t('messages.testTo')} onChange={(e) => setTestTo(e.currentTarget.value)} />
+          <button type="button" className="button-ghost" disabled={testing || !testTo.trim()} onClick={() => void sendTest()}>
+            {testing ? t('messages.testing') : t('messages.test')}
+          </button>
+        </div>
+        {testResult && (
+          <div className={`mg-test-card ${testResult.ok ? 'ok' : 'fail'}`} role="status">
+            {testResult.ok ? t('messages.testOk') : `${t('messages.testFail')}: ${testResult.error ?? ''}`}
+          </div>
+        )}
       </div>
-      {testResult && (
-        <p className={testResult.ok ? 'form-success' : 'form-error'} role="status">
-          {testResult.ok ? t('messages.testOk') : `${t('messages.testFail')}: ${testResult.error ?? ''}`}
-        </p>
-      )}
     </section>
   );
 }
@@ -314,8 +316,9 @@ function SmsChannel({
   };
 
   return (
-    <section className="panel">
-      <p className="notice">{t('messages.smsPending')}</p>
+    <section className="panel msg-card">
+      <header className="msg-card-head"><Icon name="sliders" size={17} /><h2>{t('messages.tabSms')}</h2></header>
+      <p className="notice msg-pending-note">{t('messages.smsPending')}</p>
       <label className="checkbox-row">
         <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.currentTarget.checked)} /> {t('messages.enabled')}
       </label>
@@ -355,7 +358,7 @@ function SmsChannel({
       {error && <p className="form-error" role="alert">{error}</p>}
       {saved && <p className="form-success" role="status">{t('messages.saved')}</p>}
       <div className="actions-row">
-        <button type="button" className="primary" disabled={saving} onClick={() => void save()}>
+        <button type="button" className="primary button-primary" disabled={saving} onClick={() => void save()}>
           {saving ? t('messages.saving') : t('messages.save')}
         </button>
       </div>

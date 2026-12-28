@@ -5,7 +5,7 @@ import {
   getJobDetail,
   getJobsPage,
   getJobsSummary,
-  listAllProjects,
+  getProject,
   retryFailedJob,
   watchJobEvents,
   type ClientIdentity,
@@ -149,46 +149,57 @@ export function Jobs({ identity }: { identity: ClientIdentity }) {
     void loadFirst();
   }, [loadFirst]);
 
-  // 加载项目标题映射（仅展示用；失败回退为 id 前缀，不阻塞列表）。
+  // 按需加载当前页缺失项目的详情（仅用于 currentRevision 比对）；标题直接来自行内 projectName，
+  // 不再分页拉取最多 500 个全量项目做映射。
+  const currentProjectKey = useMemo(
+    () => Array.from(new Set(currentJobs.map((j) => j.projectId))).filter(Boolean).sort().join(','),
+    [currentJobs]
+  );
+  const metaRef = useRef(projectMeta);
+  metaRef.current = projectMeta;
   useEffect(() => {
+    const missing = currentProjectKey ? currentProjectKey.split(',').filter((id) => !metaRef.current[id]) : [];
+    if (missing.length === 0) return;
     let cancelled = false;
-    listAllProjects(identity)
-      .then((list) => {
-        if (cancelled) return;
-        const map: Record<string, Project> = {};
-        for (const p of list) map[p.id] = p;
-        setProjectMeta(map);
-      })
-      .catch(() => {
-        /* 标题仅展示用，失败静默回退 */
+    void Promise.all(missing.map((id) => getProject(identity, id).then((p) => [id, p] as const).catch(() => null))).then((entries) => {
+      if (cancelled) return;
+      setProjectMeta((prev) => {
+        const next = { ...prev };
+        for (const entry of entries) {
+          if (entry) next[entry[0]] = entry[1];
+        }
+        return next;
       });
+    });
     return () => {
       cancelled = true;
     };
-  }, [identity]);
+  }, [identity, currentProjectKey]);
 
-  // 重新拉取当前已加载的所有页（保持分页位置），用于轮询与手动刷新。
-  const refreshLoaded = useCallback(async () => {
-    setError('');
-    const result: JobsPageResult[] = [];
-    let cursor: string | undefined;
-    for (let i = 0; i <= pageIndex; i++) {
-      const { data, error: loadError } = await settle(() => fetchPage(cursor));
-      if (!data) {
-        setError(describeApiError(loadError, t('jobs.loadFailed'), t));
-        return;
+  // 只重拉当前页（cursor 即上一页 nextCursor），不再按 0..pageIndex 串行重拉全部翻过的页。
+  // silent=true（后台轮询）时不弹页面错误横幅，并把错误抛给 usePolling 触发指数退避。
+  const refreshLoaded = useCallback(async (silent = false) => {
+    if (!silent) setError('');
+    const cursor = pageIndex > 0 ? pages[pageIndex - 1]?.nextCursor : undefined;
+    const { data, error: loadError } = await settle(() => fetchPage(cursor));
+    if (!data) {
+      if (silent && loadError) throw loadError;
+      setError(describeApiError(loadError, t('jobs.loadFailed'), t));
+      return;
+    }
+    setPages((prev) => {
+      if (pageIndex >= prev.length) {
+        if (pageIndex !== 0) return [data];
+        return [data];
       }
-      result.push(data);
-      cursor = data.nextCursor || undefined;
-      if (!cursor) break;
-    }
-    setPages(result);
-    setPageIndex((current) => Math.min(current, Math.max(result.length - 1, 0)));
-    if (result[0]) {
-      setPhaseCounts(result[0].phaseCounts ?? null);
-      setPhaseCountsError(result[0].phaseCountsError ? t('jobs.phaseCountsFailed') : '');
-    }
-  }, [fetchPage, pageIndex, t]);
+      const next = prev.slice();
+      next[pageIndex] = data;
+      return next;
+    });
+    if (pageIndex >= pages.length && pageIndex !== 0) setPageIndex(0);
+    setPhaseCounts(data.phaseCounts ?? null);
+    setPhaseCountsError(data.phaseCountsError ? t('jobs.phaseCountsFailed') : '');
+  }, [fetchPage, pageIndex, pages, t]);
 
   // 批量取当前页任务的范围（单次请求，避免逐任务查询）。
   const loadExtras = useCallback(async () => {
@@ -228,58 +239,54 @@ export function Jobs({ identity }: { identity: ClientIdentity }) {
 
   // 每 5 秒轮询活跃任务（后台压低频率由文档说明，这里统一 5s）。WatchEvents 流优先，此为断线兜底。
   // 统一轮询 hook：页面隐藏时暂停、失败指数退避；无活跃任务（enabled=false）时不持有定时器。
-  const hasActiveJobs = allJobs.some((job) => activeStates.includes(job.state));
-  usePolling(() => void refreshLoaded(), { intervalMs: 5000, enabled: hasActiveJobs });
+  const hasActiveJobs = currentJobs.some((job) => activeStates.includes(job.state));
+  // 直接返回 refreshLoaded 的 Promise 以让 usePolling 捕获失败并退避；后台轮询静默失败不刷错误横幅。
+  usePolling(() => refreshLoaded(true), { intervalMs: 5000, enabled: hasActiveJobs && !live });
 
-  // 接入 WatchEvents 服务端流：按项目维度开流，逐条合并更新；任一项目流失败则按 seq 续接重连（最多 3 次），
-  // 仍失败则彻底回退到上面的 5s 轮询（断线回退轮询）。无活跃任务时不持有流。
-  // watchKey 仅随「项目集合」变化（与任务数据无关），避免每次流式更新都重开流。
-  const watchKey = useMemo(
-    () => Array.from(new Set(allJobs.map((j) => j.projectId))).filter(Boolean).sort().join(','),
-    [allJobs]
-  );
+  // 实时流收敛：仅当「当前页有活跃任务且只属于 1 个项目」时持有 1 条流（杜绝按项目开 N 条流占满
+  // HTTP/1.1 的 6 条浏览器连接）。多项目页/无活跃任务时直接用 5s 轮询（流健康时轮询暂停）。
+  const watchKey = useMemo(() => {
+    if (!hasActiveJobs) return '';
+    const pids = Array.from(new Set(currentJobs.map((j) => j.projectId))).filter(Boolean);
+    return pids.length === 1 ? pids[0] : '';
+  }, [currentJobs, hasActiveJobs]);
   useEffect(() => {
-    const pids = watchKey ? watchKey.split(',') : [];
-    if (pids.length === 0) {
+    const pid = watchKey;
+    if (!pid) {
       setLive(false);
       return;
     }
-    const controllers: AbortController[] = [];
-    const lastSeq: Record<string, number> = {};
-    for (const pid of pids) {
-      const ac = new AbortController();
-      controllers.push(ac);
-      const open = (afterSeq: number, attempt: number) => {
-        if (ac.signal.aborted) return;
-        watchJobEvents(
-          identity,
-          pid,
-          afterSeq,
-          {
-            onEvent: (ev: JobEventMessage) => {
-              lastSeq[pid] = ev.seq;
-              setLive(true);
-              applyJobUpdate(ev.job);
-            },
-            onError: (err: unknown) => {
-              if (ac.signal.aborted) return;
-              const code = (err as { code?: string }).code;
-              if (code === 'unimplemented') return; // 后端不支持 → 永久回退轮询
-              if (attempt >= 3) {
-                setLive(false);
-                return;
-              }
-              const delay = Math.min(1000 * 2 ** attempt, 8000);
-              window.setTimeout(() => open(lastSeq[pid] ?? afterSeq, attempt + 1), delay);
-            }
+    const ac = new AbortController();
+    let retryTimer: number | undefined;
+    let lastSeq = 0;
+    const open = (afterSeq: number, attempt: number) => {
+      if (ac.signal.aborted) return;
+      watchJobEvents(
+        identity,
+        pid,
+        afterSeq,
+        {
+          onEvent: (ev: JobEventMessage) => {
+            lastSeq = ev.seq;
+            setLive(true);
+            applyJobUpdate(ev.job);
           },
-          ac.signal
-        );
-      };
-      open(0, 0);
-    }
+          onError: (err: unknown) => {
+            if (ac.signal.aborted) return;
+            setLive(false); // 流断开后立即恢复轮询兜底
+            const code = (err as { code?: string }).code;
+            if (code === 'unimplemented' || attempt >= 3) return;
+            const delay = Math.min(1000 * 2 ** attempt, 8000);
+            retryTimer = window.setTimeout(() => open(lastSeq, attempt + 1), delay);
+          }
+        },
+        ac.signal
+      );
+    };
+    open(0, 0);
     return () => {
-      controllers.forEach((c) => c.abort());
+      if (retryTimer !== undefined) window.clearTimeout(retryTimer);
+      ac.abort();
       setLive(false);
     };
   }, [identity, watchKey, applyJobUpdate]);
@@ -413,7 +420,7 @@ export function Jobs({ identity }: { identity: ClientIdentity }) {
           </small>
         </div>
         <div className="page-actions">
-          <button type="button" className="button-primary" onClick={() => void refreshLoaded()}>
+          <button type="button" className="button-ghost" onClick={() => void refreshLoaded()}>
             {t('common.refresh')}
           </button>
         </div>
@@ -509,6 +516,7 @@ export function Jobs({ identity }: { identity: ClientIdentity }) {
         ) : currentJobs.length === 0 ? (
           <p className="empty-state">{jobsEmptyText(t, phaseFilter)}</p>
         ) : (
+          <div className="table-scroll">
           <table className="data-table">
             <thead>
               <tr>
@@ -536,7 +544,7 @@ export function Jobs({ identity }: { identity: ClientIdentity }) {
                         return (
                           <>
                             <Link to={to} className="cell-project" title={job.projectId}>
-                              {meta?.title ?? job.projectId.slice(0, 12)}
+                              {meta?.title ?? job.projectName ?? job.projectId.slice(0, 12)}
                             </Link>
                             <small className="cell-sub block-sub">
                               {revNo > 0 ? `v${revNo}` : t('common.none')}
@@ -595,6 +603,7 @@ export function Jobs({ identity }: { identity: ClientIdentity }) {
               })}
             </tbody>
           </table>
+          </div>
         )}
       </section>
     </div>

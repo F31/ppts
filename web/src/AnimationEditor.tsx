@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import './animationInline.css';
 
 import {
   AnimationConflictError,
@@ -63,7 +64,6 @@ import {
   revokeSource,
   sourceGroups
 } from './animationPrefill';
-import { useDialogA11y } from './a11y';
 import { useI18n } from './i18n';
 import { usePolling } from './hooks/usePolling';
 import { AnimationTrackTimeline } from './AnimationTrackTimeline';
@@ -89,10 +89,8 @@ export function AnimationEditor({
   timelineKey,
   canEdit,
   trackEditor,
-  /** 预览结果上报给编辑页主舞台。父组件持有场景，抽屉收起后画面还在。 */
-  onPreview,
-  onClose,
-  inline = false
+  /** 预览结果上报给编辑页主舞台。父组件持有场景，切走 Tab 后画面还在。 */
+  onPreview
 }: {
   identity: ClientIdentity;
   projectId: string;
@@ -106,13 +104,8 @@ export function AnimationEditor({
   /** 元素级轨道编辑是否开通（capabilities.trackEditor）。未开通时只显示一句说明。 */
   trackEditor: boolean;
   onPreview: (preview: AnimationStagePreview | null) => void;
-  onClose: () => void;
-  /** 作为讲稿栏「动效」Tab 内嵌展示：不套模态、不抢焦点；用 Tab 切换离开即可。 */
-  inline?: boolean;
 }) {
   const { t } = useI18n();
-  // 模态抽屉：Esc 关闭、焦点收在抽屉内。Tab 内嵌时保留 Esc，但不抢焦点/不设 aria-modal。
-  const dialogRef = useDialogA11y<HTMLElement>(onClose, !inline);
   const scope = useMemo<AnimationScope>(
     () => ({ projectId, slideId, sourceRevisionNo, language }),
     [projectId, slideId, sourceRevisionNo, language]
@@ -628,12 +621,8 @@ export function AnimationEditor({
 
   return (
     <aside
-      className={inline ? 'properties-drawer animation-drawer inline' : 'properties-drawer animation-drawer'}
-      role={inline ? undefined : 'dialog'}
-      aria-modal={inline ? undefined : true}
+      className="properties-drawer animation-drawer animation-inline inline"
       aria-label={t('editor.animationTitle')}
-      ref={inline ? undefined : dialogRef}
-      onClick={inline ? undefined : (event) => event.stopPropagation()}
     >
       <header>
         <div>
@@ -641,11 +630,6 @@ export function AnimationEditor({
           <h2>{t('editor.animationTitle')}</h2>
           {slideTitle && <p className="animation-slide">{slideTitle}</p>}
         </div>
-        {!inline && (
-          <button type="button" className="dialog-close-icon" onClick={onClose} aria-label={t('common.close')} title={t('common.close')}>
-            ×
-          </button>
-        )}
       </header>
 
       {loading && <p className="narration-note">{t('editor.animationLoading')}</p>}

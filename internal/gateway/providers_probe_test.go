@@ -165,7 +165,27 @@ func TestProbeLLMTimeoutWithRejectedCatalogReportsCredentials(t *testing.T) {
 	assertKeyNotLeaked(t, err)
 }
 
-func TestProbeLLMCatalogUnreachableKeepsNoResponse(t *testing.T) {
+// 真实故障（2026-12-21，云主机）：apihub.agnes-ai.com 的 DNS 被污染到不可达 IP，
+// 直连 Cloudflare 真实 IP 也在 TLS ClientHello 后被 reset，chat 与 /v1/models 都
+// 超时。旧实现把这种情况也归为 no_response，前端显示「凭据与模型 ID 均已通过
+// 上游校验」，与事实相反。传输层双失败必须报 service_unreachable。
+func TestProbeLLMTransportFailureReportsUnreachable(t *testing.T) {
+	fastProbeTimeouts(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	deadURL := srv.URL
+	srv.Close()
+
+	_, err := Probe(context.Background(), probeConfig(deadURL, "agnes-2.5-flash"))
+	if got := ProbeCodeOf(err); got != string(ProbeCodeUnreachable) {
+		t.Fatalf("分类码 = %q, want %q (err=%v)", got, ProbeCodeUnreachable, err)
+	}
+	if !strings.Contains(err.Error(), "unreachable") || !strings.Contains(err.Error(), deadURL) {
+		t.Fatalf("应指出端点不可达并给出实际地址: %v", err)
+	}
+	assertKeyNotLeaked(t, err)
+}
+
+func TestProbeLLMCatalogUpstreamFailureKeepsUpstreamCode(t *testing.T) {
 	_, err := runProbe(t, probeBehavior{
 		chatHang: true, modelsStatus: 502, modelsBody: `bad gateway`,
 	}, "agnes-2.5-flash")

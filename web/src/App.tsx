@@ -1,39 +1,41 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { getAuthConfig, listMembers, logoutSession, type ClientIdentity } from './api';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { getAuthConfig, getAuthSession, listMembers, logoutSession, type ClientIdentity } from './api';
 import { AppShell } from './AppShell';
 import { clearAllIdentity, completeOIDCCallback, storedAccessToken, storedDevIdentity, storedLocalIdentity, saveLocalIdentity, saveDevIdentity, storedIdentity, saveIdentity } from './auth';
 import { navigate, useRoute } from './router';
 import { setSessionExpiredHandler } from './core';
 import { Home } from './pages/Home';
-import { Jobs } from './pages/Jobs';
 import { Login } from './pages/Login';
 import { AccountRecovery } from './pages/AccountRecovery';
-import { Admin } from './pages/Admin';
-import { Library } from './pages/Library';
-import { ImportReportPage } from './pages/ImportReport';
-import { ProjectEditor } from './pages/ProjectEditor';
-import { Projects } from './pages/Projects';
-import { SettingsAudit } from './pages/SettingsAudit';
-import { SettingsDictionary } from './pages/SettingsDictionary';
-import { SettingsContextRules } from './pages/SettingsContextRules';
-import { SettingsMembers } from './pages/SettingsMembers';
-import { SettingsTags } from './pages/SettingsTags';
-import { SettingsModels } from './pages/SettingsModels';
-import { SettingsVoiceClones } from './pages/SettingsVoiceClones';
-import { SettingsMessages } from './pages/SettingsMessages';
-import { SettingsUsage } from './pages/SettingsUsage';
-import { SessionContext, type Session } from './session';
+import { SessionContext, useSession, type Session, type SessionLimits } from './session';
 import { useI18n } from './i18n';
 import type { Role } from './types';
 import { NoPermissionNotice, PermissionBoundary, RolePendingNotice } from './components/PermissionBoundary';
 import type { Capability } from './permissions';
 import { PublicShell } from './PublicShell';
-import { Explore } from './pages/Explore';
-import { Watch } from './pages/Watch';
-import { SharedWatch } from './pages/SharedWatch';
-import { PublicAdmin } from './pages/PublicAdmin';
 import { describeApiError } from './apiError';
 import { localIdentityFromConfig, logoutOutcome, type LocalIdentity } from './localAuth';
+
+// 路由级分包：非首屏控制台页与公开页按需加载，首屏只拉外壳与首页/登录。
+const Jobs = lazy(() => import('./pages/Jobs').then((m) => ({ default: m.Jobs })));
+const Admin = lazy(() => import('./pages/Admin').then((m) => ({ default: m.Admin })));
+const Library = lazy(() => import('./pages/Library').then((m) => ({ default: m.Library })));
+const ImportReportPage = lazy(() => import('./pages/ImportReport').then((m) => ({ default: m.ImportReportPage })));
+const ProjectEditor = lazy(() => import('./pages/ProjectEditor').then((m) => ({ default: m.ProjectEditor })));
+const Projects = lazy(() => import('./pages/Projects').then((m) => ({ default: m.Projects })));
+const SettingsAudit = lazy(() => import('./pages/SettingsAudit').then((m) => ({ default: m.SettingsAudit })));
+const SettingsDictionary = lazy(() => import('./pages/SettingsDictionary').then((m) => ({ default: m.SettingsDictionary })));
+const SettingsContextRules = lazy(() => import('./pages/SettingsContextRules').then((m) => ({ default: m.SettingsContextRules })));
+const SettingsMembers = lazy(() => import('./pages/SettingsMembers').then((m) => ({ default: m.SettingsMembers })));
+const SettingsTags = lazy(() => import('./pages/SettingsTags').then((m) => ({ default: m.SettingsTags })));
+const SettingsModels = lazy(() => import('./pages/SettingsModels').then((m) => ({ default: m.SettingsModels })));
+const SettingsVoiceClones = lazy(() => import('./pages/SettingsVoiceClones').then((m) => ({ default: m.SettingsVoiceClones })));
+const SettingsMessages = lazy(() => import('./pages/SettingsMessages').then((m) => ({ default: m.SettingsMessages })));
+const SettingsUsage = lazy(() => import('./pages/SettingsUsage').then((m) => ({ default: m.SettingsUsage })));
+const Explore = lazy(() => import('./pages/Explore').then((m) => ({ default: m.Explore })));
+const Watch = lazy(() => import('./pages/Watch').then((m) => ({ default: m.Watch })));
+const SharedWatch = lazy(() => import('./pages/SharedWatch').then((m) => ({ default: m.SharedWatch })));
+const PublicAdmin = lazy(() => import('./pages/PublicAdmin').then((m) => ({ default: m.PublicAdmin })));
 
 function AppContent() {
   const route = useRoute();
@@ -58,6 +60,7 @@ function AppContent() {
   const [oidcDone, setOidcDone] = useState(false);
   // localAuthDone：本地模式探测是否完成（避免探测期间闪现登录页）。
   const [localAuthDone, setLocalAuthDone] = useState(false);
+  const [sessionProfile, setSessionProfile] = useState<{ role?: Role; capabilities?: string[]; limits?: SessionLimits; features?: Record<string, boolean> } | null>(null);
   // localIdentity：服务端声明的本地固定身份。非空即「本实例没有账号体系」，
   // 此时不存在可完成的登出（见 localAuth.ts）。
   const [localIdentity, setLocalIdentity] = useState<LocalIdentity | null>(null);
@@ -143,6 +146,48 @@ function AppContent() {
     return () => setSessionExpiredHandler(null);
   }, []);
 
+  // 会话恢复后从服务端核实权威角色、operator、能力与 limits（而非只信 localStorage 自报字段）。
+  // 同时拉取一次 maxUploadBytes 等限制供导入/导出组件使用。
+  useEffect(() => {
+    if (!identity) {
+      setSessionProfile(null);
+      return;
+    }
+    let cancelled = false;
+    getAuthSession()
+      .then((info) => {
+        if (cancelled) return;
+        setSessionProfile({
+          role: info.role,
+          capabilities: info.capabilities,
+          limits: {
+            maxUploadBytes: info.limits?.max_upload_bytes || 100 * 1024 * 1024,
+            maxParsePages: info.limits?.max_parse_pages || 100,
+            supportedFormats: info.limits?.supported_formats || []
+          },
+          features: info.features
+        });
+        setIdentity((prev) => prev ? {
+          ...prev,
+          tenantId: info.tenant_id || prev.tenantId,
+          userId: info.user_id || prev.userId,
+          tenantName: info.tenant_name || prev.tenantName,
+          tenantType: info.tenant_type || prev.tenantType,
+          account: info.account || prev.account,
+          emailVerified: info.email_verified,
+          operator: info.operator
+        } : prev);
+      })
+      .catch(() => {
+        // /auth/session 未提供或网络失败：保留原有 listMembers 角色回退链路。
+      });
+    return () => {
+      cancelled = true;
+    };
+    // 只随身份主键变化拉取，避免因 operator 等字段回填导致 identity 引用变化而循环。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [identity?.tenantId, identity?.userId, identity?.accessToken, Boolean(localIdentity)]);
+
   const loginDev = useCallback((next: ClientIdentity) => {
     saveDevIdentity({ tenantId: next.tenantId, userId: next.userId });
     setIdentity({ tenantId: next.tenantId, userId: next.userId, accessToken: undefined });
@@ -191,8 +236,12 @@ function AppContent() {
   }, [t, localIdentity]);
 
   const session: Session = useMemo(
-    () => ({ identity, local: Boolean(localIdentity), loginDev, loginLocal, loginOIDC, loginEmail, logout }),
-    [identity, localIdentity, loginDev, loginLocal, loginOIDC, loginEmail, logout]
+    () => ({
+      identity, local: Boolean(localIdentity), loginDev, loginLocal, loginOIDC, loginEmail, logout,
+      serverRole: sessionProfile?.role, capabilities: sessionProfile?.capabilities,
+      limits: sessionProfile?.limits, features: sessionProfile?.features
+    }),
+    [identity, localIdentity, loginDev, loginLocal, loginOIDC, loginEmail, logout, sessionProfile]
   );
 
   // 未完成 OIDC 回调 / 本地模式探测判定前不闪登录页（深链接登录 A05）。
@@ -257,6 +306,7 @@ function AppContent() {
 
 function AuthenticatedApp({ identity, parts, query }: { identity: ClientIdentity; parts: string[]; query: URLSearchParams }) {
   const { t } = useI18n();
+  const { serverRole, capabilities: grantedCaps } = useSession();
   const [role, setRole] = useState<Role | undefined>(undefined);
   // B4-M1：角色是否已解析完成。未完成时不渲染越权路由的"无权"占位（避免闪现），
   // 也不提前暴露管理菜单，保证菜单与后端一致（A22）。
@@ -270,6 +320,12 @@ function AuthenticatedApp({ identity, parts, query }: { identity: ClientIdentity
   // members 未配置时服务端返回 Unimplemented → role 保持 undefined，此时服务端 requireRole 放行，
   // 前端同样不隐藏（见 permissions.ts can()）。
   useEffect(() => {
+    if (serverRole) {
+      setRole(serverRole);
+      setRoleError('');
+      setRoleReady(true);
+      return;
+    }
     let cancelled = false;
     setRoleError('');
     setRoleReady(false);
@@ -291,7 +347,7 @@ function AuthenticatedApp({ identity, parts, query }: { identity: ClientIdentity
     return () => {
       cancelled = true;
     };
-  }, [identity, t, roleReloadKey]);
+  }, [identity, t, roleReloadKey, serverRole]);
 
   const section = parts[0] ?? 'home';
 
@@ -301,6 +357,7 @@ function AuthenticatedApp({ identity, parts, query }: { identity: ClientIdentity
     <PermissionBoundary
       role={role}
       need={need}
+      granted={grantedCaps}
       ready={roleReady}
       pendingFallback={<RolePendingNotice />}
       fallback={<NoPermissionNotice />}
@@ -393,7 +450,9 @@ function AuthenticatedApp({ identity, parts, query }: { identity: ClientIdentity
           <button type="button" onClick={() => setRoleReloadKey((key) => key + 1)}>{t('common.retry')}</button>
         </div>
       )}
-      {content}
+      <Suspense fallback={<div className="route-suspense-fallback" role="status">{t('common.loading')}</div>}>
+        {content}
+      </Suspense>
     </AppShell>
   );
 }
@@ -411,6 +470,7 @@ function isPublicRoute(parts: string[]): boolean {
 }
 
 function PublicApp({ parts }: { parts: string[] }) {
+  const { t } = useI18n();
   const section = parts[0] ?? 'explore';
   let content: React.ReactNode;
   if (section === 'watch' && parts[1]) {
@@ -420,7 +480,13 @@ function PublicApp({ parts }: { parts: string[] }) {
   } else {
     content = <Explore />;
   }
-  return <PublicShell>{content}</PublicShell>;
+  return (
+    <PublicShell>
+      <Suspense fallback={<div className="route-suspense-fallback" role="status">{t('common.loading')}</div>}>
+        {content}
+      </Suspense>
+    </PublicShell>
+  );
 }
 
 export function App() {

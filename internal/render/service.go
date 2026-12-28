@@ -161,6 +161,8 @@ type Health struct {
 // ServiceConfig 是渲染服务配置。
 type ServiceConfig struct {
 	Backend Backend
+	// Token 非空时要求 /v1/* 端点携带 Bearer 认证（/healthz 除外）。
+	Token string
 	// WorkDir 是唯一允许写文件的根目录。
 	WorkDir string
 	// AssetDir 是底图的只读根目录（空 = 不接受带底图的计划，保持旧行为）。
@@ -429,15 +431,16 @@ func (s *Service) dropAttempt(hash string) {
 
 // Handler 返回 HTTP 路由。路径与 §8.2 一致，额外提供 /healthz。
 func (s *Service) Handler() http.Handler {
+	protected := http.NewServeMux()
+	protected.HandleFunc("/v1/render", s.handleSubmit)
+	protected.HandleFunc("/v1/render/", s.handleJob)
+	// 未配置子集器时不注册：404 让调用方明确「这个部署没有这个能力」。
+	if s.cfg.FontSubsetter != nil {
+		protected.HandleFunc("/v1/fonts/subset", s.handleFontSubset)
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", s.handleHealth)
-	mux.HandleFunc("/v1/render", s.handleSubmit)
-	mux.HandleFunc("/v1/render/", s.handleJob)
-	// 未配置子集器时不注册：404 让调用方明确「这个部署没有这个能力」，
-	// 比注册一个永远 503 的端点更好判断——后者会被当成临时故障重试。
-	if s.cfg.FontSubsetter != nil {
-		mux.HandleFunc("/v1/fonts/subset", s.handleFontSubset)
-	}
+	mux.Handle("/v1/", withRendererTokenAuth(s.cfg.Token, protected))
 	return mux
 }
 

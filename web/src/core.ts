@@ -215,21 +215,18 @@ function serialiseBody(body: unknown): BodyInit | undefined {
   return JSON.stringify(body);
 }
 
-// requestRaw 发出请求并返回原始 Response（不做状态检查、不读 body）。
-//
-// 用途：调用方需要自己消费流（上传进度、SSE 逐条事件）。普通 CRUD 请用 requestJSON。
+// 响应超时清理句柄：JSON 请求在读完整 body 后才清理超时定时器，避免「headers 一到就关掉超时，
+// 慢响应体永远挂着」的假超时；流式请求（timeoutMs=0）没有定时器。
+const bodyCleanupMap = new WeakMap<Response, () => void>();
+
 export async function requestRaw(opts: RequestOptions): Promise<Response> {
   const { method, url, headers, body, signal, maxAttempts } = opts;
   const timeoutMs = opts.timeoutMs === undefined ? DEFAULT_TIMEOUT_MS : opts.timeoutMs;
   const attemptCap = maxAttempts ?? (retryableMethod(method) ? MAX_ATTEMPTS : 1);
   let lastError: unknown;
-  // httpError 承载「HTTP 状态码层面的最终失败」。必须把它带出循环再抛——
-  // 若在 try 内部 throw，会被紧随其后的 catch 当成网络异常再走一遍重试判据，
-  // 于是 404/401 这类明确不可重试的响应被打满 maxAttempts 次（实测就是这么错的）。
   let httpError: ConnectError | undefined;
 
   for (let attempt = 1; attempt <= attemptCap; attempt++) {
-    // 调用方已经放弃：立刻停止，不重试。
     if (signal?.aborted) throw signal.reason ?? new DOMException('aborted', 'AbortError');
 
     const combo = combinedSignal(signal, timeoutMs);
@@ -241,12 +238,10 @@ export async function requestRaw(opts: RequestOptions): Promise<Response> {
         credentials: 'same-origin',
         signal: combo.signal
       });
-      // 拿到 Response 就意味着这一跳完成，超时定时器不再需要：流式消费可能持续很久，
-      // 若定时器还在，长连接会在 timeoutMs 那一刻被硬生生掐断。
-      combo.done();
-
       if (!response.ok) {
+        // 非 2xx 也要先读完错误体，bodyCleanup 在读完（或解析失败）时清理。
         const err = await connectErrorFrom(response, opts.label ?? `${method} ${url}`);
+        combo.done();
         if (shouldRetryNext({ method, attempt, maxAttempts: attemptCap }) && retryableStatus(response.status)) {
           lastError = err;
           await sleep(backoffMs(attempt - 1));
@@ -255,12 +250,13 @@ export async function requestRaw(opts: RequestOptions): Promise<Response> {
         httpError = err;
         break;
       }
+      if (timeoutMs > 0) bodyCleanupMap.set(response, combo.done);
+      else combo.done();
       return response;
     } catch (error) {
       combo.done();
       lastError = error;
       if (abortLike(error)) throw error;
-      // 网络层失败（Failed to fetch）：只有幂等方法重试。
       if (shouldRetryNext({ method, attempt, maxAttempts: attemptCap })) {
         await sleep(backoffMs(attempt - 1));
         continue;
@@ -272,20 +268,25 @@ export async function requestRaw(opts: RequestOptions): Promise<Response> {
   throw lastError;
 }
 
-// requestJSON 发出请求并把成功响应解析为 JSON（P2-C1 主入口）。
-//
-// 空体返回 undefined 而不是抛错：PATCH/DELETE 端点普遍返回 204 或空 200，
-// 若照搬 response.json() 会让"成功但没有返回体"被 JSON.parse 读成失败（历史缺陷）。
-// 注意这与"该返回 JSON 却返回空"在 HTTP 层无法区分：服务端返回 2xx 即为成功语义，
-// 需要区分的端点应自行改用 requestRaw 检查。
 export async function requestJSON<T>(opts: RequestOptions): Promise<T> {
   const response = await requestRaw(opts);
-  const text = await response.text();
-  if (!text) return undefined as T;
-  return JSON.parse(text) as T;
+  try {
+    const text = await response.text();
+    if (!text) return undefined as T;
+    return JSON.parse(text) as T;
+  } finally {
+    bodyCleanupMap.get(response)?.();
+    bodyCleanupMap.delete(response);
+  }
 }
 
-// requestVoid 用于不关心响应体的端点（登出、删除等）。成功即 Returns。
 export async function requestVoid(opts: RequestOptions): Promise<void> {
-  await requestRaw(opts);
+  const response = await requestRaw(opts);
+  try {
+    // 读掉响应体以释放底层连接并保持超时覆盖到 body 结束。
+    await response.text();
+  } finally {
+    bodyCleanupMap.get(response)?.();
+    bodyCleanupMap.delete(response);
+  }
 }

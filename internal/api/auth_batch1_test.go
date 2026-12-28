@@ -86,20 +86,20 @@ func TestSharedLimiterWindow(t *testing.T) {
 }
 
 func TestFailureGuard(t *testing.T) {
-	g := newFailureGuard(3, time.Minute)
-	for i := 0; i < 2; i++ {
-		g.fail("acct")
+	// 共享后端上的登录失败计数：前 3 次失败仍在窗口阈值内，第 4 次拒绝；成功登录清零恢复。
+	g := newSharedLimiter(newMemoryBackend(), "auth.login_fail", time.Minute, 3)
+	ctx := context.Background()
+	for i := 0; i < 3; i++ {
+		if !g.allow(ctx, "acct") {
+			t.Fatalf("attempt %d should still be within threshold", i+1)
+		}
 	}
-	if g.locked("acct") {
-		t.Fatal("should not lock before threshold")
+	if g.allow(ctx, "acct") {
+		t.Fatal("should reject once failures exceed limit")
 	}
-	g.fail("acct")
-	if !g.locked("acct") {
-		t.Fatal("should lock at threshold")
-	}
-	g.reset("acct")
-	if g.locked("acct") {
-		t.Fatal("reset should clear lock")
+	resetSharedLimiter(ctx, g, "acct")
+	if !g.allow(ctx, "acct") {
+		t.Fatal("reset should clear failure counter")
 	}
 }
 

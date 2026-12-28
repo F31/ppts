@@ -20,13 +20,14 @@ import (
 // SKIP LOCKED 领取 + 原子租约/fencing + 事务外执行 + fencing 条件提交。
 // 所有数据访问在租户上下文（app.tenant_id，事务局部）内执行，受 RLS 约束。
 type PGStore struct {
-	pool *pgxpool.Pool
+	pool     *pgxpool.Pool
+	ownsPool bool
 }
 
 // 编译断言：PG 实现必须与端口同步（SQLite 侧在 sqlite.go 已有）。
 var _ Store = (*PGStore)(nil)
 
-// NewPGStore 创建连接池并 ping。
+// NewPGStore 创建独立连接池并 ping（池由本 Store 拥有，Close 时释放）。
 func NewPGStore(ctx context.Context, dsn string) (*PGStore, error) {
 	pool, err := pgxpool.New(ctx, dsn)
 	if err != nil {
@@ -36,11 +37,20 @@ func NewPGStore(ctx context.Context, dsn string) (*PGStore, error) {
 		pool.Close()
 		return nil, err
 	}
-	return &PGStore{pool: pool}, nil
+	return &PGStore{pool: pool, ownsPool: true}, nil
 }
 
-// Close 释放连接池。
-func (s *PGStore) Close() { s.pool.Close() }
+// NewPGStoreWithPool 复用外部共享连接池（池由调用方拥有和关闭，避免同进程建双池翻倍连接数）。
+func NewPGStoreWithPool(pool *pgxpool.Pool) *PGStore {
+	return &PGStore{pool: pool, ownsPool: false}
+}
+
+// Close 仅在池由本 Store 拥有时释放连接池。
+func (s *PGStore) Close() {
+	if s.ownsPool && s.pool != nil {
+		s.pool.Close()
+	}
+}
 
 // （列清单 jobSelectColumns 由 columns.go 的 jobColumns 表生成；PG 侧不含自己的副本。）
 
@@ -528,6 +538,15 @@ func (s *PGStore) RetryFailed(ctx context.Context, id, tenantID string) (*Job, e
 
 // List 按项目与状态游标分页（created_at 倒序）；cursor 为空取首页。
 func (s *PGStore) List(ctx context.Context, tenantID, projectID, state, cursor string, pageSize int) ([]*Job, string, error) {
+	return s.list(ctx, tenantID, projectID, state, cursor, pageSize, "")
+}
+
+// ListAccessible 按项目 ACL（accessUser 为 owner 或协作者）过滤任务列表。
+func (s *PGStore) ListAccessible(ctx context.Context, tenantID, projectID, state, cursor string, pageSize int, accessUser string) ([]*Job, string, error) {
+	return s.list(ctx, tenantID, projectID, state, cursor, pageSize, accessUser)
+}
+
+func (s *PGStore) list(ctx context.Context, tenantID, projectID, state, cursor string, pageSize int, accessUser string) ([]*Job, string, error) {
 	if pageSize <= 0 || pageSize > 100 {
 		pageSize = 50
 	}
@@ -540,8 +559,6 @@ func (s *PGStore) List(ctx context.Context, tenantID, projectID, state, cursor s
 			args = append(args, projectID)
 			where += " AND project_id=$" + strconv.Itoa(len(args))
 		}
-		args = append(args, pageSize+1)
-		limit := "$" + strconv.Itoa(len(args))
 		if state != "" {
 			args = append(args, state)
 			where += " AND state=$" + strconv.Itoa(len(args))
@@ -562,6 +579,9 @@ func (s *PGStore) List(ctx context.Context, tenantID, projectID, state, cursor s
 			idPH := "$" + strconv.Itoa(len(args))
 			where += " AND (created_at < " + tsPH + " OR (created_at = " + tsPH + " AND id < " + idPH + "::uuid))"
 		}
+		where, args = jobAccessWherePG(where, args, accessUser)
+		args = append(args, pageSize+1)
+		limit := "$" + strconv.Itoa(len(args))
 		rows, err := tx.Query(ctx,
 			"SELECT "+jobSelectColumns+" FROM jobs WHERE "+where+" ORDER BY created_at DESC, id DESC LIMIT "+limit, args...)
 		if err != nil {
@@ -813,6 +833,7 @@ func (s *PGStore) ListPage(ctx context.Context, tenantID string, f JobFilter, cu
 			// 行值比较 (sortExpr, id) </> (key, id)：两侧类型必须显式转换。
 			where += fmt.Sprintf(" AND (%s, id) %s (%s::%s, %s::uuid)", sortExpr, cmp, keyPH, sortCast, idPH)
 		}
+		where, args = jobAccessWherePG(where, args, f.AccessUser)
 		args = append(args, pageSize+1)
 		limitPH := "$" + strconv.Itoa(len(args))
 		rows, err := tx.Query(ctx,
@@ -849,6 +870,11 @@ func (s *PGStore) ListPage(ctx context.Context, tenantID string, f JobFilter, cu
 // PhaseCounts 返回各阶段的任务数（可按项目过滤），供列表的阶段筛选项给出可选值与计数。
 // 尚无任何步骤的任务阶段为空串，以空串为键返回，由调用方决定如何展示（不在此处伪造成某个阶段）。
 func (s *PGStore) PhaseCounts(ctx context.Context, tenantID, projectID string) (map[string]int, error) {
+	return s.PhaseCountsAccessible(ctx, tenantID, projectID, "")
+}
+
+// PhaseCountsAccessible 按项目 ACL 过滤后的任务阶段计数。
+func (s *PGStore) PhaseCountsAccessible(ctx context.Context, tenantID, projectID, accessUser string) (map[string]int, error) {
 	out := map[string]int{}
 	err := tenant.Run(ctx, s.pool, tenantID, func(ctx context.Context, tx pgx.Tx) error {
 		args := []any{tenantID}
@@ -857,6 +883,7 @@ func (s *PGStore) PhaseCounts(ctx context.Context, tenantID, projectID string) (
 			args = append(args, projectID)
 			where += " AND project_id=$" + strconv.Itoa(len(args))
 		}
+		where, args = jobAccessWherePG(where, args, accessUser)
 		rows, err := tx.Query(ctx, `SELECT phase, count(*) FROM jobs WHERE `+where+` GROUP BY phase`, args...)
 		if err != nil {
 			return err

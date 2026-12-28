@@ -1,0 +1,116 @@
+/* 逐页动效抽屉（tasks 3.2）：与配音设置同一个抽屉形态，内容按"风格 / 强度 / 逐条要点"分层。 */
+.animation-drawer { width: 460px; }
+.animation-slide { margin: 2px 0 0; color: var(--text-muted); font-size: 12.5px; }
+.animation-block { display: grid; gap: 8px; }
+.animation-advanced > summary { cursor: pointer; }
+.animation-presets { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.animation-preset { display: grid; gap: 4px; text-align: left; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border); background: var(--bg-elevated); color: var(--text-body); cursor: pointer; }
+.animation-preset strong { color: var(--text-strong); font-size: 13px; }
+.animation-preset span { color: var(--text-muted); font-size: 11.5px; line-height: 1.35; }
+.animation-preset.active { border-color: rgba(103, 232, 249, .6); box-shadow: inset 0 0 0 1px rgba(103, 232, 249, .35); }
+.animation-preset:disabled { opacity: .55; cursor: not-allowed; }
+.animation-intensity { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 4px 8px; font-size: 12px; color: var(--text-muted); }
+.animation-entrance { display: flex; align-items: flex-start; gap: 8px; font-size: 13px; color: var(--text); }
+.animation-entrance input { margin-top: 3px; }
+.animation-intensity strong { color: var(--text-strong); font-variant-numeric: tabular-nums; }
+.animation-intensity input { grid-column: 1 / -1; }
+.animation-block-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.animation-summary { color: var(--text-muted); font-size: 12px; }
+.animation-tracks { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.animation-track { display: grid; grid-template-columns: minmax(0, 1fr) 150px; gap: 8px; align-items: center; }
+.animation-track-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-body); font-size: 12.5px; }
+.animation-track select { height: 30px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg-elevated); color: var(--text-strong); font-size: 12px; }
+.animation-conflict { display: grid; gap: 8px; padding: 10px 12px; border-radius: 10px; border: 1px solid rgba(255, 184, 120, .45); background: rgba(255, 184, 120, .08); color: var(--text-body); }
+.animation-conflict strong { color: #ffd9a8; font-size: 13px; }
+.animation-actions { align-items: center; flex-wrap: wrap; }
+.animation-status { color: var(--text-muted); font-size: 12px; }
+.animation-status.dirty { color: #ffd9a8; }
+.animation-preview { display: grid; gap: 6px; }
+.animation-preview video { width: 100%; border-radius: 10px; background: #05080f; border: 1px solid var(--border); }
+/* 失败区要能容纳「重试 + 可展开详情」：此前只有一行红字，用户手里没有任何可反馈的信息。 */
+.animation-preview-error { display: grid; gap: 8px; }
+.animation-preview-error p { margin: 0; }
+.animation-preview-error .draft-actions { align-items: center; }
+.animation-preview-error details { font-size: 12px; color: var(--text-muted); }
+.animation-preview-error details code { display: block; margin-top: 6px; padding: 6px 8px; border-radius: 8px; background: var(--bg-elevated); word-break: break-all; white-space: pre-wrap; }
+
+/* 讲稿绑定预填：入口按钮 + 复核面板（tasks 4.1–4.3）。
+   面板自身带底色与边框，是为了让「这批是机器猜的」在视觉上就与上面的常规列表分开——
+   低置信时整块换成警示色，而不是只加一个小图标（图标签容易被当成装饰忽略掉）。 */
+.animation-prefill-action { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+/* 模型结果就绪但草案已被改过：给一条明确的「要不要采用」，而不是静默替换。 */
+.animation-prefill-deferred { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+.animation-prefill-deferred .form-hint { margin: 0; }
+.animation-prefill { padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border); background: var(--bg-elevated); }
+.animation-prefill.low-confidence { border-color: rgba(252, 211, 77, .45); background: rgba(252, 211, 77, .07); }
+.prefill-warn { margin: 0; color: #fcd34d; font-size: 12px; line-height: 1.5; }
+.prefill-sources { display: flex; flex-wrap: wrap; gap: 6px; }
+.prefill-source { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; border-radius: 999px; border: 1px solid var(--border); background: var(--bg-input); color: var(--text-body); font-size: 12px; cursor: pointer; }
+.prefill-source.active { border-color: var(--accent-border); background: var(--accent-soft); color: var(--text-strong); }
+.prefill-source-count { color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.prefill-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+.prefill-row { display: grid; grid-template-columns: 34px minmax(0, 1fr) auto; gap: 8px; align-items: center; padding: 5px 0; border-top: 1px solid var(--border-subtle); }
+.prefill-row:first-child { border-top: 0; }
+.prefill-score { text-align: right; font-variant-numeric: tabular-nums; font-size: 11.5px; color: var(--text-body); }
+.prefill-score.none { color: var(--text-faint); }
+.prefill-main { display: grid; gap: 1px; min-width: 0; }
+.prefill-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-strong); font-size: 12.5px; }
+.prefill-meta { color: var(--text-muted); font-size: 11.5px; }
+.prefill-revoke { height: 24px; padding: 0 8px; font-size: 11.5px; white-space: nowrap; }
+.prefill-actions { display: grid; gap: 6px; }
+
+/* 元素级轨道时间轴（M4 第 3 段）。行 = [元素名 | 轨道]，轨道内色块按页时长定位。
+   色块左/上/下用 inset 而不是固定高度：行高变了不用同步改数字。 */
+.track-history-actions { display: flex; gap: 6px; }
+.track-history-actions button { height: 26px; padding: 0 10px; font-size: 12px; }
+.track-timeline { display: grid; gap: 6px; }
+.track-timeline-ruler { display: grid; grid-template-columns: 88px minmax(0, 1fr); gap: 8px; color: var(--text-muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+/* 刻度与轨道左对齐：第一列留空（与元素名同宽），第二列两端贴边。 */
+.track-timeline-scale { display: flex; justify-content: space-between; }
+.track-timeline-row { display: grid; grid-template-columns: 88px minmax(0, 1fr); gap: 8px; align-items: center; }
+.track-timeline-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-body); font-size: 12.5px; }
+.track-timeline-lane { position: relative; height: 26px; border-radius: 6px; border: 1px solid var(--border-subtle); background: var(--bg-input); overflow: hidden; }
+.track-clip { position: absolute; top: 3px; bottom: 3px; min-width: 6px; border-radius: 4px; border: 1px solid var(--accent-border); background: var(--accent-soft); cursor: grab; touch-action: none; }
+.track-clip.derived { border-style: dashed; }
+.track-clip.dragging { cursor: grabbing; background: var(--accent-tint); }
+.track-clip:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.track-clip[aria-disabled="true"] { opacity: .55; cursor: default; }
+.track-clip-handle { position: absolute; top: 0; bottom: 0; right: 0; width: 8px; cursor: ew-resize; background: linear-gradient(90deg, transparent, rgba(103, 232, 249, .35)); }
+.track-clip[aria-disabled="true"] .track-clip-handle { cursor: default; }
+.track-clip-continue { position: absolute; right: 2px; top: 50%; transform: translateY(-50%); width: 16px; height: 16px; padding: 0; border: 1px solid var(--accent-border); border-radius: 4px; background: var(--surface, #fff); color: var(--text-muted); font-size: 11px; line-height: 1; cursor: pointer; opacity: .45; }
+.track-clip-continue.on { opacity: 1; background: var(--accent); color: var(--accent-contrast, #fff); border-color: var(--accent); }
+.track-clip-continue:hover { opacity: 1; }
+.track-clip.continues { background: var(--accent-tint, var(--accent-soft)); border-style: dashed; }
+
+/* 原 modern.css 的同名覆盖规则（紧跟基础块之后，保持原级联顺序）。 */
+.animation-preset { background: var(--bg-surface-2); color: var(--text-body); border-color: var(--border); border-radius: 11px; }
+.animation-preset strong, .track-timeline-label, .animation-track-label { color: var(--text-strong); }
+.animation-preset span, .animation-slide, .animation-summary, .animation-status { color: var(--text-muted); }
+.animation-preset.active { border-color: var(--accent); background: var(--accent-tint); box-shadow: 0 0 0 2px var(--accent-soft); }
+.track-timeline-lane { background: var(--bg-surface-2); border-color: var(--border); }
+.track-clip { background: var(--accent-soft); border-color: var(--accent-border); }
+
+/* 原有 animationInline.css 作用域规则（保持在最后，与原全局加载顺序一致）。 */
+.properties-drawer.animation-inline { width: auto; max-width: none; max-height: none; border: 0; background: transparent; box-shadow: none; padding: 0 0 14px; gap: 10px; }
+.animation-inline > header { padding: 2px 2px 8px; border-bottom: 1px solid var(--border-subtle); margin-bottom: 2px; }
+.animation-inline > header h2 { font-size: 14px; }
+.animation-inline .animation-slide { color: var(--text-muted); font-size: 11.5px; margin: 3px 0 0; }
+.animation-inline .animation-block { background: var(--bg-surface); border: 1px solid var(--border); border-radius: 12px; padding: 12px 13px; margin: 0; box-shadow: none; }
+.animation-inline .animation-presets { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 9px; }
+.animation-inline .animation-preset { display: grid; gap: 4px; align-content: start; text-align: left; min-height: 74px; padding: 10px 11px; border-radius: 10px; border: 1px solid var(--border); background: var(--bg-surface-2); color: var(--text-body); }
+.animation-inline .animation-preset strong { color: var(--text-strong); font-size: 12.5px; }
+.animation-inline .animation-preset span { font-size: 11px; line-height: 1.45; color: var(--text-muted); }
+.animation-inline .animation-preset.active, .animation-inline .animation-preset[aria-checked="true"] { border-color: var(--accent-border); background: var(--accent-tint); box-shadow: inset 0 0 0 1px var(--accent); }
+.animation-inline .animation-entrance { display: flex; align-items: center; gap: 8px; margin: 7px 0; font-size: 12.5px; color: var(--text-body); }
+.animation-inline .prefill-source { border: 1px solid var(--border); background: var(--bg-surface-2); color: var(--text-muted); border-radius: 999px; padding: 4px 10px; font-size: 11px; }
+.animation-inline .prefill-source.active { background: var(--accent-soft); color: var(--accent-text); border-color: var(--accent-border); font-weight: 600; }
+.animation-inline .prefill-row, .animation-inline .animation-track { border-radius: 9px; background: var(--bg-surface-2); border: 1px solid var(--border-subtle); padding: 8px 9px; }
+.animation-inline .prefill-score { color: var(--accent-text); background: var(--accent-soft); }
+.animation-inline details.animation-advanced summary { cursor: pointer; color: var(--text-body); font-weight: 600; }
+
+@media (max-width: 860px) {
+  .animation-inline .animation-presets { grid-template-columns: minmax(0, 1fr); }
+}
+.animation-inline button.button-ghost {
+  background: var(--bg-surface); color: var(--text-body); border: 1px solid var(--border); font-weight: 550; box-shadow: none;
+}

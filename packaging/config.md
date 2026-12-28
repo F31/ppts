@@ -16,24 +16,29 @@
 |---|---|---|---|---|
 | `PPTS_DATABASE_URL` | string | `（空）` | `postgres://ppts_app:CHANGE_ME@127.0.0.1:5432/ppts?sslmode=disable` | postgres 为连接串（须为非 owner 的受限账号）；sqlite 为文件路径。sqlite 且留空时用 ~/.ppts/ppts.db。 |
 | `PPTS_DB_DRIVER` | string | `（空）` | （空） | sqlite 或 postgres。留空时按连接串推断：postgres:// 走 postgres，其余走 sqlite。 |
+| `PPTS_DB_MAX_CONNS` | int | `20` | `20` | 主 PostgreSQL 连接池最大连接数（业务与任务共享同一池）。按副本数与 PG max_connections 统筹配置。 |
+| `PPTS_DB_MIN_CONNS` | int | `2` | `2` | 主 PostgreSQL 连接池最小空闲连接数。 |
 | `PPTS_MIGRATE_DATABASE_URL` | string | `（空）` | （空） | 迁移用超级用户连接串。留空则回退 PPTS_DATABASE_URL。 |
 | `PPTS_SCHEDULER_DATABASE_URL` | string | `（空）` | `postgres://ppts_scheduler:CHANGE_ME@127.0.0.1:5432/ppts?sslmode=disable` | worker 跨租户领取任务的调度账号。留空则用应用账号；单租户 sqlite 不需要。 |
 | `PPTS_TENANT_ID` | string | `（空）` | （空） | worker 只处理这一个租户。留空且为 postgres 时跨租户领取。 |
 | `PPTS_HTTP_ADDR` | string | `:8080` | `:8080` | API 监听地址。 |
 | `PPTS_WEB_ROOT` | string | `（空）` | （空） | 前端静态目录。留空则使用二进制内嵌的 web/dist。 |
 | `PPTS_BYOS_AES_KEY_BASE64` | string | `（空）` | （空） | 租户自带存储凭据的 AES 密钥。留空时模型网关密钥也可兼作此用途。 |
+| `PPTS_ENVELOPE_MAX_BYTES` | int64 | `268435456` | `268435456` | 对象信封加解密单次内存缓冲上限（字节，默认 256 MiB），超出直接报错以防全量读入内存 OOM。 |
 | `PPTS_OBJECT_ALLOW_DELETE` | bool | `false` | `false` | 挂载对象 DELETE 路由。当前没有签发方产出删除令牌，默认关闭。 |
 | `PPTS_OBJECT_BACKEND` | string | `local` | `local` | local、s3，或租户策略里的 byos:<credential_id>。 |
 | `PPTS_OBJECT_ENCRYPTION_KEY_BASE64` | string | `（空）` | （空） | 对象信封加密密钥（32 字节 base64）。留空则不加密。启用后该租户不能走预签名直读。 |
-| `PPTS_OBJECT_ROOT` | string | `（空）` | `/var/lib/ppts/objects` | 本地对象存储根目录。local 后端必填，否则没有存储后端、进程起不来。 |
-| `PPTS_OBJECT_SECRET` | string | `（空）` | `CHANGE_ME` | 本地签名链接密钥，32 字节 base64。install.sh 会换成随机值。换密钥会使已签发链接失效。 |
+| `PPTS_OBJECT_ROOT` | string | `（空）` | `/var/lib/ppts/objects` | 本地对象存储根目录。留空时默认使用 ./var/ppts-objects。 |
+| `PPTS_OBJECT_SECRET` | string | `（空）` | （空） | 本地签名链接密钥（不少于 16 字符，拒绝 CHANGE_ME）。install.sh 会生成随机值；留空时首次启动自动生成 32 字节随机密钥并持久化到对象根目录 .ppts-signing-secret。换密钥会使已签发链接失效。 |
 | `PPTS_S3_ACCESS_KEY` | string | `（空）` | （空） | S3 访问密钥。 |
 | `PPTS_S3_BUCKET` | string | `（空）` | （空） | S3 桶名。 |
 | `PPTS_S3_ENDPOINT` | string | `（空）` | （空） | S3 兼容端点。留空则不注册 s3 后端。 |
 | `PPTS_S3_REGION` | string | `（空）` | （空） | S3 区域。 |
 | `PPTS_S3_SECRET_KEY` | string | `（空）` | （空） | S3 秘密密钥。 |
 | `PPTS_S3_USE_SSL` | bool | `false` | `false` | 访问 S3 端点时使用 TLS。写错的值会拒绝启动，而不是静默改成明文。 |
+| `PPTS_AUTH_ALLOW_HOST_BASE_URL` | bool | `false` | `false` | 仅本地开发：允许邮件链接按请求 Host 推导。默认关闭以防密码重置链接 Host 头污染。 |
 | `PPTS_AUTH_DEV_HEADERS` | bool | `false` | `false` | 接受未签名的 X-PPTS-Tenant-ID / X-PPTS-User-ID。只用于本机开发。 |
+| `PPTS_AUTH_DEV_LOG_LINKS` | bool | `false` | `false` | 仅本地开发：未配置邮件发送器时把含 token 的验证/重置链接写入日志。生产严禁开启。 |
 | `PPTS_AUTH_REGISTER_PER_HOUR` | int | `60` | `60` | 单 IP 每小时注册请求上限，含失败请求。非正数退回 60。 |
 | `PPTS_COOKIE_SECURE` | bool | `false` | `false` | 强制会话 Cookie 带 Secure。HTTPS 且代理未传协议头时打开。 |
 | `PPTS_JWT_SECRET` | string | `（空）` | `CHANGE_ME` | 邮箱登录的 JWT 签名密钥。与 OIDC 都没配、且没开开发头时，服务拒绝启动。 |
@@ -50,7 +55,7 @@
 | `PPTS_REQUIRE_EMAIL_VERIFIED` | bool | `false` | `false` | 未验证邮箱的账号禁止登录。默认只在登录后提示验证。 |
 | `PPTS_TRUST_PROXY` | bool | `false` | `false` | 信任 X-Forwarded-For / X-Forwarded-Proto。只在受控反向代理后开启。 |
 | `PPTS_MAIL_BACKEND` | string | `（空）` | （空） | smtp、log 或 disabled。留空时：配了 SMTP_HOST 用 smtp，否则不发信。 |
-| `PPTS_PUBLIC_BASE_URL` | string | `（空）` | （空） | 邮件里验证链接的公网基址，如 https://app.example.com。留空则按请求推导。 |
+| `PPTS_PUBLIC_BASE_URL` | string | `（空）` | （空） | 邮件里验证/重置链接的公网基址，如 https://app.example.com。为防止 Host 头污染默认不按请求 Host 推导：配置邮件发送器时必填（否则拒绝发信）；本地开发可显式设 PPTS_AUTH_ALLOW_HOST_BASE_URL=true 回退。 |
 | `PPTS_SMTP_FROM` | string | `（空）` | （空） | 发件人。留空则回退 SMTP 用户名。 |
 | `PPTS_SMTP_HOST` | string | `（空）` | （空） | SMTP 主机。smtp 后端必填。 |
 | `PPTS_SMTP_PASSWORD` | string | `（空）` | （空） | SMTP 密码。 |
@@ -58,6 +63,8 @@
 | `PPTS_SMTP_TLS` | string | `starttls` | `starttls` | starttls、tls 或 none。 |
 | `PPTS_SMTP_USER` | string | `（空）` | （空） | SMTP 用户名。 |
 | `PPTS_CSP_CONNECT_EXTRA` | string | `（空）` | （空） | CSP connect-src 的额外来源，空格分隔。 |
+| `PPTS_GATEWAY_ALLOW_LOOPBACK` | bool | `true` | `true` | 模型网关/custom_http 出站请求是否允许访问本机回环地址（本机 CosyVoice/ASR 需要；SaaS 多租户可设为 false）。 |
+| `PPTS_GATEWAY_ALLOW_PRIVATE` | bool | `true` | `true` | 模型网关/custom_http 出站请求是否允许访问 RFC1918/ULA 私网地址（自托管局域网模型默认开启；云元数据与链路本地地址始终封禁）。 |
 | `PPTS_HSTS` | bool | `false` | `false` | 发送 Strict-Transport-Security。只在 TLS 终止之后打开。 |
 | `PPTS_SECURITY_HEADERS` | bool | `true` | `true` | 安全响应头总开关。排障可临时关闭。 |
 | `PPTS_DEFAULT_GEN_SECONDS_LIMIT` | float | `600` | `600` | 新租户默认免费配音秒数。0 不发放，负数不限量。 |
@@ -66,6 +73,7 @@
 | `PPTS_MAX_UPLOAD_BYTES` | int64 | `104857600` | `104857600` | 上传与解析共用的文件上限，缺省 100 MiB。大于此值的文件前端会拒绝，解析也会拒绝。调大后浏览器里的 100 MB 提示仍是前端常量，需要一并改。 |
 | `PPTS_PARSE_MAX_ENTRIES` | int | `20000` | `20000` | 单个 PPTX 包内 ZIP 条目数上限（含目录条目），显式传给 go-pptx 资源预算。非正数退回 20000。 |
 | `PPTS_PRICE_BOOK` | string | `（空）` | （空） | 定价表 JSON。留空使用内置占位价。非法 JSON 拒绝加载定价。 |
+| `PPTS_VOICE_PREVIEW_PER_HOUR` | int | `30` | `30` | 单用户每小时音色试听限流上限（试听会真实调用 TTS 计费，并同时占用生成秒数配额）。 |
 | `PPTS_DEBUG_VARS_PUBLIC` | bool | `false` | `false` | 允许匿名读 /debug/vars。该端点会带出启动命令行，只用于本机。 |
 | `PPTS_METRICS_TENANT_LABELS` | bool | `false` | `false` | 指标是否带租户标签。默认关，避免高基数。 |
 | `PPTS_METRICS_TOKEN` | string | `（空）` | （空） | /metrics 与 /debug/vars 的 Bearer。留空则一律拒绝，不会匿名暴露指标。 |
@@ -120,6 +128,7 @@
 | `PPTS_PDFINFO_BIN` | string | `（空）` | （空） | pdfinfo 路径。留空则在 PATH 里找。 |
 | `PPTS_PDFTOPPPM_BIN` | string | `（空）` | （空） | pdftoppm 路径。留空则在 PATH 里找。 |
 | `PPTS_RENDERER_SCRIPT` | string | `（空）` | （空） | renderer/render.mjs 的路径。 |
+| `PPTS_RENDERER_TOKEN` | string | `（空）` | （空） | 渲染服务 /v1/* 接口的 Bearer 令牌（renderer 与 server/worker 共用同一值）。设置后渲染接口必须带该令牌。 |
 | `PPTS_RENDER_WORK_ROOT` | string | `（空）` | （空） | 渲染临时目录。Windows 上经 WSL 调用 soffice 时必须在 /mnt/<盘符> 下。 |
 | `PPTS_SOFFICE_BIN` | string | `（空）` | （空） | LibreOffice soffice 路径。留空则在 PATH 里找。 |
 | `PPTS_SUBTITLE_FONT_NAME` | string | `（空）` | （空） | 字幕字体名。留空用内置字体。 |

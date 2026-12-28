@@ -14,7 +14,6 @@ import (
 	"io"
 	"mime"
 	"mime/multipart"
-	"net"
 	"net/http"
 	"net/textproto"
 	"path/filepath"
@@ -103,20 +102,8 @@ func NewOpenAICompatible(cfg Config) (*Provider, error) {
 		if timeout <= 0 {
 			timeout = 45 * time.Second
 		}
-		// 每次识别用独立连接，不复用空闲长连接：上游偶发断连或网络切换时，
-		// 复用陈旧连接会让整次请求卡到超时，影响参考文本自动填写。
-		client = &http.Client{
-			Timeout: timeout,
-			Transport: &http.Transport{
-				Proxy: http.ProxyFromEnvironment,
-				DialContext: (&net.Dialer{
-					Timeout:   10 * time.Second,
-					KeepAlive: 30 * time.Second,
-				}).DialContext,
-				TLSHandshakeTimeout: 8 * time.Second,
-				DisableKeepAlives:   true,
-			},
-		}
+		// 每次识别用独立连接，不复用空闲长连接；出站经 httpguard 校验目标 IP 与重定向。
+		client = newGuardedASRClient(timeout)
 	}
 	return &Provider{baseURL: base, apiKey: key, model: model, client: client, options: opts}, nil
 }

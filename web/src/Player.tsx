@@ -1,7 +1,9 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Icon } from './components/Icon';
+import './protoPlayer.css';
 import { useI18n } from './i18n';
 import type { PlaybackManifest, PlaybackResource, Timeline } from './types';
-import { progress, slideAt, spokenCharAt, splitLines, subtitleAt, usecToClock } from './playerClock';
+import { formatShortClock, progress, slideAt, spokenCharAt, splitLines, subtitleAt } from './playerClock';
 import {
   clampSyncOffset,
   clearDraftOffset,
@@ -22,6 +24,8 @@ type PlayerProps = {
 };
 
 const SPEEDS = [0.5, 1, 1.25, 1.5, 2];
+
+
 
 type AudioSegment = { startUs: number; endUs: number; url: string };
 
@@ -63,6 +67,10 @@ export function Player({ manifest, activeSlideId, activeSlideIndex = -1, activeI
   const [fullscreen, setFullscreen] = useState(false);
   const [controlsVisible, setControlsVisible] = useState(true);
   const [subtitlesEnabled, setSubtitlesEnabled] = useState(true);
+  const [transcriptOpen, setTranscriptOpen] = useState(true);
+  const [transcriptAutoScroll, setTranscriptAutoScroll] = useState(true);
+  const transcriptListRef = useRef<HTMLDivElement | null>(null);
+  const syncPopRef = useRef<HTMLDetailsElement | null>(null);
   // 手动同步偏移（毫秒，正=高亮延后）。
   // 成品预览（manifest 带固化 displayOffsetMs）只读固化值；编辑器实时预览用 localStorage 草稿，
   // 导出时由页面把草稿读出并固化进成品。两种场景都由 syncOffset.ts 统一解析（三处口径一致）。
@@ -185,29 +193,50 @@ export function Player({ manifest, activeSlideId, activeSlideIndex = -1, activeI
     }
     const seg = audioSegments[idx];
     const indexChanged = currentIndexRef.current !== idx;
+    let cleanupSeek: (() => void) | undefined;
     if (indexChanged) {
+      // 切源前先暂停并等待 loadedmetadata 再落偏移：旧资源残留的 readyState 会导致 currentTime 被异步加载清零。
+      audio.pause();
       audio.src = seg.url;
       currentIndexRef.current = idx;
       audio.playbackRate = speed;
-    }
-    if (indexChanged || seekingRef.current) {
+      seekingRef.current = true;
       const offsetUs = Math.max(0, positionUs - seg.startUs);
-      const applyOffset = () => {
+      let settled = false;
+      const timer = window.setTimeout(applyOffset, 1500);
+      const audioNode: HTMLAudioElement = audio;
+      function applyOffset() {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timer);
+        audioNode.removeEventListener('loadedmetadata', applyOffset);
         try {
-          audio.currentTime = offsetUs / 1e6;
+          audioNode.currentTime = offsetUs / 1e6;
         } catch {
           /* 元数据未就绪时忽略 */
         }
         seekingRef.current = false;
+      }
+      audioNode.addEventListener('loadedmetadata', applyOffset);
+      cleanupSeek = () => {
+        window.clearTimeout(timer);
+        audioNode.removeEventListener('loadedmetadata', applyOffset);
       };
-      if (audio.readyState >= 1) applyOffset();
-      else audio.addEventListener('loadedmetadata', applyOffset, { once: true });
+    } else if (seekingRef.current) {
+      const offsetUs = Math.max(0, positionUs - seg.startUs);
+      try {
+        audio.currentTime = offsetUs / 1e6;
+      } catch {
+        /* 元数据未就绪时忽略 */
+      }
+      seekingRef.current = false;
     }
     if (playing) {
       void audio.play().catch(() => {});
     } else {
       audio.pause();
     }
+    return cleanupSeek;
   }, [positionUs, playing, hasAudio, audioSegments, speed]);
 
   // 主时钟：有音频时以 audio.currentTime 为准（替代原合成时钟）；无音频回退到 rAF 墙钟（原行为）。
@@ -217,6 +246,11 @@ export function Player({ manifest, activeSlideId, activeSlideIndex = -1, activeI
     const startWall = performance.now();
     const startPosition = positionUs;
     const tick = () => {
+      // 跨段 seek 偏移尚未落定时保持目标位置，避免主时钟把界面位置回写到段首 0。
+      if (seekingRef.current) {
+        raf = requestAnimationFrame(tick);
+        return;
+      }
       const audio = audioRef.current;
       const idx = currentIndexRef.current;
       if (hasAudio && idx >= 0 && idx < audioSegments.length && audio) {
@@ -388,9 +422,61 @@ export function Player({ manifest, activeSlideId, activeSlideIndex = -1, activeI
     return () => window.removeEventListener('keydown', listener);
   }, []);
 
+  const transcriptCues = useMemo(
+    () => [...(timeline.subtitles ?? [])].sort((a, b) => a.startUs - b.startUs),
+    [timeline.subtitles]
+  );
+  const activeCueIndex = (() => {
+    if (activeSubtitle) {
+      const exact = transcriptCues.findIndex((c) => c.startUs === activeSubtitle.startUs && c.segmentId === activeSubtitle.segmentId);
+      if (exact >= 0) return exact;
+    }
+    let idx = -1;
+    transcriptCues.forEach((c, i) => { if (displayPositionUs >= c.startUs) idx = i; });
+    return idx;
+  })();
+  const showTranscript = !embedded && transcriptOpen && transcriptCues.length > 0;
+
+  useEffect(() => {
+    const onPointerDown = (event: PointerEvent) => {
+      const pop = syncPopRef.current;
+      if (pop?.open && event.target instanceof Node && !pop.contains(event.target)) pop.open = false;
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      const pop = syncPopRef.current;
+      if (event.key === 'Escape' && pop?.open) {
+        pop.open = false;
+        pop.querySelector('summary')?.focus();
+      }
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, []);
+
+  // 从文稿侧栏点句跳转：不调用通用 seek 的 setPlaying(false)，保持「在播继续播、暂停仍暂停」。
+  const seekTranscriptCue = (startUs: number) => {
+    if (!selectedSlideHasAudio) return;
+    const target = Math.max(0, Math.min(timeline.durationUs, startUs));
+    if (hasAudio) seekingRef.current = true;
+    setPositionUs(target);
+  };
+
+  useEffect(() => {
+    if (!transcriptAutoScroll || !showTranscript || activeCueIndex < 0) return;
+    const list = transcriptListRef.current;
+    const item = list?.querySelectorAll<HTMLElement>('.proto-transcript-item')[activeCueIndex];
+    if (!list || !item) return;
+    const top = list.scrollTop + (item.getBoundingClientRect().top - list.getBoundingClientRect().top) - list.clientHeight / 2 + item.clientHeight / 2;
+    list.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
+  }, [activeCueIndex, transcriptAutoScroll, showTranscript]);
+
   return (
     <section
-      className={`player-card${embedded ? ' embedded-player' : ''}${fullscreen ? ' is-fullscreen' : ''}${fullscreen && controlsVisible ? ' controls-visible' : ''}`}
+      className={`player-card proto-player${embedded ? ' embedded-player' : ''}${fullscreen ? ' is-fullscreen' : ''}${fullscreen && controlsVisible ? ' controls-visible' : ''}${showTranscript ? ' has-transcript' : ''}`}
       aria-label={t('player.aria')}
       ref={cardRef}
       onMouseMove={showFullscreenControls}
@@ -406,128 +492,115 @@ export function Player({ manifest, activeSlideId, activeSlideIndex = -1, activeI
             <strong>{displaySubtitle?.text ?? t('player.waitingSubtitle')}</strong>
           </div>
         )}
-        {subtitlesEnabled && (
+        {subtitlesEnabled && spokenSubtitle && (
           <div className="subtitle-strip">
-            {spokenSubtitle ? (
-              <span className="subtitle-line">
-                {spokenSubtitle.before && <span className="subtitle-spoken">{spokenSubtitle.before}</span>}
-                <span>{spokenSubtitle.after}</span>
-              </span>
-            ) : (
-              ' '
-            )}
+            <span className="subtitle-line">
+              {spokenSubtitle.before && <span className="subtitle-spoken">{spokenSubtitle.before}</span>}
+              <span>{spokenSubtitle.after}</span>
+            </span>
           </div>
         )}
         {buffering && <div className="player-buffering">{t('player.buffering')}</div>}
       </div>
-      {/* B4-M4（A25）：控制条 + 进度条收进 .player-dock，移动端吸附到视口底部（<768px）。 */}
-      <div className="player-dock" aria-label={t('player.dock')} onFocus={showFullscreenControls} onMouseEnter={showFullscreenControls}>
-        <div className="player-controls">
-          <button
-            type="button"
-            className="player-step"
-            disabled={!canPrevSlide}
-            title={t('player.prevSlide')}
-            aria-label={t('player.prevSlide')}
-            onClick={() => stepSlide(-1)}
-          >
-            ‹
-          </button>
-          <button
-            type="button"
-            className="player-step"
-            disabled={!canNextSlide}
-            title={t('player.nextSlide')}
-            aria-label={t('player.nextSlide')}
-            onClick={() => stepSlide(1)}
-          >
-            ›
-          </button>
-          <button
-            type="button"
-            className="player-step player-play-toggle"
+
+      <div className="player-dock proto-dock" aria-label={t('player.dock')} onFocus={showFullscreenControls} onMouseEnter={showFullscreenControls}>
+        <div className="proto-progress">
+          <input
+            className="timeline-range"
+            type="range"
+            min={0}
+            max={1000}
+            value={Math.round(progress(positionUs, timeline.durationUs) * 1000)}
+            onChange={(event) => seek(Number(event.currentTarget.value) / 1000)}
+            aria-label={t('player.progress')}
             disabled={!selectedSlideHasAudio}
-            title={playing ? t('player.pause') : t('player.play')}
-            aria-label={playing ? t('player.pause') : t('player.play')}
-            aria-pressed={playing}
-            onClick={() => setPlaying((value) => !value)}
-          >
-            {playing ? '⏸' : '▶'}
-          </button>
-          <button type="button" disabled={!selectedSlideHasAudio} onClick={() => seek(0)}>
-            {t('player.restart')}
-          </button>
-          <span>
-            {usecToClock(positionUs)} / {usecToClock(timeline.durationUs)}
-          </span>
-          {hasAudio && (
-            <label className="player-speed">
-              <span>{t('player.speed')}</span>
-              <select
-                value={String(speed)}
-                onChange={(event) => setSpeed(Number(event.currentTarget.value))}
-              >
-                {SPEEDS.map((s) => (
-                  <option key={String(s)} value={String(s)}>
-                    {s}×
-                  </option>
-                ))}
-              </select>
-            </label>
+          />
+          {!embedded && timeline.slides.length > 1 && (
+            <div className="proto-chapter-marks" aria-hidden="true">
+              {timeline.slides.slice(1).map((slide) => (
+                <i key={slide.slideId} style={{ left: `${(slide.startUs / timeline.durationUs) * 100}%` }} />
+              ))}
+            </div>
           )}
-          {hasAudio && (
-            <span className="player-sync" title={t('player.syncHint')}>
-              <span>{t('player.sync')}</span>
-              {isBakedArtifact ? (
-                // 成品固化值只读：它已随成品发布，改预览里的值不会也不该影响已导出的分享包。
-                <span className="player-sync-value">{syncOffsetMs > 0 ? `+${syncOffsetMs}` : syncOffsetMs}ms</span>
-              ) : (
-                <>
-                  <button type="button" onClick={() => adjustSync(-50)} aria-label="-50ms">−</button>
-                  <span className="player-sync-value">{syncOffsetMs > 0 ? `+${syncOffsetMs}` : syncOffsetMs}ms</span>
-                  <button type="button" onClick={() => adjustSync(50)} aria-label="+50ms">＋</button>
-                  {syncOffsetMs !== 0 && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        clearDraftOffset(manifest.timelineKey, manifest.projectId);
-                        setDraftOffsetMs(0);
-                      }}
-                    >
-                      {t('player.syncReset')}
-                    </button>
-                  )}
-                </>
-              )}
-            </span>
-          )}
-          <button type="button" className="player-fullscreen" onClick={toggleFullscreen}>
-            {fullscreen ? t('player.exitFullscreen') : t('player.fullscreen')}
-          </button>
-          <button
-            type="button"
-            className="player-cc"
-            aria-pressed={subtitlesEnabled}
-            title={subtitlesEnabled ? t('player.subtitlesOff') : t('player.subtitlesOn')}
-            onClick={() => setSubtitlesEnabled((value) => !value)}
-          >
-            CC
-          </button>
         </div>
-        <input
-          className="timeline-range"
-          type="range"
-          min={0}
-          max={1000}
-          value={Math.round(progress(positionUs, timeline.durationUs) * 1000)}
-          onChange={(event) => seek(Number(event.currentTarget.value) / 1000)}
-          aria-label={t('player.progress')}
-          disabled={!selectedSlideHasAudio}
-        />
-      </div>
+        <div className="player-controls proto-controls">
+          <div className="proto-transport">
+            <button type="button" className="player-step proto-ctrl-btn" disabled={!canPrevSlide} title={t('player.prevSlide')} aria-label={t('player.prevSlide')} onClick={() => stepSlide(-1)}>
+              <Icon name="chevron-left" size={16} />
+            </button>
+            <button
+              type="button"
+              className="player-step player-play-toggle proto-play-btn"
+              disabled={!selectedSlideHasAudio}
+              title={playing ? t('player.pause') : t('player.play')}
+              aria-label={playing ? t('player.pause') : t('player.play')}
+              aria-pressed={playing}
+              onClick={() => setPlaying((value) => !value)}
+            >
+              <Icon name={playing ? 'pause' : 'play'} size={17} />
+            </button>
+            <button type="button" className="player-step proto-ctrl-btn" disabled={!canNextSlide} title={t('player.nextSlide')} aria-label={t('player.nextSlide')} onClick={() => stepSlide(1)}>
+              <Icon name="chevron-right" size={16} />
+            </button>
+            <button type="button" className="proto-restart proto-ctrl-btn" disabled={!selectedSlideHasAudio} onClick={() => seek(0)}>
+              {t('player.restart')}
+            </button>
+            <span className="proto-time"><strong>{formatShortClock(positionUs)}</strong> / {formatShortClock(timeline.durationUs)}</span>
+          </div>
+
+          <div className="proto-tools">
+            {hasAudio && (
+              <label className="player-speed proto-speed">
+                <span className="sr-only">{t('player.speed')}</span>
+                <select value={String(speed)} aria-label={t('player.speed')} onChange={(event) => setSpeed(Number(event.currentTarget.value))}>
+                  {SPEEDS.map((s) => <option key={String(s)} value={String(s)}>{s}×</option>)}
+                </select>
+              </label>
+            )}
+            {hasAudio && (
+              <details className="proto-sync-pop" ref={syncPopRef}>
+                <summary>{t('player.sync')} {syncOffsetMs !== 0 ? `${syncOffsetMs > 0 ? '+' : ''}${syncOffsetMs}ms` : ''}</summary>
+                <div className="proto-sync-menu" onMouseDown={(e) => e.stopPropagation()}>
+                  <span className="proto-sync-title">{t('player.syncHint')}</span>
+                  {isBakedArtifact ? (
+                    <span className="player-sync-value">{syncOffsetMs} ms</span>
+                  ) : (
+                    <div className="proto-sync-controls">
+                      <button type="button" onClick={() => adjustSync(-50)} aria-label="-50ms">−50ms</button>
+                      <span className="player-sync-value">{syncOffsetMs > 0 ? `+${syncOffsetMs}` : syncOffsetMs}ms</span>
+                      <button type="button" onClick={() => adjustSync(50)} aria-label="+50ms">+50ms</button>
+                      {syncOffsetMs !== 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            clearDraftOffset(manifest.timelineKey, manifest.projectId);
+                            setDraftOffsetMs(0);
+                          }}
+                        >
+                          {t('player.syncReset')}
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </details>
+            )}
+            <button type="button" className="player-cc proto-ctrl-btn" aria-pressed={subtitlesEnabled} title={subtitlesEnabled ? t('player.subtitlesOff') : t('player.subtitlesOn')} onClick={() => setSubtitlesEnabled((value) => !value)}>
+              CC
+            </button>
+            {!embedded && transcriptCues.length > 0 && (
+              <button type="button" className={`proto-transcript-toggle proto-ctrl-btn${showTranscript ? ' on' : ''}`} aria-pressed={showTranscript} onClick={() => setTranscriptOpen((v) => !v)}>
+                {t('player.transcript')}
+              </button>
+            )}
+            <button type="button" className="player-fullscreen proto-ctrl-btn" onClick={toggleFullscreen} title={fullscreen ? t('player.exitFullscreen') : t('player.fullscreen')} aria-label={fullscreen ? t('player.exitFullscreen') : t('player.fullscreen')}>
+              <Icon name="expand" size={14} />
+            </button>
+          </div>
+        </div>
       {!embedded && (
         <div className="slide-map">
-          {timeline.slides.map((slide) => (
+          {timeline.slides.map((slide, slideIdx) => (
             <button
               key={slide.slideId}
               type="button"
@@ -535,11 +608,55 @@ export function Player({ manifest, activeSlideId, activeSlideIndex = -1, activeI
               style={{ width: `${Math.max(8, progress(slide.endUs - slide.startUs, timeline.durationUs) * 100)}%` }}
               onClick={() => seek(progress(slide.startUs, timeline.durationUs))}
             >
-              {slide.slideId.replace('slide-', '')}
+              {slideIdx + 1}
             </button>
           ))}
         </div>
       )}
+      </div>
+
+      {showTranscript && (
+        <aside className="proto-transcript" aria-label={t('player.transcriptTitle')}>
+          <div className="proto-transcript-head">
+            <h3>{t('player.transcriptTitle')}</h3>
+            <label className="proto-auto-scroll">
+              <span>{t('player.autoScroll')}</span>
+              <input type="checkbox" checked={transcriptAutoScroll} onChange={(e) => setTranscriptAutoScroll(e.target.checked)} />
+            </label>
+          </div>
+          <div
+          className="proto-transcript-list"
+          ref={transcriptListRef}
+          onKeyDown={(event) => {
+            if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+            const items = Array.from(event.currentTarget.querySelectorAll<HTMLElement>('.proto-transcript-item'));
+            const idx = items.indexOf(document.activeElement as HTMLElement);
+            if (idx < 0) return;
+            event.preventDefault();
+            event.stopPropagation();
+            const next = Math.max(0, Math.min(items.length - 1, idx + (event.key === 'ArrowDown' ? 1 : -1)));
+            items[next]?.focus();
+          }}
+        >
+            {transcriptCues.map((cue, i) => (
+              <button
+                key={`${cue.segmentId}-${cue.startUs}`}
+                type="button"
+                className={`proto-transcript-item${i === activeCueIndex ? ' active' : ''}`}
+                aria-current={i === activeCueIndex ? 'true' : undefined}
+                onClick={() => seekTranscriptCue(cue.startUs)}
+              >
+                <span className="t-time">{formatShortClock(cue.startUs)}</span>
+                <span className="t-text">{cue.text}</span>
+              </button>
+            ))}
+          </div>
+          <div className="proto-transcript-foot">
+            <span>{currentSlideIndex + 1} / {timeline.slides.length}</span>
+          </div>
+        </aside>
+      )}
+
       {!embedded && <p className="player-shortcuts">{t('player.shortcutsHint')}</p>}
       {(!hasAudio || !selectedSlideHasAudio) && <p className="player-note">{t('player.noAudio')}</p>}
     </section>

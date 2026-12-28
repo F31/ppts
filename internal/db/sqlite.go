@@ -85,21 +85,27 @@ func MigrateSQLite(ctx context.Context, sqldb *sql.DB, fsys fs.FS) ([]string, er
 
 	var applied []string
 	for _, name := range names {
-		var exists int
-		if err := sqldb.QueryRowContext(ctx,
-			`SELECT COUNT(1) FROM ppts_schema_migrations WHERE version = ?`, name).Scan(&exists); err != nil {
-			return applied, fmt.Errorf("db: check %s: %w", name, err)
-		}
-		if exists > 0 {
-			continue
-		}
 		body, err := fs.ReadFile(fsys, name)
 		if err != nil {
 			return applied, fmt.Errorf("db: read %s: %w", name, err)
 		}
+		// _txlock=immediate 使 BeginTx 即取得写锁；把「是否已应用」的检查放进锁内事务，
+		// 避免 api 与 worker 同时启动时在事务外同时读到 exists=0 而重复执行同一迁移。
 		tx, err := sqldb.BeginTx(ctx, nil)
 		if err != nil {
 			return applied, fmt.Errorf("db: begin %s: %w", name, err)
+		}
+		var exists int
+		if err := tx.QueryRowContext(ctx,
+			`SELECT COUNT(1) FROM ppts_schema_migrations WHERE version = ?`, name).Scan(&exists); err != nil {
+			_ = tx.Rollback()
+			return applied, fmt.Errorf("db: check %s: %w", name, err)
+		}
+		if exists > 0 {
+			if err := tx.Commit(); err != nil {
+				return applied, fmt.Errorf("db: commit skipped %s: %w", name, err)
+			}
+			continue
 		}
 		if _, err := tx.ExecContext(ctx, string(body)); err != nil {
 			_ = tx.Rollback()

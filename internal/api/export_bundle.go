@@ -16,13 +16,14 @@ import (
 	"github.com/F31/ppts/internal/integrations/objectstore"
 	"github.com/F31/ppts/internal/membership"
 	"github.com/F31/ppts/internal/pipeline"
+	"github.com/F31/ppts/internal/project"
 	"github.com/F31/ppts/internal/usage"
 )
 
 // RegisterBundleExport 挂载扩展产物格式的导出入口（原生 REST）。
 //
 // 为什么不是 Connect RPC：新增格式需要在 proto enum 里加 `ARTIFACT_FORMAT_HTML_BUNDLE`
-// 并重新生成 pb.go，而本仓库的构建环境没有 buf/protoc（沿用 `/api/context-rules`、
+// 并重新生成 pb.go，而沿用既有 REST 导出契约（沿用 `/api/context-rules`、
 // 动画规格端点的同一条先例）。既有 Connect `CreateExport` 保持原样——它支持的格式与
 // 语义完全不变，这里只是多一个入口，不构成第二套导出逻辑：snapshot 结构与 job 消费
 // 路径与 Connect 入口完全一致（同一个 JobCreator + 同一个 ExportHandler）。
@@ -53,6 +54,13 @@ type BundleExportHandler struct {
 	objects objectstore.ObjectStore
 	// quota 是动画渲染额度的受理侧（M4 §7.5）；store 为 nil 时全部操作退化为不限。
 	quota *animationQuota
+	acl   projectACLCfg
+}
+
+// WithProjectACL 注入项目级 ACL 校验。
+func (h *BundleExportHandler) WithProjectACL(projects project.ProjectStore, recorder audit.Recorder) *BundleExportHandler {
+	h.acl = projectACLCfg{projects: projects, members: h.members, recorder: recorder}
+	return h
 }
 
 func (h *BundleExportHandler) Register(mux *http.ServeMux, auth func(http.Handler) http.Handler) {
@@ -124,6 +132,9 @@ func (h *BundleExportHandler) create(w http.ResponseWriter, r *http.Request) {
 		writeConnectError(w, connect.NewError(connect.CodeInvalidArgument, errors.New("project_id is required")))
 		return
 	}
+	if !h.acl.authorizeHTTP(w, r, projectID) {
+		return
+	}
 	var req bundleExportRequest
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBundleExportBodyBytes))
 	if err := decoder.Decode(&req); err != nil {
@@ -157,7 +168,7 @@ func (h *BundleExportHandler) create(w http.ResponseWriter, r *http.Request) {
 	}
 	pageKeys := append([]string(nil), req.PagePNGKeys...)
 	for _, key := range pageKeys {
-		if err := ensureTenantKey(principal.TenantID, key); err != nil {
+		if err := ensureProjectKey(principal.TenantID, projectID, key); err != nil {
 			writeConnectError(w, err)
 			return
 		}

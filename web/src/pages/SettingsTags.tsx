@@ -13,6 +13,7 @@ import {
 } from '../api';
 import { useI18n } from '../i18n';
 import { useConfirmDialog } from '../components/ConfirmDialog';
+import { Icon } from '../components/Icon';
 import type { Folder, Tag } from '../types';
 
 // 标签色板（前端建议色；后端仅存字符串，空 = 默认灰）。
@@ -135,7 +136,7 @@ export function SettingsTags({ identity }: { identity: ClientIdentity }) {
   };
 
   return (
-    <div className="page-stack">
+    <div className="page-stack tags-page">
       <section className="page-header-row">
         <div>
           <span className="eyebrow">{t('settings.title')}</span>
@@ -150,9 +151,11 @@ export function SettingsTags({ identity }: { identity: ClientIdentity }) {
         <p className="empty-state">{t('common.loading')}</p>
       ) : (
         <div className="tags-admin">
-          <section className="panel">
-            <header className="table-head">
-              <h2>{t('tags.listTitle')}</h2>
+          <section className="panel tag-panel">
+            <header className="table-head tag-panel-head">
+              <div className="tag-panel-title"><Icon name="tag" size={16} /><h2>{t('tags.listTitle')}</h2><span className="count-badge">{tags.length}</span></div>
+            </header>
+            <div className="tag-create-box">
               <div className="create-inline">
                 <input
                   value={newTagName}
@@ -160,47 +163,55 @@ export function SettingsTags({ identity }: { identity: ClientIdentity }) {
                   onChange={(e) => setNewTagName(e.currentTarget.value)}
                   aria-label={t('tags.newName')}
                 />
-                <div className="color-palette" role="group" aria-label={t('tags.color')}>
-                  {PALETTE.map((c) => (
-                    <button
-                      key={c}
-                      type="button"
-                      className={`swatch ${newTagColor === c ? 'active' : ''}`}
-                      style={{ background: c }}
-                      onClick={() => setNewTagColor(c)}
-                      aria-label={c}
-                    />
-                  ))}
-                </div>
-                <button type="button" onClick={() => void createTagNow()} disabled={!newTagName.trim()}>
+                <button type="button" className="button-primary" onClick={() => void createTagNow()} disabled={!newTagName.trim()}>
                   {t('tags.create')}
                 </button>
               </div>
-            </header>
+              <div className="color-palette" role="group" aria-label={t('tags.color')}>
+                {PALETTE.map((c) => (
+                  <button
+                    key={c}
+                    type="button"
+                    className={`swatch ${newTagColor === c ? 'active' : ''}`}
+                    style={{ background: c }}
+                    onClick={() => setNewTagColor(c)}
+                    aria-label={c}
+                    aria-pressed={newTagColor === c}
+                  />
+                ))}
+              </div>
+            </div>
             {tags.length === 0 ? (
               <p className="empty-state">{t('tags.empty')}</p>
             ) : (
               <ul className="tag-admin-list">
                 {tags.map((tag) => (
                   <li key={tag.id} className="tag-admin-item">
-                    <span className="tag-chip" style={{ background: tag.color || '#4b5563' }}>
-                      {tag.name}
-                    </span>
-                    <button type="button" onClick={() => void renameTagNow(tag)}>
-                      {t('common.rename')}
-                    </button>
-                    <button type="button" className="danger" onClick={() => void deleteTagNow(tag)}>
-                      {t('common.delete')}
-                    </button>
+                    <div className="tag-item-label">
+                      <span className="tag-color-dot" style={{ background: tag.color || '#4b5563' }} aria-hidden="true" />
+                      <span className="tag-chip" style={{ background: tag.color || '#4b5563' }}>
+                        {tag.name}
+                      </span>
+                    </div>
+                    <div className="row-actions tag-row-actions">
+                      <button type="button" className="button-ghost" onClick={() => void renameTagNow(tag)}>
+                        {t('common.rename')}
+                      </button>
+                      <button type="button" className="button-ghost danger" onClick={() => void deleteTagNow(tag)}>
+                        {t('common.delete')}
+                      </button>
+                    </div>
                   </li>
                 ))}
               </ul>
             )}
           </section>
 
-          <section className="panel">
-            <header className="table-head">
-              <h2>{t('folders.listTitle')}</h2>
+          <section className="panel tag-panel">
+            <header className="table-head tag-panel-head">
+              <div className="tag-panel-title"><Icon name="folder" size={16} /><h2>{t('folders.listTitle')}</h2><span className="count-badge">{folders.length}</span></div>
+            </header>
+            <div className="tag-create-box">
               <div className="create-inline">
                 <input
                   value={newFolderName}
@@ -208,29 +219,31 @@ export function SettingsTags({ identity }: { identity: ClientIdentity }) {
                   onChange={(e) => setNewFolderName(e.currentTarget.value)}
                   aria-label={t('folders.newName')}
                 />
-                <button type="button" onClick={() => void createFolderNow()} disabled={!newFolderName.trim()}>
+                <button type="button" className="button-primary" onClick={() => void createFolderNow()} disabled={!newFolderName.trim()}>
                   {t('folders.create')}
                 </button>
               </div>
-            </header>
+            </div>
             {folders.length === 0 ? (
               <p className="empty-state">{t('folders.empty')}</p>
             ) : (
               <ul className="tag-admin-list">
                 {folders.map((folder) => (
                   <li key={folder.id} className="tag-admin-item">
-                    <span className="folder-name">📁 {folder.name}</span>
-                    <button type="button" onClick={() => void renameFolderNow(folder)}>
-                      {t('common.rename')}
-                    </button>
-                    <button type="button" className="danger" onClick={() => void deleteFolderNow(folder)}>
-                      {t('common.delete')}
-                    </button>
+                    <span className="folder-name folder-name-inline"><Icon name="folder" size={15} />{folder.name}</span>
+                    <div className="row-actions tag-row-actions">
+                      <button type="button" className="button-ghost" onClick={() => void renameFolderNow(folder)}>
+                        {t('common.rename')}
+                      </button>
+                      <button type="button" className="button-ghost danger" onClick={() => void deleteFolderNow(folder)}>
+                        {t('common.delete')}
+                      </button>
+                    </div>
                   </li>
                 ))}
               </ul>
             )}
-            <p className="hint-note">{t('folders.deleteHint')}</p>
+            <p className="hint-note tag-panel-foot">{t('folders.deleteHint')}</p>
           </section>
         </div>
       )}

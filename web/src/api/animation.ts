@@ -257,7 +257,7 @@ export async function previewAnimation(
     // 少了它就会按 rev0 去找，规格明明存在却报 no_animation（curl 手工带参数能成功、
     // 页面点预览永远失败，正是这个差异）。
     url: `${basePath(scope)}/preview${queryOf(scope)}`,
-    headers: { ...identityHeaders(identity), ...languageHeader(), 'Content-Type': 'application/json' },
+    headers: { ...identityHeaders(identity), ...languageHeader(identity), 'Content-Type': 'application/json' },
     body: spec ? { timelineKey, spec } : { timelineKey },
     label: 'POST animation preview',
     timeoutMs: 45000

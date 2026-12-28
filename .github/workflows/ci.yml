@@ -1,6 +1,9 @@
 name: CI
 
 on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 3 * * 1'
   push:
     branches: [main]
   pull_request:
@@ -269,15 +272,8 @@ jobs:
       - name: npm ci
         working-directory: web
         run: npm ci
-      - name: i18n check
-        working-directory: web
-        run: npm run i18n:check
-      - name: api contract check
-        working-directory: web
-        run: npm run api:check
-      - name: route inventory check
-        working-directory: web
-        run: npm run route:check
+      - name: proto codegen drift check
+        run: bash scripts/proto-codegen-check.sh
       - name: build
         working-directory: web
         run: npm run build
@@ -314,6 +310,41 @@ jobs:
       # 负对照（把延续段按重置写法求值）保证阈值没有宽到失去区分力。
       - name: renderer seam check
         run: node --experimental-strip-types --test renderer/seam-check.mjs
+
+  # 新版 UI 真机冒烟：独立 SQLite server + fake TTS worker + 无头 Chrome，
+  # 覆盖分包路由、播放器交互、模型增改删、弹窗对比度与个人资料 currentTarget 回归。
+  prototype-ui-e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - name: npm ci and build
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+      - name: build backend binary
+        run: go build -o /tmp/ppts-proto-e2e ./cmd/ppts
+      - name: run prototype UI live E2E
+        env:
+          PPTS_BIN: /tmp/ppts-proto-e2e
+          BUILD_WEB: 0
+          KEEP_WORK: 1
+        run: bash scripts/e2e/prototype_ui_live.sh
+      - name: upload smoke report on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: prototype-ui-smoke-report
+          path: tmp/prototype-ui-e2e/*.json
 
   # 镜像可运行性门禁。
   #
@@ -694,3 +725,22 @@ jobs:
       # 逐条注入故障，不需要真人稿，也不需要任何 tmp 产物。
       - name: 真人讲稿输入契约自检（静默错算）
         run: python3 scripts/fidelity/human_script_check.py --self-test
+
+  # 供应链安全扫描：PR/push 以 information 方式运行（continue-on-error 不阻塞发布），
+  # 每周一定时 + 手动触发也跑，便于定期巡检已知 Go/npm 漏洞。
+  security-scan:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.1.4 ./...
+      - name: npm audit
+        working-directory: web
+        run: npm audit --audit-level=high

@@ -91,10 +91,6 @@ export async function verifyEmail(token: string): Promise<void> {
 }
 
 // resendVerification 重新发送验证邮件（统一响应，不泄露账号是否存在）。
-export async function resendVerification(account: string): Promise<void> {
-  await postAuth('/auth/resend-verification', { account, email: account });
-}
-
 // forgotPassword 请求密码重置邮件（统一响应）。
 export async function forgotPassword(account: string): Promise<void> {
   await postAuth('/auth/forgot-password', { account, email: account });
@@ -109,6 +105,26 @@ export async function resetPassword(token: string, password: string): Promise<vo
 // new_password 通过后后端更新哈希并让其他会话失效（当前会话保持登录）。
 export async function changePassword(currentPassword: string, newPassword: string): Promise<void> {
   await postAuth('/auth/change-password', { current_password: currentPassword, new_password: newPassword });
+}
+
+export type AuthSessionInfo = {
+  tenant_id: string;
+  user_id: string;
+  tenant_name: string;
+  tenant_type: string;
+  role: 'ROLE_OWNER' | 'ROLE_ADMIN' | 'ROLE_EDITOR' | 'ROLE_REVIEWER' | 'ROLE_VIEWER';
+  account: string;
+  account_kind: string;
+  email_verified: boolean;
+  operator: boolean;
+  capabilities: string[];
+  limits: { max_upload_bytes: number; max_parse_pages: number; supported_formats: string[] };
+  features: Record<string, boolean>;
+};
+
+// getAuthSession 从服务端拉取当前会话的权威角色、能力清单与运行限制（非 localStorage 缓存）。
+export async function getAuthSession(): Promise<AuthSessionInfo> {
+  return requestJSON<AuthSessionInfo>({ method: 'GET', url: '/auth/session', label: 'auth session' });
 }
 
 // postAuth 通用无认证 POST（注册/登录/验证/重置），解析后端 {code,message} 错误体。

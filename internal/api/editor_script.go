@@ -42,7 +42,7 @@ func editorRegenerateScriptDraft(w http.ResponseWriter, r *http.Request, jobs Jo
 		return
 	}
 	var body scriptDraftBody
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20)).Decode(&body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"code": "invalid_argument", "message": "invalid JSON body"})
 		return
 	}
@@ -241,7 +241,7 @@ func editorSetSlideSource(w http.ResponseWriter, r *http.Request, srcStore app.S
 		CustomText string `json:"customText"`
 		RevisionNo int    `json:"revisionNo"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20)).Decode(&body); err != nil {
 		http.Error(w, "invalid body", http.StatusBadRequest)
 		return
 	}

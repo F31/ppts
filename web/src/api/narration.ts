@@ -121,8 +121,11 @@ export type LibraryArtifact = {
   playCount?: number;
 };
 
-export async function getLibraryArtifacts(identity: ClientIdentity): Promise<{ artifacts: LibraryArtifact[] }> {
-  return getJSON<{ artifacts: LibraryArtifact[] }>(identity, '/artifacts');
+export async function getLibraryArtifacts(identity: ClientIdentity, cursor?: string): Promise<{ artifacts: LibraryArtifact[]; nextCursor: string }> {
+  const qs = new URLSearchParams({ limit: '100' });
+  if (cursor) qs.set('cursor', cursor);
+  const data = await getJSON<{ artifacts?: LibraryArtifact[]; nextCursor?: string }>(identity, `/artifacts?${qs.toString()}`);
+  return { artifacts: data.artifacts ?? [], nextCursor: data.nextCursor ?? '' };
 }
 
 // getArtifactManifest 取成品内嵌预览用的播放清单（GET /artifacts/{id}/manifest）：

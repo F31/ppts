@@ -354,7 +354,7 @@ func serveWorkerMetrics(addr string, stdLogger *log.Logger) {
 		}
 		expvar.Handler().ServeHTTP(w, r)
 	})
-	srv := &http.Server{Addr: addr, Handler: mux}
+	srv := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second}
 	stdLogger.Printf("worker metrics listening on %s", addr)
 	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		stdLogger.Printf("worker metrics server: %v", err)

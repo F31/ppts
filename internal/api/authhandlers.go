@@ -98,13 +98,13 @@ func (d *authDeps) setSessionCookie(w http.ResponseWriter, r *http.Request, toke
 	})
 }
 
-func (d *authDeps) clearSessionCookie(w http.ResponseWriter) {
+func (d *authDeps) clearSessionCookie(w http.ResponseWriter, r *http.Request) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     SessionCookieName,
 		Value:    "",
 		Path:     "/",
 		HttpOnly: true,
-		Secure:   true,
+		Secure:   requestIsHTTPS(r, d.trustProxy),
 		SameSite: http.SameSiteLaxMode,
 		MaxAge:   -1,
 	})
@@ -122,15 +122,21 @@ func requestIsHTTPS(r *http.Request, trustProxy bool) bool {
 	return config.Bool("PPTS_COOKIE_SECURE", false)
 }
 
+// publicBase 只返回可信的邮件链接基址：优先显式配置的 PPTS_PUBLIC_BASE_URL；
+// 默认绝不使用可被攻击者伪造的请求 Host 拼接重置/验证链接（防 Host 头污染）。
 func (d *authDeps) publicBase(r *http.Request) string {
-	if d.baseURL != "" {
-		return strings.TrimSuffix(d.baseURL, "/")
+	if base := NormalizePublicBaseURL(d.baseURL); base != "" {
+		return base
 	}
-	scheme := "http"
-	if requestIsHTTPS(r, d.trustProxy) {
-		scheme = "https"
+	// 显式本地开发旁路；生产必须保持关闭。
+	if config.Bool("PPTS_AUTH_ALLOW_HOST_BASE_URL", false) {
+		scheme := "http"
+		if requestIsHTTPS(r, d.trustProxy) {
+			scheme = "https"
+		}
+		return scheme + "://" + r.Host
 	}
-	return scheme + "://" + r.Host
+	return ""
 }
 
 // mailerFor 解析该租户实际使用的发件箱：优先数据库配置（租户→平台默认），
@@ -145,10 +151,32 @@ func (d *authDeps) mailerFor(ctx context.Context, tenantID string) mail.Sender {
 }
 
 func (d *authDeps) sendVerifyEmail(ctx context.Context, tenantID, to, token, base string) {
+	base = NormalizePublicBaseURL(base)
+	if base == "" {
+		sender := d.mailerFor(ctx, tenantID)
+		if sender != nil {
+			if d.logger != nil {
+				d.logger.Printf("auth: PPTS_PUBLIC_BASE_URL is not configured/valid; refusing to send verify email (to=%s)", to)
+			}
+			return
+		}
+		if d.logger != nil {
+			if config.Bool("PPTS_AUTH_DEV_LOG_LINKS", false) {
+				d.logger.Printf("auth: mailer not configured; dev verify link: /verify-email?token=%s", token)
+			} else {
+				d.logger.Printf("auth: mailer and PPTS_PUBLIC_BASE_URL not configured; verify email skipped (enable PPTS_AUTH_DEV_LOG_LINKS only for local dev)")
+			}
+		}
+		return
+	}
 	sender := d.mailerFor(ctx, tenantID)
 	if sender == nil || to == "" {
 		if d.logger != nil {
-			d.logger.Printf("auth: mailer not configured; email verification link for %s: %s/verify-email?token=%s", to, base, token)
+			if config.Bool("PPTS_AUTH_DEV_LOG_LINKS", false) {
+				d.logger.Printf("auth: mailer not configured; dev verification link: %s/verify-email?token=%s", base, token)
+			} else {
+				d.logger.Printf("auth: mailer not configured; verification link suppressed (to=%s; set PPTS_AUTH_DEV_LOG_LINKS=true only for local dev)", to)
+			}
 		}
 		return
 	}
@@ -164,10 +192,31 @@ func (d *authDeps) sendVerifyEmail(ctx context.Context, tenantID, to, token, bas
 }
 
 func (d *authDeps) sendResetEmail(ctx context.Context, tenantID, to, token, base string) {
+	base = NormalizePublicBaseURL(base)
 	sender := d.mailerFor(ctx, tenantID)
+	if base == "" {
+		if sender != nil {
+			if d.logger != nil {
+				d.logger.Printf("auth: PPTS_PUBLIC_BASE_URL is not configured/valid; refusing to send password reset email (to=%s)", to)
+			}
+			return
+		}
+		if d.logger != nil {
+			if config.Bool("PPTS_AUTH_DEV_LOG_LINKS", false) {
+				d.logger.Printf("auth: mailer not configured; dev reset token path: /reset-password?token=%s", token)
+			} else {
+				d.logger.Printf("auth: mailer and PPTS_PUBLIC_BASE_URL not configured; password reset email skipped")
+			}
+		}
+		return
+	}
 	if sender == nil || to == "" {
 		if d.logger != nil {
-			d.logger.Printf("auth: mailer not configured; password reset link for %s: %s/reset-password?token=%s", to, base, token)
+			if config.Bool("PPTS_AUTH_DEV_LOG_LINKS", false) {
+				d.logger.Printf("auth: mailer not configured; dev password reset link: %s/reset-password?token=%s", base, token)
+			} else {
+				d.logger.Printf("auth: mailer not configured; reset link suppressed (to=%s; set PPTS_AUTH_DEV_LOG_LINKS=true only for local dev)", to)
+			}
 		}
 		return
 	}
@@ -436,18 +485,17 @@ func (d *authDeps) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := acct.String()
-	if d.limits.loginFail.locked(key) {
-		observability.AuthEvent("login_locked")
-		writeJSON(w, http.StatusTooManyRequests, map[string]any{
-			"code": "account_locked", "message": "too many failed attempts, please try again later",
-		})
-		return
-	}
 	ctx := r.Context()
 	row, err := d.store.lookupLogin(ctx, key)
 	if errors.Is(err, pgx.ErrNoRows) {
 		_ = verifyPassword(d.dummy, body.Password, d.pepper)
-		d.limits.loginFail.fail(key)
+		if !d.limits.loginFail.allow(ctx, key) {
+			observability.AuthEvent("login_locked")
+			writeJSON(w, http.StatusTooManyRequests, map[string]any{
+				"code": "account_locked", "message": "too many failed attempts, please try again later",
+			})
+			return
+		}
 		observability.AuthEvent("login_failure")
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"code": "invalid_credentials", "message": "invalid account or password"})
 		return
@@ -457,7 +505,13 @@ func (d *authDeps) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !verifyPassword(row.Hash, body.Password, d.pepper) {
-		d.limits.loginFail.fail(key)
+		if !d.limits.loginFail.allow(ctx, key) {
+			observability.AuthEvent("login_locked")
+			writeJSON(w, http.StatusTooManyRequests, map[string]any{
+				"code": "account_locked", "message": "too many failed attempts, please try again later",
+			})
+			return
+		}
 		observability.AuthEvent("login_failure")
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"code": "invalid_credentials", "message": "invalid account or password"})
 		return
@@ -474,7 +528,7 @@ func (d *authDeps) handleLogin(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	d.limits.loginFail.reset(key)
+	resetSharedLimiter(ctx, d.limits.loginFail, key)
 	observability.AuthEvent("login_success")
 	d.recordAuth(r, row.TenantID, row.UserID, "auth.login", map[string]any{"account": key, "account_kind": accountKindName(acct.Kind)})
 
@@ -502,7 +556,7 @@ func (d *authDeps) handleLogout(w http.ResponseWriter, r *http.Request) {
 		d.recordAuth(r, prin.TenantID, prin.UserID, "auth.logout", nil)
 	}
 	// 无状态 JWT：清除 Cookie 即登出当前会话。全端登出/改密通过提升 token_version 实现。
-	d.clearSessionCookie(w)
+	d.clearSessionCookie(w, r)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -528,6 +582,10 @@ func (d *authDeps) handleChangePassword(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	ctx := r.Context()
+	if d.limits != nil && d.limits.changePwd != nil && !d.limits.changePwd.allow(ctx, prin.UserID) {
+		d.tooMany(w)
+		return
+	}
 	u, err := d.store.userByID(ctx, prin.UserID)
 	if err != nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)
@@ -584,6 +642,9 @@ func (d *authDeps) handleChangePassword(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	d.setSessionCookie(w, r, token)
+	if d.limits != nil && d.limits.changePwd != nil {
+		resetSharedLimiter(ctx, d.limits.changePwd, prin.UserID)
+	}
 	observability.AuthEvent("password_changed")
 	d.recordAuth(r, prin.TenantID, prin.UserID, "auth.password_change", nil)
 	writeJSON(w, http.StatusOK, map[string]any{"changed": true})
@@ -727,7 +788,7 @@ func (d *authDeps) handleResetPassword(w http.ResponseWriter, r *http.Request) {
 	}
 	// 提升会话代次：重置后所有旧会话失效，需重新登录。
 	_ = d.store.bumpTokenVersion(ctx, userID)
-	d.clearSessionCookie(w)
+	d.clearSessionCookie(w, r)
 	observability.AuthEvent("password_reset")
 	writeJSON(w, http.StatusOK, map[string]any{"reset": true})
 }

@@ -63,11 +63,18 @@ type ScriptService struct {
 	jobs     JobCreator
 	members  membership.Reader
 	srcStore app.ScriptSourceStore
+	acl      projectACLCfg
 }
 
 // NewScriptService creates a ScriptService. srcStore 承载"无备注页讲稿来源"选择（M3 ⑥），可为 nil（不注入来源）。
 func NewScriptService(store narration.Store, jobs JobCreator, members membership.Reader, srcStore app.ScriptSourceStore) *ScriptService {
 	return &ScriptService{store: store, jobs: jobs, members: members, srcStore: srcStore}
+}
+
+// WithProjectACL 注入项目级 ACL（讲稿读取与修改均需项目访问权）。
+func (s *ScriptService) WithProjectACL(projects project.ProjectStore, recorder audit.Recorder) *ScriptService {
+	s.acl = projectACLCfg{projects: projects, members: s.members, recorder: recorder}
+	return s
 }
 
 // registerScriptRoutes 提供不经 proto 的项目级讲稿列表。编辑器进入页面时只需要“已有讲稿”，
@@ -112,7 +119,7 @@ func registerScriptRoutes(mux *http.ServeMux, scripts narration.Store, members m
 			Text    string `json:"text"`
 			Action  string `json:"action"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20)).Decode(&body); err != nil {
 			writeConnectError(w, connect.NewError(connect.CodeInvalidArgument, err))
 			return
 		}
@@ -304,6 +311,9 @@ func (s *ScriptService) Get(ctx context.Context, req *connect.Request[pptsv1.Get
 	if err := requireProjectSlide(req.Msg.GetProjectId(), req.Msg.GetSlideId()); err != nil {
 		return nil, err
 	}
+	if _, err := s.acl.authorize(ctx, req.Msg.GetProjectId()); err != nil {
+		return nil, err
+	}
 	rev, err := s.store.Get(ctx, p.TenantID, req.Msg.GetProjectId(), requestSourceRevision(req.Header()), req.Msg.GetSlideId(), requestLanguage(req.Header()))
 	if err != nil {
 		return nil, scriptError(err)
@@ -320,6 +330,9 @@ func (s *ScriptService) Update(ctx context.Context, req *connect.Request[pptsv1.
 		return nil, err
 	}
 	if err := requireProjectSlide(req.Msg.GetProjectId(), req.Msg.GetSlideId()); err != nil {
+		return nil, err
+	}
+	if _, err := s.acl.authorize(ctx, req.Msg.GetProjectId()); err != nil {
 		return nil, err
 	}
 	segments, err := fromProtoSegments(req.Msg.GetSegments())
@@ -348,6 +361,9 @@ func (s *ScriptService) Approve(ctx context.Context, req *connect.Request[pptsv1
 	if err := requireProjectSlide(req.Msg.GetProjectId(), req.Msg.GetSlideId()); err != nil {
 		return nil, err
 	}
+	if _, err := s.acl.authorize(ctx, req.Msg.GetProjectId()); err != nil {
+		return nil, err
+	}
 	rev, err := s.store.SetStatus(ctx, p.TenantID, req.Msg.GetProjectId(), requestSourceRevision(req.Header()), req.Msg.GetSlideId(), requestLanguage(req.Header()), narration.StatusApproved)
 	if err != nil {
 		return nil, scriptError(err)
@@ -364,6 +380,9 @@ func (s *ScriptService) Lock(ctx context.Context, req *connect.Request[pptsv1.Lo
 		return nil, err
 	}
 	if err := requireProjectSlide(req.Msg.GetProjectId(), req.Msg.GetSlideId()); err != nil {
+		return nil, err
+	}
+	if _, err := s.acl.authorize(ctx, req.Msg.GetProjectId()); err != nil {
 		return nil, err
 	}
 	status := narration.StatusLocked
@@ -388,6 +407,9 @@ func (s *ScriptService) GenerateDraft(ctx context.Context, req *connect.Request[
 	projectID := strings.TrimSpace(req.Msg.GetProjectId())
 	if projectID == "" {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("project_id is required"))
+	}
+	if _, err := s.acl.authorize(ctx, projectID); err != nil {
+		return nil, err
 	}
 	idempotencyKey := strings.TrimSpace(req.Header().Get("Idempotency-Key"))
 	if idempotencyKey == "" {

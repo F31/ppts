@@ -100,7 +100,7 @@ func (h *GatewayHandler) requireAdmin(w http.ResponseWriter, r *http.Request) (P
 		return Principal{}, false
 	}
 	if h.members != nil {
-		role, err := h.members.GetRole(r.Context(), p.TenantID, p.UserID)
+		role, err := getRoleCached(r.Context(), h.members, p.TenantID, p.UserID)
 		if errors.Is(err, membership.ErrNotFound) {
 			http.Error(w, `{"code":"forbidden","message":"no role granted in tenant"}`, http.StatusForbidden)
 			return Principal{}, false
@@ -211,7 +211,7 @@ func (h *GatewayHandler) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req gatewayRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20)).Decode(&req); err != nil {
 		http.Error(w, `{"code":"invalid","message":"invalid request body"}`, http.StatusBadRequest)
 		return
 	}
@@ -244,7 +244,7 @@ func (h *GatewayHandler) update(w http.ResponseWriter, r *http.Request) {
 	}
 	name := r.PathValue("name")
 	var req gatewayRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20)).Decode(&req); err != nil {
 		http.Error(w, `{"code":"invalid","message":"invalid request body"}`, http.StatusBadRequest)
 		return
 	}
@@ -293,6 +293,10 @@ func (h *GatewayHandler) update(w http.ResponseWriter, r *http.Request) {
 	} else if oldKind == kind && nextProvider == gateway.ProviderCustomHTTP {
 		// 同类更新且未提交 options 时保留原配置（custom_http 网关只改名称/超时等不会丢映射）。
 		reqOptions = cur.Options
+	}
+	if err := validateGatewayBaseURL(valueOr(req.BaseURL, cur.BaseURL)); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"code": "invalid", "message": err.Error()})
+		return
 	}
 	opts, err := gateway.PrepareProtocolOptions(kind, nextProvider, valueOr(req.BaseURL, cur.BaseURL), reqOptions)
 	if err != nil {
@@ -511,6 +515,9 @@ func buildGateway(tenantID string, req *gatewayRequest) (*gateway.Gateway, error
 	baseURL := strings.TrimSpace(req.BaseURL)
 	if baseURL == "" {
 		return nil, errors.New("baseUrl is required")
+	}
+	if err := validateGatewayBaseURL(baseURL); err != nil {
+		return nil, err
 	}
 	model := strings.TrimSpace(req.Model)
 	if model == "" {

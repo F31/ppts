@@ -142,7 +142,7 @@ export function SettingsContextRules({ identity }: { identity: ClientIdentity })
   const previewOutput = editor ? applyPreview(previewInput, previewPattern, editor.replacement) : '';
 
   return (
-    <div className="page-stack">
+    <div className="page-stack ctx-page">
       <section className="page-header-row">
         <div>
           <span className="eyebrow">{t('ctx.eyebrow')}</span>
@@ -151,7 +151,7 @@ export function SettingsContextRules({ identity }: { identity: ClientIdentity })
         </div>
         <div className="page-actions">
           <button type="button" className="button-primary" onClick={() => startNew()}>{t('ctx.new')}</button>
-          <button type="button" onClick={() => void load()}>{t('common.refresh')}</button>
+          <button type="button" className="button-ghost" onClick={() => void load()}>{t('common.refresh')}</button>
         </div>
       </section>
 
@@ -180,7 +180,7 @@ export function SettingsContextRules({ identity }: { identity: ClientIdentity })
       </section>
 
       {editor && (
-        <section className="panel editor-form">
+        <section className="panel editor-form ctx-editor-card">
           <header className="table-head">
             <h2>{editor.id ? t('ctx.editorEdit') : t('ctx.editorNew')}</h2>
             <div className="segmented-actions">
@@ -192,30 +192,30 @@ export function SettingsContextRules({ identity }: { identity: ClientIdentity })
             {editor.mode === 'simple' ? (
               <label className="field-label">
                 {t('ctx.termsLabel')}
-                <textarea rows={3} value={editor.terms} placeholder={t('ctx.termsPlaceholder')} onChange={(e) => setEditor((c) => (c ? { ...c, terms: e.currentTarget.value, pattern: termsToPattern(e.currentTarget.value) } : c))} />
+                <textarea rows={3} value={editor.terms} placeholder={t('ctx.termsPlaceholder')} onChange={(e) => { const v = e.currentTarget.value; setEditor((c) => (c ? { ...c, terms: v, pattern: termsToPattern(v) } : c)); }} />
                 <small className="field-hint">{t('ctx.termsHint')}</small>
               </label>
             ) : (
               <label className="field-label">
                 {t('ctx.patternLabel')}
-                <input value={editor.pattern} placeholder={t('ctx.patternPlaceholder')} onChange={(e) => setEditor((c) => (c ? { ...c, pattern: e.currentTarget.value } : c))} />
+                <input value={editor.pattern} placeholder={t('ctx.patternPlaceholder')} onChange={(e) => { const v = e.currentTarget.value; setEditor((c) => (c ? { ...c, pattern: v } : c)); }} />
                 <small className="field-hint">{t('ctx.patternHint')}</small>
               </label>
             )}
             <label className="field-label">
               {t('ctx.replacementLabel')}
-              <input value={editor.replacement} placeholder={t('ctx.replacementPlaceholder')} onChange={(e) => setEditor((c) => (c ? { ...c, replacement: e.currentTarget.value } : c))} />
+              <input value={editor.replacement} placeholder={t('ctx.replacementPlaceholder')} onChange={(e) => { const v = e.currentTarget.value; setEditor((c) => (c ? { ...c, replacement: v } : c)); }} />
               <small className="field-hint">{t('ctx.replacementHint')}</small>
             </label>
             {editor.mode === 'advanced' && (
               <label className="field-label">
                 {t('ctx.priorityLabel')}
-                <input type="number" value={editor.priority} onChange={(e) => setEditor((c) => (c ? { ...c, priority: Number(e.currentTarget.value) || 0 } : c))} />
+                <input type="number" value={editor.priority} onChange={(e) => { const n = Number(e.currentTarget.value) || 0; setEditor((c) => (c ? { ...c, priority: n } : c)); }} />
                 <small className="field-hint">{t('ctx.priorityHint')}</small>
               </label>
             )}
             <label className="check-inline">
-              <input type="checkbox" checked={editor.enabled} onChange={(e) => setEditor((c) => (c ? { ...c, enabled: e.currentTarget.checked } : c))} />
+              <input type="checkbox" checked={editor.enabled} onChange={(e) => { const checked = e.currentTarget.checked; setEditor((c) => (c ? { ...c, enabled: checked } : c)); }} />
               {t('common.enable')}
             </label>
             <div className="ctx-preview-box">
@@ -249,6 +249,7 @@ export function SettingsContextRules({ identity }: { identity: ClientIdentity })
             <button type="button" className="button-primary" onClick={() => startNew(templates[0])}>{t('ctx.useTemplate')}</button>
           </div>
         ) : (
+          <div className="table-scroll">
           <table className="data-table">
             <thead>
               <tr>
@@ -265,10 +266,10 @@ export function SettingsContextRules({ identity }: { identity: ClientIdentity })
                   <td><code>{rule.pattern}</code>{showAdvancedList && <small className="cell-sub block-sub">{rule.id}</small>}</td>
                   <td><code>{rule.replacement}</code></td>
                   {showAdvancedList && <td>{rule.priority}</td>}
-                  <td>{rule.enabled ? t('common.yes') : t('common.no')}</td>
+                  <td><span className={`status-pill ${rule.enabled ? 'ok' : 'muted'}`}>{rule.enabled ? t('common.yes') : t('common.no')}</span></td>
                   <td className="col-actions">
                     <div className="row-actions">
-                      <button type="button" onClick={() => startAdvancedEdit(rule)}>{t('common.edit')}</button>
+                      <button type="button" className="button-ghost" onClick={() => startAdvancedEdit(rule)}>{t('common.edit')}</button>
                       <button type="button" className="danger" onClick={() => void onDelete(rule)}>{t('common.delete')}</button>
                     </div>
                   </td>
@@ -276,6 +277,7 @@ export function SettingsContextRules({ identity }: { identity: ClientIdentity })
               ))}
             </tbody>
           </table>
+          </div>
         )}
       </section>
       {confirmDialogEl}

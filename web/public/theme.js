@@ -3,11 +3,11 @@
 (function () {
   try {
     var t = localStorage.getItem('ppts-theme');
-    if (t !== 'dark' && t !== 'light') t = 'dark';
+    if (t !== 'dark' && t !== 'light') t = 'light';
     document.documentElement.dataset.theme = t;
     var m = document.getElementById('theme-color');
-    if (m) m.setAttribute('content', t === 'light' ? '#eef1f6' : '#10131a');
+    if (m) m.setAttribute('content', t === 'light' ? '#f4f2ec' : '#121714');
   } catch (e) {
-    document.documentElement.dataset.theme = 'dark';
+    document.documentElement.dataset.theme = 'light';
   }
 })();

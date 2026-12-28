@@ -33,7 +33,8 @@ func main() {
 
 func run() error {
 	var (
-		addr       = flag.String("addr", ":8090", "监听地址")
+		addr       = flag.String("addr", "127.0.0.1:8090", "监听地址（默认仅回环；对外暴露需显式指定并配置 PPTS_RENDERER_TOKEN）")
+		token      = flag.String("token", "", "渲染接口 Bearer 令牌（默认取环境变量 PPTS_RENDERER_TOKEN）")
 		workDir    = flag.String("workdir", "", "产物工作目录（必填）")
 		assetDir   = flag.String("assets-dir", "", "底图只读根目录（计划里的 baseImage 相对它解析；空 = 不启用）")
 		backend    = flag.String("backend", "stub", "backend：stub | remotion")
@@ -162,8 +163,13 @@ func run() error {
 		log.Printf("font subset: %s (%s)", *fontBase, *fontVersion)
 	}
 
+	resolvedToken := *token
+	if resolvedToken == "" {
+		resolvedToken = render.TokenFromEnv()
+	}
 	svc, err := render.NewService(render.ServiceConfig{
 		Backend:        impl,
+		Token:          resolvedToken,
 		WorkDir:        *workDir,
 		AssetDir:       *assetDir,
 		Version:        *version,

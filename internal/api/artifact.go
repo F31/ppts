@@ -16,7 +16,7 @@ import (
 	"github.com/F31/ppts/internal/project"
 )
 
-// registerArtifactRoutes 挂载成品列表原生 HTTP 端点（buf/protoc 不可用，不新增 Connect RPC）：
+// registerArtifactRoutes 挂载成品列表原生 HTTP 端点（历史原生 HTTP 契约保留；proto 生成链已由 scripts/proto-codegen-check.sh 验证）：
 //   - GET /projects/{pid}/artifacts：按项目列出全部产物（前端再按 snapshotHash 分组），供成品与版本页展示与下载（B3-M1）；
 //   - GET /artifacts：跨项目成品库（owner 级），供 B5-M2 成品库页展示。
 //
@@ -33,7 +33,7 @@ func registerArtifactRoutes(mux *http.ServeMux, artifacts artifact.Store, member
 	// 成品内嵌预览：以该成品绑定的时间轴构建播放清单（timeline/字幕/音频/页图签名 URL）。
 	// 与下载同源（同一 snapshot），不会出现"预览是当前版本、下载是旧版本"的错位。
 	mux.Handle("GET /artifacts/{id}/manifest", auth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		artifactManifest(w, r, artifacts, members, jobs, objects)
+		artifactManifest(w, r, artifacts, members, jobs, objects, projectACLCfg{projects: projects, members: members, recorder: recorder})
 	})))
 	// 成品库删除：owner 级（与 GET /artifacts 跨项目曝光同门禁）。
 	mux.Handle("DELETE /artifacts/{id}", auth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -42,8 +42,8 @@ func registerArtifactRoutes(mux *http.ServeMux, artifacts artifact.Store, member
 }
 
 // artifactManifest 为成品库内嵌预览构建播放清单（B5-M2 播放/预览）。
-// 权限与下载一致（viewer）；时间轴为空的历史成品返回 404，由前端降级为"仅下载"。
-func artifactManifest(w http.ResponseWriter, r *http.Request, artifacts artifact.Store, members membership.Store, jobs JobCreator, objects objectstore.ObjectStore) {
+// 权限与项目访问权一致（viewer 角色 + 项目 owner/协作者）；时间轴为空的历史成品返回 404。
+func artifactManifest(w http.ResponseWriter, r *http.Request, artifacts artifact.Store, members membership.Store, jobs JobCreator, objects objectstore.ObjectStore, acl projectACLCfg) {
 	principal, err := requirePrincipal(r.Context())
 	if err != nil {
 		writeConnectError(w, err)
@@ -60,6 +60,12 @@ func artifactManifest(w http.ResponseWriter, r *http.Request, artifacts artifact
 	}
 	if err != nil {
 		writeConnectError(w, connect.NewError(connect.CodeInternal, err))
+		return
+	}
+	if a == nil || !acl.authorizeHTTP(w, r, a.ProjectID) {
+		if a == nil {
+			http.Error(w, "not found", http.StatusNotFound)
+		}
 		return
 	}
 	if a.TimelineKey == "" {
@@ -211,10 +217,28 @@ func globalArtifacts(w http.ResponseWriter, r *http.Request, artifacts artifact.
 		writeConnectError(w, err)
 		return
 	}
-	list, err := artifacts.ListAll(r.Context(), principal.TenantID)
-	if err != nil {
-		writeConnectError(w, connect.NewError(connect.CodeInternal, err))
+	limit := parseArtifactLimit(r.URL.Query().Get("limit"))
+	cursorTime, cursorID, cerr := decodeArtifactCursor(r.URL.Query().Get("cursor"))
+	if cerr != nil {
+		writeConnectError(w, connect.NewError(connect.CodeInvalidArgument, errors.New("invalid cursor")))
 		return
+	}
+	var list []*artifact.Artifact
+	var hasMore bool
+	if pager, ok := artifacts.(artifactPageLister); ok {
+		list, hasMore, err = pager.ListPage(r.Context(), principal.TenantID, cursorTime, cursorID, limit)
+	} else {
+		// 未实现分页接口的存储（如单测桩）走原全量返回，nextCursor 为空。
+		list, err = artifacts.ListAll(r.Context(), principal.TenantID)
+	}
+	if err != nil {
+		writeConnectError(w, connect.NewError(connect.CodeInternal, errors.New("failed to list artifacts")))
+		return
+	}
+	nextCursor := ""
+	if hasMore && len(list) > 0 {
+		last := list[len(list)-1]
+		nextCursor = encodeArtifactCursor(last.CreatedAt, last.ID)
 	}
 	// 一次聚合覆盖整页：按 artifact 计数，不对每张卡片各发一条 SQL。
 	// 审计事件会被保留期清理，所以这里是「留存期内播放次数」，不是有史以来的累计。
@@ -248,5 +272,5 @@ func globalArtifacts(w http.ResponseWriter, r *http.Request, artifacts artifact.
 			"playCount": playCounts[a.ID],
 		})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"artifacts": out})
+	writeJSON(w, http.StatusOK, map[string]any{"artifacts": out, "nextCursor": nextCursor})
 }

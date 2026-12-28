@@ -4,7 +4,6 @@ import { getSharedManifest, getSharedMeta } from '../api';
 import { describeApiError, isNotFound, settle } from '../apiError';
 import type { PlaybackManifest, SharedMeta } from '../types';
 import { Player } from '../Player';
-import { PublicShell } from '../PublicShell';
 
 // SharedWatch 是**私密分享**的匿名播放页（#95）：/shared/{token}。
 // 与公开广场 /watch/{publicId} 的区别：
@@ -73,26 +72,21 @@ export function SharedWatch({ token }: { token: string }) {
 
   if (metaError) {
     return (
-      <PublicShell>
         <div className="watch-error">
           <p>{metaError}</p>
           <p className="cell-sub">{t('shared.invalidHint')}</p>
         </div>
-      </PublicShell>
     );
   }
   if (!meta) {
     return (
-      <PublicShell>
         <div className="watch-loading">{t('public.loading')}</div>
-      </PublicShell>
     );
   }
 
   return (
-    <PublicShell>
-      <div className="watch">
-        <div className="watch-info">
+    <div className="watch shared-watch">
+      <div className="watch-info">
           <span className="work-kind">{t('shared.privateBadge')}</span>
           <h1>{meta.title || t('shared.untitled')}</h1>
           {meta.passwordProtected && !submitted ? (
@@ -129,6 +123,6 @@ export function SharedWatch({ token }: { token: string }) {
           )}
         </div>
       </div>
-    </PublicShell>
+
   );
 }

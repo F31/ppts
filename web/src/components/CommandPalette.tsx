@@ -3,6 +3,7 @@ import { navigate } from '../router';
 import { useI18n } from '../i18n';
 import { useDialogA11y } from '../a11y';
 import { can } from '../permissions';
+import { Icon, type IconName } from './Icon';
 import { primaryNav, settingsMenus } from '../AppShell';
 import type { Role } from '../types';
 
@@ -11,7 +12,7 @@ type Command = {
   label: string;
   to: string;
   section: 'nav' | 'actions';
-  icon: string;
+  icon: IconName;
 };
 
 function buildCommands(role: Role | undefined, roleReady: boolean, t: (key: string) => string): Command[] {
@@ -25,11 +26,11 @@ function buildCommands(role: Role | undefined, roleReady: boolean, t: (key: stri
   }
   for (const item of settingsMenus) {
     if (roleReady && can(role, item.need)) {
-      cmds.push({ id: `settings:${item.key}`, label: t(item.labelKey), to: item.to, section: 'nav', icon: '🔧' });
+      cmds.push({ id: `settings:${item.key}`, label: t(item.labelKey), to: item.to, section: 'nav', icon: item.icon });
     }
   }
-  cmds.push({ id: 'action:newProject', label: t('palette.newProject'), to: '/projects', section: 'actions', icon: '➕' });
-  cmds.push({ id: 'action:explore', label: t('palette.explore'), to: '/explore', section: 'actions', icon: '🌐' });
+  cmds.push({ id: 'action:newProject', label: t('palette.newProject'), to: '/projects', section: 'actions', icon: 'plus' });
+  cmds.push({ id: 'action:explore', label: t('palette.explore'), to: '/explore', section: 'actions', icon: 'globe' });
   return cmds;
 }
 
@@ -79,7 +80,7 @@ export function CommandPalette({
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
       setSel((s) => Math.max(s - 1, 0));
-    } else if (e.key === 'Enter') {
+    } else if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
       e.preventDefault();
       const c = filtered[sel];
       if (c) run(c);
@@ -121,7 +122,7 @@ export function CommandPalette({
                   onMouseEnter={() => setSel(i)}
                   onClick={() => run(c)}
                 >
-                  <span className="palette-icon" aria-hidden="true">{c.icon}</span>
+                  <span className="palette-icon" aria-hidden="true"><Icon name={c.icon} size={17} /></span>
                   <span className="palette-label">{c.label}</span>
                 </button>
               </Fragment>

@@ -12,9 +12,12 @@ import (
 	pptsv1 "github.com/F31/ppts/gen/ppts/v1"
 	"github.com/F31/ppts/gen/ppts/v1/pptsv1connect"
 	"github.com/F31/ppts/internal/app"
+	"github.com/F31/ppts/internal/audit"
 	"github.com/F31/ppts/internal/integrations/objectstore"
 	"github.com/F31/ppts/internal/media"
+	"github.com/F31/ppts/internal/membership"
 	"github.com/F31/ppts/internal/pipeline"
+	"github.com/F31/ppts/internal/project"
 	"github.com/F31/ppts/internal/tenant"
 )
 
@@ -23,11 +26,18 @@ type PlaybackService struct {
 	jobs    JobCreator
 	objects objectstore.ObjectStore
 	parser  signedURLParser
+	acl     projectACLCfg
 }
 
 func NewPlaybackService(jobs JobCreator, objects objectstore.ObjectStore) *PlaybackService {
 	parser, _ := objects.(signedURLParser)
 	return &PlaybackService{jobs: jobs, objects: objects, parser: parser}
+}
+
+// WithProjectACL 注入项目级 ACL 校验。
+func (s *PlaybackService) WithProjectACL(projects project.ProjectStore, members membership.Reader, recorder audit.Recorder) *PlaybackService {
+	s.acl = projectACLCfg{projects: projects, members: members, recorder: recorder}
+	return s
 }
 
 func (s *PlaybackService) GetNarration(ctx context.Context, req *connect.Request[pptsv1.GetNarrationRequest]) (*connect.Response[pptsv1.GetNarrationResponse], error) {
@@ -38,6 +48,9 @@ func (s *PlaybackService) GetNarration(ctx context.Context, req *connect.Request
 	projectID := strings.TrimSpace(req.Msg.GetProjectId())
 	if projectID == "" {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("project_id is required"))
+	}
+	if _, err := s.acl.authorize(ctx, projectID); err != nil {
+		return nil, err
 	}
 	job, err := s.jobs.LatestSucceededJob(ctx, p.TenantID, projectID, string(pipeline.KindNarration))
 	if errors.Is(err, pipeline.ErrNoSucceededJob) {
@@ -123,57 +136,7 @@ func pageKeysFromParseJob(ctx context.Context, jobs JobCreator, objects objectst
 // signManifestResources 为 timeline 清单生成签名资源列表（timeline 包、SRT/VTT 字幕、页面 PNG、去重音频段）。
 // 控制台 GetManifest 与公开区匿名清单共用，保证前端 Player 拿到的资源结构完全一致。
 func signManifestResources(ctx context.Context, objects objectstore.ObjectStore, parser signedURLParser, tenantID, timelineKey string, bundle *app.TimelineAsset, pagePngKeys []string, ttl time.Duration) ([]*pptsv1.PlaybackResource, error) {
-	// 页面图为可选增强：允许缺图（pagePngKeys 为对齐列表、缺图位置为空串，或整体短于 slides）。
-	if len(pagePngKeys) > len(bundle.Timeline.Slides) {
-		return nil, errors.New("page_png_keys count must not exceed timeline slides")
-	}
-	resources := make([]*pptsv1.PlaybackResource, 0, 2+len(pagePngKeys)+len(bundle.Timeline.Slides))
-	appendSigned := func(rawKey string, typ pptsv1.PlaybackResourceType, slideID, segmentID string) error {
-		key, meta, err := statTenantObject(ctx, objects, tenantID, rawKey)
-		if err != nil {
-			return err
-		}
-		signed, err := objects.SignedURL(ctx, key, objectstore.OpRead, ttl)
-		if err != nil {
-			return err
-		}
-		resources = append(resources, &pptsv1.PlaybackResource{
-			Type: typ, Key: key.String(), SignedUrl: rewriteLocalSignedURL(parser, signed),
-			ContentType: meta.ContentType, SizeBytes: meta.Size, ContentHash: meta.ContentHash,
-			SlideId: slideID, SegmentId: segmentID,
-		})
-		return nil
-	}
-	if err := appendSigned(timelineKey, pptsv1.PlaybackResourceType_PLAYBACK_RESOURCE_TYPE_TIMELINE, "", ""); err != nil {
-		return nil, err
-	}
-	if err := appendSigned(bundle.SRTKey, pptsv1.PlaybackResourceType_PLAYBACK_RESOURCE_TYPE_SUBTITLE_SRT, "", ""); err != nil {
-		return nil, err
-	}
-	if err := appendSigned(bundle.VTTKey, pptsv1.PlaybackResourceType_PLAYBACK_RESOURCE_TYPE_SUBTITLE_VTT, "", ""); err != nil {
-		return nil, err
-	}
-	for i, rawKey := range pagePngKeys {
-		if rawKey == "" {
-			continue // 缺图页：跳过签名，由导出/播放侧降级
-		}
-		if err := appendSigned(rawKey, pptsv1.PlaybackResourceType_PLAYBACK_RESOURCE_TYPE_PAGE_PNG, bundle.Timeline.Slides[i].SlideID, ""); err != nil {
-			return nil, err
-		}
-	}
-	seenAudio := map[string]struct{}{}
-	for _, slide := range bundle.Timeline.Slides {
-		for _, segment := range slide.Segments {
-			if _, ok := seenAudio[segment.AudioKey]; ok {
-				continue
-			}
-			seenAudio[segment.AudioKey] = struct{}{}
-			if err := appendSigned(segment.AudioKey, pptsv1.PlaybackResourceType_PLAYBACK_RESOURCE_TYPE_AUDIO, slide.SlideID, segment.SegmentID); err != nil {
-				return nil, err
-			}
-		}
-	}
-	return resources, nil
+	return buildSignedManifestResources(ctx, objects, parser, tenantID, timelineKey, bundle, pagePngKeys, ttl)
 }
 
 func loadPageManifest(ctx context.Context, objects objectstore.ObjectStore, tenantID, rawKey string) (*app.PageManifest, error) {
@@ -205,68 +168,43 @@ func (s *PlaybackService) GetManifest(ctx context.Context, req *connect.Request[
 	if err != nil {
 		return nil, err
 	}
-	if req.Msg.GetProjectId() == "" || req.Msg.GetTimelineKey() == "" {
+	projectID := strings.TrimSpace(req.Msg.GetProjectId())
+	if projectID == "" || req.Msg.GetTimelineKey() == "" {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("project_id and timeline_key are required"))
+	}
+	if _, err := s.acl.authorize(ctx, projectID); err != nil {
+		return nil, err
 	}
 	ttl := time.Duration(req.Msg.GetTtlSeconds()) * time.Second
 	if ttl <= 0 || ttl > 24*time.Hour {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("ttl_seconds must be between 1 and 86400"))
+	}
+	tlObjKey, err := objectstore.Parse(req.Msg.GetTimelineKey())
+	if err != nil || tlObjKey.EnsureTenant(p.TenantID) != nil || tlObjKey.ProjectID != projectID {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("timeline_key does not belong to project"))
 	}
 	bundle, _, err := loadBundle(ctx, s.objects, p.TenantID, req.Msg.GetTimelineKey())
 	if err != nil {
 		return nil, connect.NewError(connect.CodeInvalidArgument, err)
 	}
 	pagePNGKeys := req.Msg.GetPagePngKeys()
-	// 页面图为可选增强：允许缺图（空串）或整体短于 slides，仅拒绝超出。
+	// 页面图为可选增强：允许缺图（空串）或整体短于 slides，仅拒绝超出；且所有非空页图键必须属于同一项目。
 	if len(pagePNGKeys) > len(bundle.Timeline.Slides) {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("page_png_keys count must not exceed timeline slides"))
 	}
-	expires := time.Now().Add(ttl).Unix()
-	resources := make([]*pptsv1.PlaybackResource, 0, 2+len(pagePNGKeys)+len(bundle.Timeline.Slides))
-	appendSigned := func(rawKey string, typ pptsv1.PlaybackResourceType, slideID, segmentID string) error {
-		key, meta, err := statTenantObject(ctx, s.objects, p.TenantID, rawKey)
-		if err != nil {
-			return err
-		}
-		signed, err := s.objects.SignedURL(ctx, key, objectstore.OpRead, ttl)
-		if err != nil {
-			return err
-		}
-		resources = append(resources, &pptsv1.PlaybackResource{
-			Type: typ, Key: key.String(), SignedUrl: rewriteLocalSignedURL(s.parser, signed),
-			ContentType: meta.ContentType, SizeBytes: meta.Size, ContentHash: meta.ContentHash,
-			SlideId: slideID, SegmentId: segmentID,
-		})
-		return nil
-	}
-	if err := appendSigned(req.Msg.GetTimelineKey(), pptsv1.PlaybackResourceType_PLAYBACK_RESOURCE_TYPE_TIMELINE, "", ""); err != nil {
-		return nil, connect.NewError(connect.CodeInternal, err)
-	}
-	if err := appendSigned(bundle.SRTKey, pptsv1.PlaybackResourceType_PLAYBACK_RESOURCE_TYPE_SUBTITLE_SRT, "", ""); err != nil {
-		return nil, connect.NewError(connect.CodeInternal, err)
-	}
-	if err := appendSigned(bundle.VTTKey, pptsv1.PlaybackResourceType_PLAYBACK_RESOURCE_TYPE_SUBTITLE_VTT, "", ""); err != nil {
-		return nil, connect.NewError(connect.CodeInternal, err)
-	}
-	for i, rawKey := range pagePNGKeys {
+	for _, rawKey := range pagePNGKeys {
 		if rawKey == "" {
-			continue // 缺图页：跳过签名，由导出/播放侧降级
+			continue
 		}
-		if err := appendSigned(rawKey, pptsv1.PlaybackResourceType_PLAYBACK_RESOURCE_TYPE_PAGE_PNG, bundle.Timeline.Slides[i].SlideID, ""); err != nil {
-			return nil, connect.NewError(connect.CodeInternal, err)
+		k, perr := objectstore.Parse(rawKey)
+		if perr != nil || k.EnsureTenant(p.TenantID) != nil || k.ProjectID != projectID {
+			return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("page_png_keys contains key outside project"))
 		}
 	}
-	seenAudio := map[string]struct{}{}
-	for _, slide := range bundle.Timeline.Slides {
-		for _, segment := range slide.Segments {
-			if _, ok := seenAudio[segment.AudioKey]; ok {
-				continue
-			}
-			seenAudio[segment.AudioKey] = struct{}{}
-			if err := appendSigned(segment.AudioKey, pptsv1.PlaybackResourceType_PLAYBACK_RESOURCE_TYPE_AUDIO, slide.SlideID, segment.SegmentID); err != nil {
-				return nil, connect.NewError(connect.CodeInternal, err)
-			}
-		}
+	expires := time.Now().Add(ttl).Unix()
+	resources, err := buildSignedManifestResources(ctx, s.objects, s.parser, p.TenantID, req.Msg.GetTimelineKey(), bundle, pagePNGKeys, ttl)
+	if err != nil {
+		return nil, manifestConnectError(err)
 	}
 	timelineJSON, err := json.Marshal(bundle.Timeline)
 	if err != nil {
@@ -307,11 +245,8 @@ func statTenantObject(ctx context.Context, objects objectstore.ObjectStore, tena
 	if err := key.EnsureTenant(tenantID); err != nil {
 		return objectstore.ObjectKey{}, objectstore.ObjectMeta{}, err
 	}
-	r, meta, err := objects.Get(ctx, key)
+	meta, err := objectstore.StatObject(ctx, objects, key)
 	if err != nil {
-		return objectstore.ObjectKey{}, objectstore.ObjectMeta{}, err
-	}
-	if err := r.Close(); err != nil {
 		return objectstore.ObjectKey{}, objectstore.ObjectMeta{}, err
 	}
 	return key, meta, nil

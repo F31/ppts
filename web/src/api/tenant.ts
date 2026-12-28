@@ -4,7 +4,7 @@
 // **只动了文件边界，实现代码逐行未改**；对外入口仍是 `../api`（由 index.ts 统一转出），
 // 因此既有调用方的 import 路径无需任何改动。
 
-import type { Folder, Member, ProjectOrg, ProjectUsage, Role, StorageUsage, Tag, TenantPolicy, TenantQuota, TenantUsage } from '../types';
+import type { Folder, Member, ProjectOrg, Role, StorageUsage, Tag, TenantPolicy, TenantQuota, TenantUsage } from '../types';
 import type { ClientIdentity } from './identity';
 import { connectJSON, deleteJSON, getJSON, postJSON, putJSON } from './http';
 const RESOURCE_LIST_TIMEOUT_MS = 60_000;
@@ -169,10 +169,6 @@ export async function getQuota(identity: ClientIdentity): Promise<TenantQuota> {
 
 export async function getUsage(identity: ClientIdentity, month?: string): Promise<TenantUsage> {
   return connectJSON<TenantUsage>(identity, '/ppts.v1.TenantService/Usage', { month: month ?? '' });
-}
-
-export async function getProjectUsage(identity: ClientIdentity, projectId: string): Promise<ProjectUsage> {
-  return connectJSON<ProjectUsage>(identity, '/ppts.v1.TenantService/ProjectUsage', { projectId });
 }
 
 export async function getStorageUsage(identity: ClientIdentity): Promise<StorageUsage> {

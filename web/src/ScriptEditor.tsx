@@ -1,5 +1,5 @@
-import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { FormEvent, KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent } from 'react';
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
+import type { KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { useI18n } from './i18n';
 import type { FocusSuggestion, FocusTarget, PronunciationRule, ScriptMode, ScriptRevision, ScriptSegment, SegmentFocus } from './types';
 import type { RewriteAction } from './api';
@@ -25,6 +25,16 @@ import {
   type ScriptHistory,
   type ScriptSnapshot
 } from './scriptHistory';
+import { formatShortClock } from './playerClock';
+import { SegmentRichTextEditor, type SegmentEditorHandle } from './SegmentRichTextEditor';
+import {
+  annotatePronunciation,
+  buildEffectivePronunciationRules,
+  collectLocalPronunciationRules,
+  stripPronunciationMarker,
+  stripPronunciationMarkersByReading,
+  upsertLocalRule
+} from './scriptPronunciation';
 
 export type ScriptEditorStatus = 'saved' | 'dirty' | 'saving' | 'error' | 'conflict';
 
@@ -113,17 +123,14 @@ type Props = {
   focusSuggestionsError?: string | null;
   // onNeedFocusSuggestions：用户点「规则建议」时才触发，由页面发起只读 GET。
   onNeedFocusSuggestions?: () => void;
+  segmentStartUs?: Record<string, number>;
 };
 
-type SegmentEditorHandle = {
-  focus: () => void;
-  getSelection: () => { start: number; end: number };
-  setSelectionRange: (start: number, end: number) => void;
-  value: () => string;
-};
+
 
 // 停顿标记：插入到 spokenText 的朗读提示；发音由 M4 ⑤ 读音 popover 经 〔读：x〕 标记处理。
 const PAUSE_MARKER = '‖';
+
 
 // 重新生成讲稿的三种模式（与生成面板保持一致）。
 const SCRIPT_REGEN_MODES: Array<{ value: ScriptMode; labelKey: string; descKey: string }> = [
@@ -137,7 +144,7 @@ const SAVE_DEBOUNCE_MS = 700;
 const SAVE_RETRY_MS = 300;
 
 export const ScriptEditor = forwardRef<ScriptEditorHandle, Props>(function ScriptEditor(
-  { script, slideTitle, onChange, commit, onCommitError, onStatusChange, canEdit = true, onEdited, onRegenerateScript, scriptBusy, scriptStatusText, scriptError, onRegenerateVoice, voiceBusy, voiceProgress = -1, voiceStatusText, voiceNeedsUpdate, onRewriteText, onRewriteError, onCompareScript, onAddToDictionary, pronunciationRules = [], onNeedPronunciationRules, onEditDictionary, onRemoveDictionary, focusTargets, focusTargetsNote, focusTargetsStatus = 'ready', focusSuggestions, focusSuggestionsStatus = 'idle', focusSuggestionsBand = '', focusSuggestionsError, onNeedFocusSuggestions },
+  { script, slideTitle, onChange, commit, onCommitError, onStatusChange, canEdit = true, onEdited, onRegenerateScript, scriptBusy, scriptStatusText, scriptError, onRegenerateVoice, voiceBusy, voiceProgress = -1, voiceStatusText, voiceNeedsUpdate, onRewriteText, onRewriteError, onCompareScript, onAddToDictionary, pronunciationRules = [], onNeedPronunciationRules, onEditDictionary, onRemoveDictionary, focusTargets, focusTargetsNote, focusTargetsStatus = 'ready', focusSuggestions, focusSuggestionsStatus = 'idle', focusSuggestionsBand = '', focusSuggestionsError, onNeedFocusSuggestions, segmentStartUs },
   ref
 ) {
   const { t } = useI18n();
@@ -683,6 +690,53 @@ export const ScriptEditor = forwardRef<ScriptEditorHandle, Props>(function Scrip
     setPopoverOpen(true);
   };
 
+  // memo 富文本子组件的稳定回调：经 ref 调最新实现，避免每次输入重建闭包击穿 memo。
+  const editSegmentLatestRef = useRef(editSegment);
+  editSegmentLatestRef.current = editSegment;
+  const finishCompositionLatestRef = useRef(finishCompositionIfStuck);
+  finishCompositionLatestRef.current = finishCompositionIfStuck;
+  const needPronRulesLatestRef = useRef(onNeedPronunciationRules);
+  needPronRulesLatestRef.current = onNeedPronunciationRules;
+  const openPronHitLatestRef = useRef(openPronounceForHit);
+  openPronHitLatestRef.current = openPronounceForHit;
+  const activeSlideIdLatestRef = useRef(script.slideId);
+  activeSlideIdLatestRef.current = script.slideId;
+  const segRefCallbacksRef = useRef(new Map<string, (el: SegmentEditorHandle | null) => void>());
+
+  const getSegmentRefCallback = useCallback((segmentId: string) => {
+    const map = segRefCallbacksRef.current;
+    let cb = map.get(segmentId);
+    if (!cb) {
+      cb = (el) => { textareaRefs.current[segmentId] = el; };
+      map.set(segmentId, cb);
+    }
+    return cb;
+  }, []);
+  const handleSegmentFocus = useCallback((segmentId: string) => {
+    setFocusedId(segmentId);
+    needPronRulesLatestRef.current?.();
+  }, []);
+  const handleSegmentCaret = useCallback((_segmentId: string, pos: number) => {
+    caretRef.current = pos;
+  }, []);
+  const handleSegmentChange = useCallback((segmentId: string, value: string) => {
+    editSegmentLatestRef.current(segmentId, value);
+  }, []);
+  const handleSegmentPlainEdit = useCallback((segmentId: string) => {
+    finishCompositionLatestRef.current(segmentId);
+  }, []);
+  const handleSegmentCompositionStart = useCallback(() => {
+    composingRef.current = true;
+  }, []);
+  const handleSegmentCompositionEnd = useCallback(() => {
+    composingRef.current = false;
+    if (saveStateRef.current === 'dirty') scheduleSaveRef.current(activeSlideIdLatestRef.current);
+  }, []);
+  const handleSegmentPronunciationHit = useCallback((pattern: string, replacement: string, source: 'local' | 'dictionary') => {
+    openPronHitLatestRef.current(pattern, replacement, source);
+  }, []);
+  const handleSegmentTooltip = setReadingTooltip;
+
   const insertPronounceMarker = () => {
     if (!popoverReading) return;
     const word = popoverWord.trim();
@@ -848,7 +902,7 @@ export const ScriptEditor = forwardRef<ScriptEditorHandle, Props>(function Scrip
           {t('editor.redo')}
         </button>
         <span className="toolbar-sep" />
-        <button type="button" disabled={!canEdit || rewritingRef.current || targetIds().length === 0} onClick={openPronounce} title={t('editor.pronounceHint')}>
+        <button type="button" data-action="open-pronounce" disabled={!canEdit || rewritingRef.current || targetIds().length === 0} onClick={openPronounce} title={t('editor.pronounceHint')}>
           {t('editor.pronounce')}
         </button>
         <button type="button" disabled={!canEdit || rewritingRef.current || targetIds().length === 0} onClick={() => { setPopoverOpen(false); insertMarker(PAUSE_MARKER); }} title={t('editor.pauseHint')}>
@@ -922,55 +976,6 @@ export const ScriptEditor = forwardRef<ScriptEditorHandle, Props>(function Scrip
         </div>
       )}
 
-      {/* 焦点规则建议：只读拉取 + 人工确认。
-          用户不点就什么都不请求，也不在后台静默预填；采纳写的是本地 FocusMap，
-          再由 applyFocusMap 走与手选完全相同的自动保存通道。 */}
-      {onNeedFocusSuggestions && (
-        <div className="focus-suggest-bar" role="group" aria-label={t('editor.focusSuggestTitle')}>
-          <div className="focus-suggest-actions">
-            <button
-              type="button"
-              className="button-ghost"
-              disabled={!canEdit || focusSuggestionsStatus === 'loading'}
-              onClick={onNeedFocusSuggestions}
-            >
-              {focusSuggestionsStatus === 'loading' ? t('editor.focusSuggestLoading') : t('editor.focusSuggestRefresh')}
-            </button>
-            <button
-              type="button"
-              className="button-ghost"
-              disabled={!canEdit || focusSuggestionsStatus !== 'ready' || uniqueAcceptableCount === 0}
-              onClick={handleAcceptUnique}
-              title={t('editor.focusSuggestAcceptHint')}
-            >
-              {t('editor.focusSuggestAccept', { count: uniqueAcceptableCount })}
-            </button>
-          </div>
-          <p className="focus-suggest-hint">{t('editor.focusSuggestHint')}</p>
-          {focusSuggestionsStatus === 'failed' && (
-            <p className="focus-suggest-error" role="alert">
-              {focusSuggestionsError ?? t('editor.focusSuggestLoadFailed')}
-            </p>
-          )}
-          {focusSuggestionsStatus === 'ready' &&
-            (focusSuggestionsBand && focusSuggestionsBand !== 'structured' ? (
-              <p className="focus-suggest-note">{t('editor.focusSuggestLowConfidence')}</p>
-            ) : focusSuggestions && focusSuggestions.length > 0 ? (
-              <p className="focus-suggest-note">{t('editor.focusSuggestFound', { count: focusSuggestions.length })}</p>
-            ) : (
-              <p className="focus-suggest-note">{t('editor.focusSuggestEmpty')}</p>
-            ))}
-          {suggestionNotice && (
-            <p className="focus-suggest-notice" role="status">
-              {suggestionNotice}
-              <button type="button" className="note-dismiss" onClick={() => setSuggestionNotice(null)} aria-label={t('common.close')}>
-                ×
-              </button>
-            </p>
-          )}
-        </div>
-      )}
-
       {/* 分段编辑（M3 ②）：每段独立卡片，可勾选、独立状态徽标。 */}
       <div className="segment-list">
         {script.segments.map((segment, index) => {
@@ -978,6 +983,8 @@ export const ScriptEditor = forwardRef<ScriptEditorHandle, Props>(function Scrip
           const reviewReason = segmentReviewReason(segment);
           return (
             <article key={segment.segmentId} className={`segment-card ${selected.has(segment.segmentId) ? 'selected' : ''} ${segRewrite ? 'regenerating' : ''}`}>
+              <span className="seg-time-col" aria-hidden="true">{segmentStartUs?.[segment.segmentId] != null ? formatShortClock(segmentStartUs[segment.segmentId]) : String(index + 1).padStart(2, '0')}</span>
+              <div className="seg-card-body">
               <label className="segment-head">
                 <input
                   type="checkbox"
@@ -994,33 +1001,21 @@ export const ScriptEditor = forwardRef<ScriptEditorHandle, Props>(function Scrip
                 )}
               </label>
               <SegmentRichTextEditor
-                ref={(el) => {
-                  textareaRefs.current[segment.segmentId] = el;
-                }}
+                ref={getSegmentRefCallback(segment.segmentId)}
+                segmentId={segment.segmentId}
                 value={texts[segment.segmentId] ?? ''}
                 readOnly={!canEdit || segRewrite}
                 rules={effectivePronunciationRules}
                 tooltipPrefix={t('editor.pronunciationTooltip')}
-                onTooltip={setReadingTooltip}
-                onPronunciationHit={openPronounceForHit}
-                onFocus={() => {
-                  setFocusedId(segment.segmentId);
-                  onNeedPronunciationRules?.();
-                }}
-                onCaretChange={(pos) => {
-                  caretRef.current = pos;
-                }}
-                onChange={(value) => editSegment(segment.segmentId, value)}
-                onPlainEdit={() => finishCompositionIfStuck(script.slideId)}
-                onCompositionStart={() => {
-                  composingRef.current = true;
-                }}
-                onCompositionEnd={() => {
-                  composingRef.current = false;
-                  // 组合确认后文本才算最终：补齐组合期被跳过的调度（沿用统一防抖窗口，连续输入只提交一次）。
-                  if (saveStateRef.current === 'dirty') scheduleSaveRef.current(script.slideId);
-                }}
-                onCompositionCancel={() => finishCompositionIfStuck(script.slideId)}
+                onTooltip={handleSegmentTooltip}
+                onPronunciationHit={handleSegmentPronunciationHit}
+                onFocus={handleSegmentFocus}
+                onCaretChange={handleSegmentCaret}
+                onChange={handleSegmentChange}
+                onPlainEdit={handleSegmentPlainEdit}
+                onCompositionStart={handleSegmentCompositionStart}
+                onCompositionEnd={handleSegmentCompositionEnd}
+                onCompositionCancel={handleSegmentPlainEdit}
               />
               {/* 「这一段指谁」：只在有候选时才有意义，但**永远**显示当前状态——
                   已经指着的段落在列表加载失败时也不能看起来像"没指"。 */}
@@ -1138,10 +1133,60 @@ export const ScriptEditor = forwardRef<ScriptEditorHandle, Props>(function Scrip
                   </div>
                 );
               })()}
+              </div>
             </article>
           );
         })}
       </div>
+
+      {/* 焦点规则建议：只读拉取 + 人工确认。
+          用户不点就什么都不请求，也不在后台静默预填；采纳写的是本地 FocusMap，
+          再由 applyFocusMap 走与手选完全相同的自动保存通道。 */}
+      {onNeedFocusSuggestions && (
+        <div className="focus-suggest-bar" role="group" aria-label={t('editor.focusSuggestTitle')}>
+          <div className="focus-suggest-actions">
+            <button
+              type="button"
+              className="button-ghost"
+              disabled={!canEdit || focusSuggestionsStatus === 'loading'}
+              onClick={onNeedFocusSuggestions}
+            >
+              {focusSuggestionsStatus === 'loading' ? t('editor.focusSuggestLoading') : t('editor.focusSuggestRefresh')}
+            </button>
+            <button
+              type="button"
+              className="button-ghost"
+              disabled={!canEdit || focusSuggestionsStatus !== 'ready' || uniqueAcceptableCount === 0}
+              onClick={handleAcceptUnique}
+              title={t('editor.focusSuggestAcceptHint')}
+            >
+              {t('editor.focusSuggestAccept', { count: uniqueAcceptableCount })}
+            </button>
+          </div>
+          <p className="focus-suggest-hint">{t('editor.focusSuggestHint')}</p>
+          {focusSuggestionsStatus === 'failed' && (
+            <p className="focus-suggest-error" role="alert">
+              {focusSuggestionsError ?? t('editor.focusSuggestLoadFailed')}
+            </p>
+          )}
+          {focusSuggestionsStatus === 'ready' &&
+            (focusSuggestionsBand && focusSuggestionsBand !== 'structured' ? (
+              <p className="focus-suggest-note">{t('editor.focusSuggestLowConfidence')}</p>
+            ) : focusSuggestions && focusSuggestions.length > 0 ? (
+              <p className="focus-suggest-note">{t('editor.focusSuggestFound', { count: focusSuggestions.length })}</p>
+            ) : (
+              <p className="focus-suggest-note">{t('editor.focusSuggestEmpty')}</p>
+            ))}
+          {suggestionNotice && (
+            <p className="focus-suggest-notice" role="status">
+              {suggestionNotice}
+              <button type="button" className="note-dismiss" onClick={() => setSuggestionNotice(null)} aria-label={t('common.close')}>
+                ×
+              </button>
+            </p>
+          )}
+        </div>
+      )}
 
       {/* 讲稿随时可编辑、自动保存。
           操作顺序：先「重新生成讲稿」（选模式），改动后再出现「重新生成语音」。 */}
@@ -1200,7 +1245,7 @@ export const ScriptEditor = forwardRef<ScriptEditorHandle, Props>(function Scrip
         {onCompareScript && (
           <button
             type="button"
-            className="button-ghost script-compare-open"
+            className="button-ghost script-compare-open" data-action="compare-script"
             disabled={scriptBusy}
             onClick={() => onCompareScript()}
             title={t('editor.compareScriptHint')}
@@ -1258,309 +1303,6 @@ export const ScriptEditor = forwardRef<ScriptEditorHandle, Props>(function Scrip
   );
 });
 
-type EffectivePronunciationRule = { pattern: string; replacement: string; source: 'local' | 'dictionary' };
-
-const SegmentRichTextEditor = forwardRef<SegmentEditorHandle, {
-  value: string;
-  readOnly: boolean;
-  rules: EffectivePronunciationRule[];
-  tooltipPrefix: string;
-  onTooltip: (tooltip: { text: string; x: number; y: number } | null) => void;
-  onPronunciationHit?: (pattern: string, replacement: string, source: 'local' | 'dictionary') => void;
-  onFocus: () => void;
-  onCaretChange: (pos: number) => void;
-  onChange: (value: string) => void;
-  onPlainEdit: () => void;
-  onCompositionStart: () => void;
-  onCompositionEnd: () => void;
-  onCompositionCancel: () => void;
-}>(function SegmentRichTextEditor({ value, readOnly, rules, tooltipPrefix, onTooltip, onPronunciationHit, onFocus, onCaretChange, onChange, onPlainEdit, onCompositionStart, onCompositionEnd, onCompositionCancel }, ref) {
-  const rootRef = useRef<HTMLDivElement | null>(null);
-  const pendingCaretRef = useRef<number | null>(null);
-  const lastCaretRef = useRef(0);
-
-  useImperativeHandle(ref, () => ({
-    focus: () => rootRef.current?.focus(),
-    getSelection: () => getEditableSelection(rootRef.current),
-    setSelectionRange: (start, end) => setEditableSelection(rootRef.current, start, end),
-    value: () => rootRef.current?.textContent ?? value,
-  }), [value]);
-
-  useLayoutEffect(() => {
-    renderHighlightedDOM(rootRef.current, value, rules, tooltipPrefix);
-    if (!isEditableFocused(rootRef.current)) return;
-    const pos = pendingCaretRef.current ?? lastCaretRef.current;
-    pendingCaretRef.current = null;
-    const clamped = Math.max(0, Math.min(pos, value.length));
-    lastCaretRef.current = clamped;
-    setEditableSelection(rootRef.current, clamped, clamped);
-  }, [value, rules, tooltipPrefix]);
-
-  const rememberCaret = () => {
-    const selection = getEditableSelection(rootRef.current);
-    lastCaretRef.current = selection.start;
-    onCaretChange(selection.start);
-    return selection;
-  };
-
-  const applyPlainEdit = (selection: { start: number; end: number }, replacement: string) => {
-    const start = Math.max(0, Math.min(selection.start, selection.end, value.length));
-    const end = Math.max(0, Math.min(Math.max(selection.start, selection.end), value.length));
-    const next = value.slice(0, start) + replacement + value.slice(end);
-    const caret = start + replacement.length;
-    pendingCaretRef.current = caret;
-    lastCaretRef.current = caret;
-    onCaretChange(caret);
-    onChange(next);
-  };
-
-  const handleBeforeInput = (event: FormEvent<HTMLDivElement>) => {
-    const native = event.nativeEvent as InputEvent;
-    const selection = getEditableSelection(rootRef.current);
-    if (native.inputType === 'deleteContentBackward') {
-      event.preventDefault();
-      onPlainEdit();
-      if (selection.start !== selection.end) applyPlainEdit(selection, '');
-      else if (selection.start > 0) applyPlainEdit({ start: selection.start - 1, end: selection.end }, '');
-      return;
-    }
-    if (native.inputType === 'deleteContentForward') {
-      event.preventDefault();
-      onPlainEdit();
-      if (selection.start !== selection.end) applyPlainEdit(selection, '');
-      else if (selection.end < value.length) applyPlainEdit({ start: selection.start, end: selection.end + 1 }, '');
-      return;
-    }
-    if (native.inputType === 'insertParagraph' || native.inputType === 'insertLineBreak') {
-      event.preventDefault();
-      onPlainEdit();
-      applyPlainEdit(selection, '\n');
-      return;
-    }
-    if (native.inputType === 'insertText' && native.data !== null) {
-      event.preventDefault();
-      onPlainEdit();
-      applyPlainEdit(selection, native.data);
-    }
-  };
-
-  const handleTooltipMove = (event: ReactMouseEvent<HTMLDivElement>) => {
-    const hit = (event.target as HTMLElement).closest<HTMLElement>('.pronunciation-hit');
-    if (!hit || !rootRef.current?.contains(hit)) {
-      onTooltip(null);
-      return;
-    }
-    const text = hit.dataset.reading;
-    if (text) onTooltip({ text, x: event.clientX + 12, y: event.clientY + 12 });
-  };
-
-  return (
-    <div
-      ref={rootRef}
-      className="script-rich-editor"
-      contentEditable={!readOnly}
-      suppressContentEditableWarning
-      role="textbox"
-      aria-multiline="true"
-      tabIndex={readOnly ? -1 : 0}
-      onFocus={() => {
-        onFocus();
-        rememberCaret();
-      }}
-      onClick={(event) => {
-        const hit = (event.target as HTMLElement).closest<HTMLElement>('.pronunciation-hit');
-        if (hit) {
-          const pattern = hit.dataset.pattern;
-          const replacement = hit.dataset.replacement;
-          const source = hit.dataset.source === 'dictionary' ? 'dictionary' as const : 'local' as const;
-          if (pattern && replacement && onPronunciationHit) {
-            onPronunciationHit(pattern, replacement, source);
-            return;
-          }
-        }
-        rememberCaret();
-      }}
-      onKeyUp={rememberCaret}
-      onMouseUp={rememberCaret}
-      onMouseMove={handleTooltipMove}
-      onMouseLeave={() => onTooltip(null)}
-      onBlur={onCompositionCancel}
-      onBeforeInput={handleBeforeInput}
-      onInput={(event) => {
-        const selection = getEditableSelection(rootRef.current);
-        pendingCaretRef.current = selection.start;
-        lastCaretRef.current = selection.start;
-        onCaretChange(selection.start);
-        onChange(event.currentTarget.textContent ?? '');
-      }}
-      onCompositionStart={onCompositionStart}
-      onCompositionEnd={(event) => {
-        const selection = getEditableSelection(rootRef.current);
-        pendingCaretRef.current = selection.start;
-        lastCaretRef.current = selection.start;
-        onCompositionEnd();
-        onChange(event.currentTarget.textContent ?? '');
-      }}
-    />
-  );
-});
-
-function buildEffectivePronunciationRules(
-  rules: PronunciationRule[],
-  localRules: Array<{ pattern: string; replacement: string }>,
-): EffectivePronunciationRule[] {
-  const out: EffectivePronunciationRule[] = [];
-  const seen = new Set<string>();
-  for (const rule of localRules) {
-    const pattern = rule.pattern.trim();
-    const replacement = rule.replacement.trim();
-    if (!pattern || !replacement || seen.has(pattern)) continue;
-    seen.add(pattern);
-    out.push({ pattern, replacement, source: 'local' });
-  }
-  for (const rule of rules) {
-    const pattern = rule.pattern.trim();
-    const replacement = rule.replacement.trim();
-    if (!rule.enabled || !pattern || !replacement || seen.has(pattern)) continue;
-    seen.add(pattern);
-    out.push({ pattern, replacement, source: 'dictionary' });
-  }
-  return out.sort((a, b) => b.pattern.length - a.pattern.length);
-}
-
-function renderHighlightedDOM(root: HTMLElement | null, text: string, rules: EffectivePronunciationRule[], tooltipPrefix: string) {
-  if (!root) return;
-  if (!text) {
-    root.replaceChildren(document.createElement('br'));
-    return;
-  }
-  if (rules.length === 0) {
-    root.replaceChildren(document.createTextNode(text));
-    return;
-  }
-  const fragment = document.createDocumentFragment();
-  let i = 0;
-  while (i < text.length) {
-    const hit = rules.find((rule) => text.startsWith(rule.pattern, i));
-    if (!hit) {
-      fragment.append(document.createTextNode(text[i]));
-      i += 1;
-      continue;
-    }
-    const mark = document.createElement('mark');
-    mark.className = `pronunciation-hit ${hit.source}`;
-    mark.dataset.reading = `${tooltipPrefix}${hit.replacement}`;
-    mark.dataset.pattern = hit.pattern;
-    mark.dataset.replacement = hit.replacement;
-    mark.dataset.source = hit.source;
-    mark.textContent = hit.pattern;
-    fragment.append(mark);
-    i += hit.pattern.length;
-  }
-  root.replaceChildren(fragment);
-}
-
-function getEditableSelection(root: HTMLElement | null): { start: number; end: number } {
-  const selection = window.getSelection();
-  if (!root || !selection || selection.rangeCount === 0) return { start: 0, end: 0 };
-  const range = selection.getRangeAt(0);
-  if (!root.contains(range.startContainer) || !root.contains(range.endContainer)) return { start: 0, end: 0 };
-  const startRange = range.cloneRange();
-  startRange.selectNodeContents(root);
-  startRange.setEnd(range.startContainer, range.startOffset);
-  const endRange = range.cloneRange();
-  endRange.selectNodeContents(root);
-  endRange.setEnd(range.endContainer, range.endOffset);
-  return { start: startRange.toString().length, end: endRange.toString().length };
-}
-
-function setEditableSelection(root: HTMLElement | null, start: number, end: number) {
-  if (!root) return;
-  const selection = window.getSelection();
-  if (!selection) return;
-  const range = document.createRange();
-  const startPos = findTextPosition(root, start);
-  const endPos = findTextPosition(root, end);
-  range.setStart(startPos.node, startPos.offset);
-  range.setEnd(endPos.node, endPos.offset);
-  selection.removeAllRanges();
-  selection.addRange(range);
-}
-
-function isEditableFocused(root: HTMLElement | null): boolean {
-  const active = document.activeElement;
-  return !!root && active === root;
-}
-
-function findTextPosition(root: HTMLElement, offset: number): { node: Node; offset: number } {
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-  let remaining = Math.max(0, offset);
-  let last: Text | null = null;
-  while (walker.nextNode()) {
-    const node = walker.currentNode as Text;
-    last = node;
-    if (remaining <= node.data.length) return { node, offset: remaining };
-    remaining -= node.data.length;
-  }
-  if (last) return { node: last, offset: last.data.length };
-  return { node: root, offset: 0 };
-}
-
-function collectLocalPronunciationRules(segments: ScriptSegment[]): Array<{ pattern: string; replacement: string }> {
-  const out: Array<{ pattern: string; replacement: string }> = [];
-  const seen = new Set<string>();
-  for (const segment of segments) {
-    const text = segment.spokenText || segment.displayText;
-    for (const rule of extractSpokenPronunciations(text)) {
-      const pattern = rule.pattern.trim();
-      if (!pattern || !rule.replacement.trim() || seen.has(pattern)) continue;
-      seen.add(pattern);
-      out.push({ pattern, replacement: rule.replacement.trim() });
-    }
-  }
-  return out;
-}
-
-function upsertLocalRule(current: Array<{ pattern: string; replacement: string }>, pattern: string, replacement: string): Array<{ pattern: string; replacement: string }> {
-  const p = pattern.trim();
-  if (!p || !replacement.trim()) return current;
-  const next = current.filter((rule) => rule.pattern !== p);
-  next.push({ pattern: p, replacement: replacement.trim() });
-  return next;
-}
-
-function extractSpokenPronunciations(text: string): Array<{ pattern: string; replacement: string }> {
-  const out: Array<{ pattern: string; replacement: string }> = [];
-  let searchFrom = 0;
-  while (searchFrom < text.length) {
-    const markerStart = text.indexOf('〔读：', searchFrom);
-    if (markerStart === -1) break;
-    const markerEnd = text.indexOf('〕', markerStart + 3);
-    if (markerEnd === -1) break;
-    const replacement = text.slice(markerStart + 3, markerEnd).trim();
-    const pattern = precedingPronunciationPattern(text.slice(0, markerStart));
-    if (pattern && replacement) out.push({ pattern, replacement });
-    searchFrom = markerEnd + 1;
-  }
-  return out;
-}
-
-function precedingPronunciationPattern(prefix: string): string {
-  const trimmed = prefix.replace(/\s+$/u, '');
-  const boundary = Math.max(
-    trimmed.lastIndexOf('〔读：'),
-    trimmed.lastIndexOf('\n'),
-    trimmed.lastIndexOf('\t'),
-    trimmed.lastIndexOf('，'),
-    trimmed.lastIndexOf('。'),
-    trimmed.lastIndexOf('；'),
-    trimmed.lastIndexOf('：'),
-    trimmed.lastIndexOf('、'),
-    trimmed.lastIndexOf(' ')
-  );
-  const raw = trimmed.slice(boundary + 1).trim();
-  return raw.length > 64 ? '' : raw;
-}
 
 function initialTexts(script: ScriptRevision): Record<string, string> {
   const out: Record<string, string> = {};
@@ -1571,95 +1313,5 @@ function initialTexts(script: ScriptRevision): Record<string, string> {
 function initialSpokenTexts(script: ScriptRevision): Record<string, string> {
   const out: Record<string, string> = {};
   for (const segment of script.segments) out[segment.segmentId] = segment.spokenText || segment.displayText;
-  return out;
-}
-
-function annotatePronunciation(text: string, word: string, reading: string): string {
-  if (!word || !reading) return text;
-  const marker = `〔读：${reading}〕`;
-  let out = '';
-  let i = 0;
-  while (i < text.length) {
-    if (text.startsWith('〔读：', i)) {
-      const close = text.indexOf('〕', i + 3);
-      if (close === -1) {
-        out += text.slice(i);
-        break;
-      }
-      out += text.slice(i, close + 1);
-      i = close + 1;
-      continue;
-    }
-    if (text.startsWith(word, i)) {
-      out += word;
-      i += word.length;
-      if (text.startsWith('〔读：', i)) {
-        const close = text.indexOf('〕', i + 3);
-        if (close !== -1) i = close + 1;
-      }
-      out += marker;
-      continue;
-    }
-    out += text[i];
-    i += 1;
-  }
-  return out;
-}
-
-// stripPronunciationMarker：移除文本中所有"word 后紧跟的 〔读：x〕"标记，保留 word 本身。
-function stripPronunciationMarker(text: string, word: string): string {
-  if (!word) return text;
-  let out = '';
-  let i = 0;
-  while (i < text.length) {
-    if (text.startsWith('〔读：', i)) {
-      const close = text.indexOf('〕', i + 3);
-      if (close === -1) {
-        out += text.slice(i);
-        break;
-      }
-      out += text.slice(i, close + 1);
-      i = close + 1;
-      continue;
-    }
-    if (text.startsWith(word, i)) {
-      out += word;
-      i += word.length;
-      if (text.startsWith('〔读：', i)) {
-        const close = text.indexOf('〕', i + 3);
-        if (close !== -1) i = close + 1;
-      }
-      continue;
-    }
-    out += text[i];
-    i += 1;
-  }
-  return out;
-}
-
-// stripPronunciationMarkersByReading：移除文本中所有读音等于 reading 的 〔读：reading〕 标记（保留原词）。
-function stripPronunciationMarkersByReading(text: string, reading: string): string {
-  if (!reading) return text;
-  let out = '';
-  let i = 0;
-  while (i < text.length) {
-    if (text.startsWith('〔读：', i)) {
-      const close = text.indexOf('〕', i + 3);
-      if (close === -1) {
-        out += text.slice(i);
-        break;
-      }
-      const content = text.slice(i + 3, close);
-      if (content === reading) {
-        i = close + 1;
-        continue;
-      }
-      out += text.slice(i, close + 1);
-      i = close + 1;
-      continue;
-    }
-    out += text[i];
-    i += 1;
-  }
   return out;
 }

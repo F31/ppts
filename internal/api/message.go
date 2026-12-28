@@ -119,7 +119,7 @@ func (h *MessageHandler) saveEmail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req emailRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20)).Decode(&req); err != nil {
 		http.Error(w, `{"code":"invalid","message":"invalid request body"}`, http.StatusBadRequest)
 		return
 	}
@@ -163,7 +163,7 @@ func (h *MessageHandler) testEmail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req emailTestRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20)).Decode(&req); err != nil {
 		http.Error(w, `{"code":"invalid","message":"invalid request body"}`, http.StatusBadRequest)
 		return
 	}
@@ -225,7 +225,7 @@ func (h *MessageHandler) saveSMS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req smsRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20)).Decode(&req); err != nil {
 		http.Error(w, `{"code":"invalid","message":"invalid request body"}`, http.StatusBadRequest)
 		return
 	}

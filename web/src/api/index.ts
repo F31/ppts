@@ -5,14 +5,14 @@
 // 因此 `import { listProjects } from './api'` 这类既有写法不受影响（目录解析自动命中本文件）。
 // 新增接口请直接落到对应域文件并在下方补一行转出。
 
-export { setScriptLanguagePreference, setSourceRevisionPreference } from './identity';
 export type { ClientIdentity } from './identity';
-export { getAuthConfig, registerEmail, loginEmail, logoutSession, verifyEmail, resendVerification, forgotPassword, resetPassword, changePassword } from './auth';
+export { getAuthSession, getAuthConfig, registerEmail, loginEmail, logoutSession, verifyEmail, forgotPassword, resetPassword, changePassword } from './auth';
+export type { AuthSessionInfo } from './auth';
 export type { EmailAuthResult, AuthConfig } from './auth';
 export { getPlaybackManifest } from './playback';
-export { listProjects, listArchivedProjects, listAllProjects, restoreProject, listProjectsPage, getProject, createProject, archiveProject, getProjectSlides, getSourceRevisions, deleteSourceRevision, updatePptDisplayName, downloadSourceRevision, getSlideNotes, setSlideNotes, getSlideRenderURLs, getProjectParseStatus } from './projects';
+export { listProjects, listArchivedProjects, restoreProject, listProjectsPage, getProject, createProject, archiveProject, getProjectSlides, getSourceRevisions, deleteSourceRevision, updatePptDisplayName, downloadSourceRevision, getSlideNotes, setSlideNotes, getSlideRenderURLs, getProjectParseStatus } from './projects';
 export type { ArchivedProject, ProjectPage, SourceRevisionSummary, SlideRenderURL, ProjectParseStatus } from './projects';
-export { setSlideScriptSource, getSlideScriptSources, getScript, listProjectScripts, updateScript, regenerateSegments, rewriteScriptText, regenerateScriptDraft, getScriptCompare, getFocusTargets, getFocusSuggestions } from './scripts';
+export { setSlideScriptSource, getSlideScriptSources, getScript, listProjectScripts, updateScript, rewriteScriptText, regenerateScriptDraft, getScriptCompare, getFocusTargets, getFocusSuggestions } from './scripts';
 export type { SlideScriptSource, UpdateScriptResult, RewriteAction, ScriptCompareData, FocusTargets } from './scripts';
 export { createGeneration, estimateNarration, getNarrationDraftCount, getProjectArtifacts, getLibraryArtifacts, getArtifactManifest, deleteArtifact, getRevisionVoiceStatus, getNarrationStale, getNarration, getRevisionNarration } from './narration';
 export type { NarrationEstimate, ProjectArtifact, LibraryArtifact, NarrationSlideStale, RevisionVoiceStatus, SynthesisStats, NarrationStatus } from './narration';
@@ -29,7 +29,7 @@ export { listVoiceClones, createVoiceClone, renameVoiceClone, deleteVoiceClone, 
 export type { VoiceClone, VoiceCloneList, VoiceCloneCapability, VoiceCloneGateway, VoiceCloneStatus, CreateVoiceCloneInput, VoiceClonePreviewResult } from './voiceClone';
 export { listJobs, listJobsPage, getJob, getJobDetail, getJobsSummary, getJobsPage, cancelJob, retryFailedJob, watchJobEvents } from './jobs';
 export type { JobPage, JobStepState, JobStep, JobScope, JobExtras, JobDetail, JobListSort, JobListRow, JobsPageResult, JobEventMessage } from './jobs';
-export { listMembers, updateMemberProfile, getMyProfile, saveMyProfile, listTags, createTag, renameTag, deleteTag, listFolders, createFolder, renameFolder, deleteFolder, listProjectOrganization, attachTag, detachTag, moveProject, setMemberRole, removeMember, getQuota, getUsage, getProjectUsage, getStorageUsage, getPolicy } from './tenant';
+export { listMembers, updateMemberProfile, getMyProfile, saveMyProfile, listTags, createTag, renameTag, deleteTag, listFolders, createFolder, renameFolder, deleteFolder, listProjectOrganization, attachTag, detachTag, moveProject, setMemberRole, removeMember, getQuota, getUsage, getStorageUsage, getPolicy } from './tenant';
 export type { MyProfile } from './tenant';
 export { createExport, createDownload, createArtifactExport, getAnimationExportOptions, animationSpecsOf } from './export';
 export type { AnimationExportOptions, AnimationExportPage, AnimationExportSpec, ExportJobResult } from './export';
@@ -37,7 +37,7 @@ export { getAnimationAnchors, getStaleAnimationAnchors, getAnimationSpec, getDef
 export type { AnimationScope, AnimationPreview, AnimationPreviewCapability, AnimationPrefillResponse, AnimationPrefillStatus, AnimationApplyAllScope, AnimationApplyAllSlide, AnimationApplyAllResponse, AnimationBatchSnapshot, AnimationBatchResponse, AnimationBatchRestoreResponse } from './animation';
 export { listDictionaries, createDictionary, updateDictionary, deleteDictionary } from './pronunciation';
 export { listContextRules, createContextRule, updateContextRule, deleteContextRule } from './contextrules';
-export { listPublicWorks, getShowcaseWork, getShowcaseManifest, publishWork, featureWork, reviewWork, deleteWork, recallWork, listMyPublications, listReviewQueue } from './public';
+export { listPublicWorks, getShowcaseWork, getShowcaseManifest, reviewWork, deleteWork, recallWork, listMyPublications, listReviewQueue } from './public';
 export type { PublicationKind, PublicationStatus, PublicWork, PublicWorkPage } from './public';
 export { getSharedMeta, getSharedManifest, shareUrl } from './share';
 export { listArtifactShareLinks, createArtifactShareLink, revokeArtifactShareLink, getArtifactShareStats } from './artifactShare';

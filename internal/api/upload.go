@@ -17,6 +17,7 @@ import (
 	"github.com/F31/ppts/internal/audit"
 	"github.com/F31/ppts/internal/integrations/objectstore"
 	"github.com/F31/ppts/internal/membership"
+	"github.com/F31/ppts/internal/project"
 	"github.com/F31/ppts/internal/upload"
 )
 
@@ -32,6 +33,7 @@ type UploadService struct {
 	parser  signedURLParser
 	members membership.Reader
 	audit   audit.Recorder
+	acl     projectACLCfg
 }
 
 // NewUploadService 创建 transport。objects 为本地后端时用于把 local:// 链接重写为 HTTP 相对路径。
@@ -40,12 +42,21 @@ func NewUploadService(svc *app.UploadService, objects objectstore.ObjectStore, m
 	return &UploadService{svc: svc, parser: parser, members: members, audit: recorder}
 }
 
+// WithProjectACL 注入项目级 ACL（上传会写入项目源版本，必须校验项目访问权）。
+func (s *UploadService) WithProjectACL(projects project.ProjectStore) *UploadService {
+	s.acl = projectACLCfg{projects: projects, members: s.members, recorder: s.audit}
+	return s
+}
+
 func (s *UploadService) CreateUpload(ctx context.Context, req *connect.Request[pptsv1.CreateUploadRequest]) (*connect.Response[pptsv1.CreateUploadResponse], error) {
 	p, err := requirePrincipal(ctx)
 	if err != nil {
 		return nil, err
 	}
 	if err := requireRole(ctx, s.members, membership.RoleEditor); err != nil {
+		return nil, err
+	}
+	if _, err := s.acl.authorize(ctx, strings.TrimSpace(req.Msg.GetProjectId())); err != nil {
 		return nil, err
 	}
 	res, err := s.svc.CreateUpload(ctx, p.TenantID, app.UploadRequest{
@@ -78,6 +89,9 @@ func (s *UploadService) CompleteUpload(ctx context.Context, req *connect.Request
 	if err := requireRole(ctx, s.members, membership.RoleEditor); err != nil {
 		return nil, err
 	}
+	if !s.authorizeUploadSession(ctx, req.Msg.GetUploadId()) {
+		return nil, connect.NewError(connect.CodeNotFound, errors.New("upload not found"))
+	}
 	srcRevID, jobID, err := s.svc.CompleteUpload(ctx, p.TenantID, req.Msg.GetUploadId(), req.Msg.GetExpectedHash(), req.Msg.GetSizeBytes())
 	if err != nil {
 		return nil, uploadError(err)
@@ -97,6 +111,9 @@ func (s *UploadService) AbortUpload(ctx context.Context, req *connect.Request[pp
 	}
 	if err := requireRole(ctx, s.members, membership.RoleEditor); err != nil {
 		return nil, err
+	}
+	if !s.authorizeUploadSession(ctx, req.Msg.GetUploadId()) {
+		return nil, connect.NewError(connect.CodeNotFound, errors.New("upload not found"))
 	}
 	if err := s.svc.AbortUpload(ctx, p.TenantID, req.Msg.GetUploadId()); err != nil {
 		return nil, uploadError(err)
@@ -123,6 +140,22 @@ func rewriteLocalSignedURL(parser signedURLParser, signed string) string {
 	key := strings.TrimPrefix(u.Path, "/")
 	q := u.Query()
 	return "/ppts/object/" + key + "?" + q.Encode()
+}
+
+func (s *UploadService) authorizeUploadSession(ctx context.Context, uploadID string) bool {
+	if !s.acl.enabled() {
+		return true
+	}
+	p, err := requirePrincipal(ctx)
+	if err != nil {
+		return false
+	}
+	ses, err := s.svc.GetUploadSession(ctx, p.TenantID, uploadID)
+	if err != nil || ses == nil {
+		return false
+	}
+	_, err = s.acl.authorize(ctx, ses.ProjectID)
+	return err == nil
 }
 
 func uploadError(err error) error {

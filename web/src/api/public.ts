@@ -7,7 +7,7 @@
 import { requestJSON } from '../core';
 import type { PlaybackManifest } from '../types';
 import type { ClientIdentity } from './identity';
-import { connectJSON } from './http';
+
 import { identityHeaders } from './identity';
 // ---- 公开区（/public/*，V1.6 C-1） ----
 // 匿名只读接口（list/get）无需身份；写接口（发布/精选/审核/删除）带身份头。
@@ -59,30 +59,6 @@ export async function getShowcaseWork(publicId: string): Promise<PublicWork> {
 // 与控制台 getPlaybackManifest 同构，但走原生 HTTP 匿名端点、无需鉴权；narration 未就绪时返回 404。
 export async function getShowcaseManifest(publicId: string): Promise<PlaybackManifest> {
   return publicGet<PlaybackManifest>(`/showcase/${encodeURIComponent(publicId)}/manifest`);
-}
-
-export async function publishWork(
-  identity: ClientIdentity,
-  input: { projectId: string; title: string; summary?: string; coverObjectKey?: string }
-): Promise<PublicWork> {
-  return connectJSON<PublicWork>(identity, '/public/works', {
-    project_id: input.projectId,
-    title: input.title,
-    summary: input.summary ?? '',
-    cover_object_key: input.coverObjectKey ?? ''
-  });
-}
-
-export async function featureWork(
-  identity: ClientIdentity,
-  input: { projectId: string; title: string; summary?: string; coverObjectKey?: string }
-): Promise<PublicWork> {
-  return connectJSON<PublicWork>(identity, '/public/featured', {
-    project_id: input.projectId,
-    title: input.title,
-    summary: input.summary ?? '',
-    cover_object_key: input.coverObjectKey ?? ''
-  });
 }
 
 // authedJSON 兼容非 POST 方法（审核用 PUT、删除用 DELETE）。

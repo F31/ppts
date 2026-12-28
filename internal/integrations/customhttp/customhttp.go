@@ -18,6 +18,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/F31/ppts/internal/integrations/httpguard"
 )
 
 // 请求体格式。
@@ -255,6 +257,9 @@ func (c *Config) Validate() error {
 			if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 				return errors.New("请求路径的完整 URL 必须是 http(s)://host/...")
 			}
+			if err := httpguard.ValidateURL(p, httpguard.DefaultOptions()); err != nil {
+				return err
+			}
 		} else if strings.HasPrefix(p, "//") {
 			return errors.New("请求路径应为相对路径（如 /v1/audio/speech）或完整 http(s) URL")
 		}
@@ -328,6 +333,9 @@ func (c *Config) validateClone() error {
 			u, err := url.Parse(p)
 			if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 				return errors.New("克隆请求路径的完整 URL 必须是 http(s)://host/...")
+			}
+			if err := httpguard.ValidateURL(p, httpguard.DefaultOptions()); err != nil {
+				return err
 			}
 		}
 	}

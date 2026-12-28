@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { ConnectError, listAuditArchives, listAuditEvents, type ClientIdentity } from './api';
 import { useI18n } from './i18n';
 import type { AuditArchiveFile, AuditEvent } from './types';
+import { Icon } from './components/Icon';
 
 type Props = {
   identity: ClientIdentity;
@@ -79,13 +80,13 @@ export function AuditPanel({ identity }: Props) {
   }, [load]);
 
   return (
-    <section className="audit-panel" aria-label={t('audit.aria')}>
+    <section className="audit-panel modern-audit" aria-label={t('audit.aria')}>
       <header>
         <div>
           <span className="eyebrow">{t('audit.eyebrow')}</span>
           <h2>{t('audit.title')}</h2>
         </div>
-        <button type="button" disabled={state.loading} onClick={() => void load()}>
+        <button type="button" className="button-ghost" disabled={state.loading} onClick={() => void load()}>
           {state.loading ? t('audit.refreshing') : t('common.refresh')}
         </button>
       </header>
@@ -114,12 +115,15 @@ export function AuditPanel({ identity }: Props) {
         ) : (
           state.events.map((event) => (
             <article key={event.id}>
-              <div>
+              <span className="audit-event-dot" aria-hidden="true" />
+              <div className="audit-event-main">
+              <div className="audit-event-top">
                 <strong>{actorLabel(event)}</strong>
                 <span>{formatTime(event.createdAtUnix, locale)}</span>
               </div>
-              <p>{actionLabel(event)}</p>
-              <small>{t('audit.clientIp')}: {event.clientIp || '—'}</small>
+              <p className="audit-event-action">{actionLabel(event)}</p>
+              <small className="audit-event-ip">{t('audit.clientIp')}: {event.clientIp || '—'}</small>
+              </div>
             </article>
           ))
         )}
@@ -133,7 +137,7 @@ export function AuditPanel({ identity }: Props) {
         ) : (
           state.archives.map((file) => (
             <div key={file.objectKey}>
-              <span>{file.objectKey}</span>
+              <span className="audit-archive-name" title={file.objectKey}><Icon name="file" size={14} />{file.objectKey}</span>
               <small>{formatSize(file.sizeBytes)} · {formatTime(file.updatedAtUnix, locale)}</small>
             </div>
           ))

@@ -56,6 +56,9 @@ type voicePreviewDeps struct {
 	projects      project.ProjectStore
 	members       membership.Reader
 	recorder      audit.Recorder
+	limiter       *sharedLimiter
+	usage         voicePreviewUsage
+	priceVersion  string
 }
 
 // registerVoicePreviewRoutes 挂载 POST /projects/{pid}/voice-preview。
@@ -186,6 +189,14 @@ func voicePreview(w http.ResponseWriter, r *http.Request, deps voicePreviewDeps)
 		return
 	}
 
+	finishCost, costAllowed := beginVoicePreviewCost(w, r, deps, text)
+	if !costAllowed {
+		return
+	}
+	billedMS := int64(0)
+	costSettled := false
+	defer func() { finishCost(billedMS, costSettled) }()
+
 	started := time.Now()
 	result, err := provider.Synthesize(ctx, tts.SynthesisRequest{
 		LogicalOpID:   "voice-preview:" + projectID + ":" + voice,
@@ -215,6 +226,7 @@ func voicePreview(w http.ResponseWriter, r *http.Request, deps voicePreviewDeps)
 		return
 	}
 
+	billedMS, costSettled = result.RealDurationMS, true
 	observability.VoicePreview("ok")
 	w.Header().Set("Content-Type", detectAudioFormat(result.Format))
 	w.Header().Set("Content-Length", strconv.Itoa(len(result.Audio)))

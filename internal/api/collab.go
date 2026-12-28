@@ -18,7 +18,7 @@ import (
 	"github.com/F31/ppts/internal/tenant"
 )
 
-// registerCollabRoutes 挂载私密分享与协作者原生 HTTP 端点（buf/protoc 不可用，不新增 Connect RPC；#95）。
+// registerCollabRoutes 挂载私密分享与协作者原生 HTTP 端点（历史原生 HTTP 契约保留；proto 生成链已由 scripts/proto-codegen-check.sh 验证；#95）。
 //
 // 与「发布到公开作品广场」是两种**完全不同**的能力，不共用一个开关：
 // 公开广场面向所有匿名访问者且需审核；私密分享只面向持有链接的人，不出现在广场。
@@ -171,7 +171,7 @@ func inviteCollaborator(w http.ResponseWriter, r *http.Request, projects project
 		Email string `json:"email"`
 		Role  string `json:"role"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20)).Decode(&body); err != nil {
 		writeConnectError(w, connect.NewError(connect.CodeInvalidArgument, err))
 		return
 	}
@@ -233,7 +233,7 @@ func updateCollaborator(w http.ResponseWriter, r *http.Request, projects project
 	var body struct {
 		Role string `json:"role"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20)).Decode(&body); err != nil {
 		writeConnectError(w, connect.NewError(connect.CodeInvalidArgument, err))
 		return
 	}
@@ -304,7 +304,7 @@ func createShareLink(w http.ResponseWriter, r *http.Request, projects project.Pr
 		Password      string `json:"password"`
 		ExpiresInDays int    `json:"expiresInDays"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20)).Decode(&body); err != nil {
 		writeConnectError(w, connect.NewError(connect.CodeInvalidArgument, err))
 		return
 	}

@@ -46,6 +46,8 @@ func (e *HTTPError) Error() string {
 // ClientConfig 是渲染客户端配置。
 type ClientConfig struct {
 	BaseURL string
+	// Token 渲染服务 Bearer 令牌；空时回退环境变量 PPTS_RENDERER_TOKEN。
+	Token string
 	// HTTPClient 可注入（测试用）；nil 时按 Timeout 构造。
 	HTTPClient *http.Client
 	// Retries 是重试次数（不含首次）。0 会用默认值 2。
@@ -81,6 +83,11 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 		}
 		hc = &http.Client{Timeout: timeout}
 	}
+	token := cfg.Token
+	if token == "" {
+		token = TokenFromEnv()
+	}
+	hc = withRendererClientToken(hc, token)
 	retries := cfg.Retries
 	if retries <= 0 {
 		retries = 2

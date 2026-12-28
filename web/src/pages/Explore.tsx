@@ -3,6 +3,7 @@ import { Link } from '../router';
 import { useI18n } from '../i18n';
 import { listPublicWorks, type PublicWork, type PublicationKind } from '../api';
 import { describeApiError } from '../apiError';
+import { Icon } from '../components/Icon';
 
 type Tab = Extract<PublicationKind, 'featured' | 'user'>;
 
@@ -11,6 +12,7 @@ type Tab = Extract<PublicationKind, 'featured' | 'user'>;
 export function Explore() {
   const { t } = useI18n();
   const [tab, setTab] = useState<Tab>('featured');
+  const [query, setQuery] = useState('');
   const [works, setWorks] = useState<PublicWork[]>([]);
   const [loading, setLoading] = useState(true);
   // A26：加载失败不能伪装成"暂无作品"，否则观众会以为广场是空的。
@@ -40,13 +42,18 @@ export function Explore() {
     };
   }, [tab, t, reloadKey]);
 
+  const visibleWorks = query.trim()
+    ? works.filter((w) => `${w.title} ${w.summary ?? ''}`.toLowerCase().includes(query.trim().toLowerCase()))
+    : works;
+
   return (
-    <div className="explore">
+    <div className="explore explore-modern">
       <section className="explore-hero">
         <h1>{t('public.heroTitle')}</h1>
         <p>{t('public.heroSubtitle')}</p>
       </section>
 
+      <div className="explore-toolbar">
       <div className="explore-tabs" role="tablist">
         <button
           type="button"
@@ -67,6 +74,11 @@ export function Explore() {
           {t('public.tabUser')}
         </button>
       </div>
+        <label className="explore-search">
+          <Icon name="search" size={15} />
+          <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder={t('public.searchPlaceholder')} aria-label={t('public.searchPlaceholder')} />
+        </label>
+      </div>
 
       {loading ? (
         <div className="explore-loading">{t('public.loading')}</div>
@@ -79,16 +91,16 @@ export function Explore() {
             {t('common.retry')}
           </button>
         </div>
-      ) : works.length === 0 ? (
+      ) : visibleWorks.length === 0 ? (
         <div className="explore-empty">{t('public.empty')}</div>
       ) : (
         <div className="work-grid">
-          {works.map((w) => (
+          {visibleWorks.map((w) => (
             <Link key={w.public_id ?? w.id} to={`/watch/${w.public_id ?? w.id}`} className="work-card">
               {w.cover_url ? (
                 <img className="work-cover" src={w.cover_url} alt={w.title} loading="lazy" />
               ) : (
-                <div className="work-cover placeholder">{t('public.noCover')}</div>
+                <div className="work-cover placeholder"><Icon name="play" size={22} /><span>{t('public.noCover')}</span></div>
               )}
               <div className="work-meta">
                 <span className="work-kind">{w.kind === 'featured' ? t('public.kindFeatured') : t('public.kindUser')}</span>

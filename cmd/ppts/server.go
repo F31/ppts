@@ -188,6 +188,19 @@ func runServer() error {
 	voiceSettings := stores.voiceSettingsStore()
 	voiceClones := stores.voiceCloneStore()
 
+	if err := api.ValidateAuthSecretStrength(config.String("PPTS_JWT_SECRET", ""), config.String("PPTS_PASSWORD_PEPPER", ""), stores.pg != nil && config.String("PPTS_JWT_SECRET", "") != ""); err != nil {
+		return err
+	}
+	if stores.pg != nil {
+		base := api.NormalizePublicBaseURL(config.String("PPTS_PUBLIC_BASE_URL", ""))
+		if mailer != nil && base == "" {
+			return errors.New("PPTS_PUBLIC_BASE_URL (valid http/https URL) is required when email delivery is configured")
+		}
+		if base == "" {
+			logger.Warn("auth: PPTS_PUBLIC_BASE_URL is not set; verification/reset emails will not include links until configured")
+		}
+	}
+
 	// 动画开关只解析一次：api 的三个入口（写路径、探测、预览）必须同进同退，
 	// 各自读一遍环境变量就会出现"对话框说能用、预览端点却没注册"这种半开状态。
 	animationOn := animationEnabled(stores.isSQLite())
@@ -202,9 +215,9 @@ func runServer() error {
 					stores.artifacts, stores.objects, handlerPool,
 					api.Options{
 						Quota: stores.usage, UsageStore: stores.usage, Usage: stores.usage, Policy: stores.tenant,
-						Audit: stores.audit, Members: stores.members,
+						Audit: stores.audit, Members: api.NewCachedMemberStore(stores.members, 3*time.Second),
 						Lifecycle: stores.tenant, Storage: stores.tenant,
-						Archive: stores.tenant, TenantStatus: stores.tenant,
+						Archive: stores.tenant, TenantStatus: api.NewCachedTenantStatusChecker(stores.tenant, 3*time.Second),
 						Auth:           authenticator,
 						DevHeaders:     config.Bool("PPTS_AUTH_DEV_HEADERS", false),
 						LocalPrincipal: localPrincipal,
@@ -233,6 +246,7 @@ func runServer() error {
 			),
 			logger),
 		ReadHeaderTimeout: 5 * time.Second,
+		IdleTimeout:       60 * time.Second,
 	}
 	errCh := make(chan error, 1)
 	go func() {

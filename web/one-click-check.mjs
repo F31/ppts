@@ -12,6 +12,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { findUnsafeUpdaters } from './updater-current-target-check.mjs';
 
 const m = await import('./src/oneClickJob.ts');
 const plan = await import('./src/pages/projectEditor/oneClickPlan.ts');
@@ -167,22 +168,13 @@ test('覆盖全部：已有讲稿也要重写，不沿用', () => {
 });
 
 test('状态更新函数里不得再读 e.currentTarget（否则整页崩溃）', () => {
-  // 复选框已搬进独立抽屉组件；约束仍覆盖页面与组件两处，避免有人把旧写法加回来。
-  const pageSrc = readFileSync(new URL('./src/pages/ProjectEditor.tsx', import.meta.url), 'utf8');
-  const drawerSrc = readFileSync(new URL('./src/pages/projectEditor/OneClickDrawer.tsx', import.meta.url), 'utf8');
-  const unsafe = /(?:setOneClickSteps|onStepsChange)\(\s*\(s\)\s*=>\s*\(\{[^}]*e\.currentTarget/g;
-  for (const [name, src] of [['页面', pageSrc], ['抽屉', drawerSrc]]) {
-    assert.equal(
-      unsafe.test(src),
-      false,
-      `${name}：setState 的更新函数里读 e.currentTarget 会在 React 19 下崩溃；必须先同步取出 checked`
-    );
+  // 全量检查由 updater:check（挂进 build 前置门禁）执行；此处复用同一扫描函数校验抽屉与页面。
+  const files = ['./src/pages/ProjectEditor.tsx', './src/pages/projectEditor/OneClickDrawer.tsx'];
+  for (const rel of files) {
+    const src = readFileSync(new URL(rel, import.meta.url), 'utf8');
+    assert.deepEqual(findUnsafeUpdaters(src, rel), [], `${rel} updater 内不得读 currentTarget`);
   }
-  // 修复形态必须保留：讲稿/配音/动效/导出各自先取值。片种是 radio，不走这套。
-  const safeAssignments = (pageSrc + drawerSrc).match(/const checked = e\.currentTarget\.checked;/g) || [];
-  assert.equal(safeAssignments.length, 4, '四个一键成片步骤复选框都要先同步取出 checked');
 });
-
 // 真机：点「开始」后抽屉盖住整页，关闭钮在 running 时禁用，页面所有按钮都点不了。
 // 一键成稿和配音是入队后就能关窗。成片必须同样：关窗不中断，并且关窗发生在等待任务之前。
 test('一键成片进行中可以关闭抽屉，关闭不中断流水线', () => {

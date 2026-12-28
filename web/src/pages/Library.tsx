@@ -136,7 +136,7 @@ function ProjectFilter({
               } else if (e.key === 'ArrowUp') {
                 e.preventDefault();
                 setActive((a) => Math.max(a - 1, 0));
-              } else if (e.key === 'Enter') {
+              } else if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
                 e.preventDefault();
                 const picked = items[active] ?? items[0];
                 if (picked) choose(picked[0]);
@@ -241,12 +241,14 @@ export function Library({ identity, role }: { identity: ClientIdentity; role?: R
   const [previewLoadingId, setPreviewLoadingId] = useState<string | null>(null);
   const [previewError, setPreviewError] = useState<string | null>(null);
 
+  const [nextCursor, setNextCursor] = useState('');
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
       const data = await getLibraryArtifacts(identity);
       setArtifacts(data.artifacts ?? []);
+      setNextCursor(data.nextCursor ?? '');
     } catch (err) {
       setError(err instanceof Error ? err.message : t('library.loadFailed'));
     } finally {
@@ -254,6 +256,23 @@ export function Library({ identity, role }: { identity: ClientIdentity; role?: R
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [identity, t]);
+
+  const loadMore = useCallback(async () => {
+    if (!nextCursor || loading) return;
+    setLoading(true);
+    try {
+      const data = await getLibraryArtifacts(identity, nextCursor);
+      setArtifacts((prev) => {
+        const seen = new Set(prev.map((a) => a.id));
+        return [...prev, ...(data.artifacts ?? []).filter((a) => !seen.has(a.id))];
+      });
+      setNextCursor(data.nextCursor ?? '');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t('library.loadFailed'));
+    } finally {
+      setLoading(false);
+    }
+  }, [identity, nextCursor, loading, t]);
 
   useEffect(() => {
     void load();
@@ -428,6 +447,10 @@ export function Library({ identity, role }: { identity: ClientIdentity; role?: R
               <ul className="library-grid">
                 {pageItems.map((a) => (
                   <li className="library-card" key={a.id}>
+                    <div className="library-card-visual" aria-hidden="true">
+                      <strong>{a.format === 'html_bundle' || a.format === 'html_single' ? 'HTML' : a.format === 'web_project' ? 'ZIP' : a.format.toUpperCase()}</strong>
+                      <span>{a.durationMs > 0 ? formatDuration(a.durationMs) : 'PPT'}</span>
+                    </div>
                     <div className="library-card-head">
                       <div className="library-card-titles">
                         <span className="library-source-title" title={artifactSourceTitle(a)}>
@@ -550,6 +573,13 @@ export function Library({ identity, role }: { identity: ClientIdentity; role?: R
                   <span className="library-page-status">{t('library.pageStatus', { current: safePage + 1, total: pageCount })}</span>
                 </nav>
               )}
+              </div>
+            )}
+            {nextCursor && (
+              <div className="library-load-more" style={{ textAlign: 'center', padding: '12px 0' }}>
+                <button type="button" className="button-ghost" disabled={loading} onClick={() => void loadMore()}>
+                  {loading ? t('common.loading') : t('library.loadMore')}
+                </button>
               </div>
             )}
             {notice && <p className="form-notice" role="status">{notice}</p>}

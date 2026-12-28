@@ -17,15 +17,12 @@ import {
   getRevisionVoiceStatus,
   getSourceRevisions,
   listFolders,
-  listArchivedProjects,
   type AnimationExportOptions,
-  type ArchivedProject,
   listProjectOrganization,
   listProjects,
   listTags,
   moveProject,
   renameFolder,
-  restoreProject,
   updatePptDisplayName,
   type ClientIdentity,
   type RevisionVoiceStatus,
@@ -39,8 +36,10 @@ import { useConfirmDialog } from '../components/ConfirmDialog';
 import { useI18n } from '../i18n';
 import { readDraftOffset } from '../syncOffset';
 import { Link, navigate } from '../router';
+import { Icon } from '../components/Icon';
 import { can, type Capability } from '../permissions';
 import { type Folder, type PlaybackManifest, type Project, type ProjectOrg, type Role, type Tag } from '../types';
+import { ArchivedProjectsDrawer } from './projects/ArchivedProjectsDrawer';
 
 type ProjectVersionsState = {
   loading: boolean;
@@ -62,7 +61,7 @@ function readView(): ViewKey {
   } catch {
     /* ignore */
   }
-  return 'table';
+  return 'cards';
 }
 
 // 从 URL 查询参数初始化筛选/搜索/排序/分组/标签状态（可分享 / 刷新保留）。
@@ -100,8 +99,6 @@ export function Projects({
   const [importTarget, setImportTarget] = useState<Project | null>(null);
   // 已归档项目视图：开关 + 列表 + 加载态（供恢复入口）。
   const [showArchived, setShowArchived] = useState(false);
-  const [archived, setArchived] = useState<ArchivedProject[]>([]);
-  const [archivedBusy, setArchivedBusy] = useState(false);
   const [expandedProjectId, setExpandedProjectId] = useState('');
   // 卡片视图：悬停/离开带来的「临时展开」。与 expandedProjectId（点击固定展开）分开，
   // 这样移开鼠标只收起临时态，不会覆盖用户显式点开的固定态。表格视图不使用此状态。
@@ -301,36 +298,8 @@ export function Projects({
     setSelectedTags([]);
   };
 
-  // 切换“已归档”视图；展开时拉取一次归档列表。
-  const openArchived = async () => {
-    if (showArchived) {
-      setShowArchived(false);
-      return;
-    }
-    setShowArchived(true);
-    setArchivedBusy(true);
-    try {
-      setArchived(await listArchivedProjects(identity));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t('projects.loadFailed'));
-    } finally {
-      setArchivedBusy(false);
-    }
-  };
-
-  // 恢复已归档项目：成功后从归档列表移除并刷新正常列表。
-  const restore = async (p: Project) => {
-    setArchivedBusy(true);
-    try {
-      await restoreProject(identity, p.id);
-      setArchived((cur) => cur.filter((x) => x.id !== p.id));
-      pushNotice(t('projects.restored', { title: p.title }));
-      void load(true);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t('projects.restoreFailed'));
-    } finally {
-      setArchivedBusy(false);
-    }
+  const openArchived = () => {
+    setShowArchived((v) => !v);
   };
 
   // 就地导出：读该版本的配音状态 → 构建播放清单 → 弹 ExportDialog（不再跳去编辑器）。
@@ -728,7 +697,7 @@ export function Projects({
                         autoFocus
                         onBlur={(e) => commitEdit(revision.revisionNo, e.currentTarget.value.trim())}
                         onKeyDown={(e) => {
-                          if (e.key === 'Enter') e.currentTarget.blur();
+                          if (e.key === 'Enter' && !e.nativeEvent.isComposing) e.currentTarget.blur();
                           if (e.key === 'Escape') setEditingCell(null);
                         }}
                       />
@@ -859,7 +828,7 @@ export function Projects({
                       autoFocus
                       onBlur={(e) => commitEdit(revision.revisionNo, e.currentTarget.value.trim())}
                       onKeyDown={(e) => {
-                        if (e.key === 'Enter') e.currentTarget.blur();
+                        if (e.key === 'Enter' && !e.nativeEvent.isComposing) e.currentTarget.blur();
                         if (e.key === 'Escape') setEditingCell(null);
                       }}
                     />
@@ -1125,7 +1094,7 @@ export function Projects({
               onChange={(e) => setEditFolderDraft(e.currentTarget.value)}
               onBlur={submitRename}
               onKeyDown={(e) => {
-                if (e.key === 'Enter') void submitRename();
+                if (e.key === 'Enter' && !e.nativeEvent.isComposing) void submitRename();
                 if (e.key === 'Escape') cancelEdit();
               }}
               autoFocus
@@ -1183,11 +1152,11 @@ export function Projects({
             onClick={() => void openArchived()}
             title={t('projects.archivedToggle')}
           >
-            {t('projects.archivedToggle')}{showArchived && archived.length > 0 ? ` (${archived.length})` : ''}
+            {t('projects.archivedToggle')}
           </button>
           <button
             type="button"
-            className="button-primary"
+            className="button-ghost"
             onClick={() => void load(true)}
             title={t('common.refresh')}
           >
@@ -1196,39 +1165,15 @@ export function Projects({
         </div>
       </section>
 
-      {showArchived && (
-        <div className="drawer-backdrop" role="dialog" aria-modal="true" aria-label={t('projects.archivedTitle')} onClick={() => setShowArchived(false)}>
-          <aside className="drawer-card" onClick={(e) => e.stopPropagation()}>
-            <header className="drawer-head">
-              <h2>{t('projects.archivedTitle')}</h2>
-              <button type="button" onClick={() => setShowArchived(false)} aria-label={t('common.close')}>
-                {t('common.close')}
-              </button>
-            </header>
-            {archivedBusy && <p className="cell-sub">{t('common.loading')}</p>}
-            {!archivedBusy && archived.length === 0 && <p className="cell-sub">{t('projects.archivedEmpty')}</p>}
-            <ul className="drawer-list">
-              {archived.map((p) => (
-                <li key={p.id} className="drawer-item">
-                  <div className="drawer-item-main">
-                    <strong>{p.title}</strong>
-                    <small className="cell-sub">
-                      {t('projects.archivedBy')}: {p.archivedByName || p.archivedByEmail || p.archivedBy || t('common.none')}
-                    </small>
-                    <small className="cell-sub">
-                      {t('projects.archivedAt')}:{' '}
-                      {p.archivedAtUnix ? new Date(p.archivedAtUnix * 1000).toLocaleString() : t('common.none')}
-                    </small>
-                  </div>
-                  <button type="button" className="button-ghost" disabled={archivedBusy} onClick={() => void restore(p)}>
-                    {t('projects.restore')}
-                  </button>
-                </li>
-              ))}
-            </ul>
-          </aside>
-        </div>
-      )}
+      <ArchivedProjectsDrawer
+        open={showArchived}
+        onClose={() => setShowArchived(false)}
+        identity={identity}
+        onRestored={(title) => {
+          pushNotice(t('projects.restored', { title }));
+          void load(true);
+        }}
+      />
 
       {/* 错误必须播报（role="alert"）；通知是信息性内容，用 polite 的 live region，
           避免与错误抢屏（全仓仅此三处通知，此前都是裸 <p>）。 */}
@@ -1487,6 +1432,7 @@ export function Projects({
                 {t('projects.results', { n: visible.length, total: projects.length })}
               </p>
               {view === 'table' ? (
+                <div className="table-scroll">
                 <table className="data-table">
                   <thead>
                     <tr>
@@ -1531,6 +1477,7 @@ export function Projects({
                     })}
                   </tbody>
                 </table>
+                </div>
               ) : (
                 <div className="project-cards">
                   {visible.map((project) => {
@@ -1566,7 +1513,8 @@ export function Projects({
                             aria-expanded={expanded}
                             title={t('projects.showPpts')}
                           >
-                            <span className="pg-chevron" aria-hidden="true">{expanded ? '▾' : '▸'}</span>
+                            <span className="pg-chevron" aria-hidden="true"><Icon name={expanded ? 'chevron-down' : 'chevron-right'} size={15} /></span>
+                            <span className="pg-icon" aria-hidden="true"><Icon name="folder" size={17} /></span>
                             <span className="pg-titles">
                               <span className="pg-name">{project.title}</span>
                               <small className="pg-sub">

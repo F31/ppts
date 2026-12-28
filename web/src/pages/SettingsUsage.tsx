@@ -7,8 +7,6 @@ import { LoadFailure } from '../components/LoadFailure';
 import { EmptyState } from '../components/EmptyState';
 import type { Role, StorageUsage, TenantPolicy, TenantQuota, TenantUsage } from '../types';
 
-// 后端走 Protobuf-JSON：int64 字段编码为字符串，且零值字段会被省略（undefined）。
-// 这里统一按数字解析，缺失/非法值按 0 处理，避免 undefined.toFixed 抛错导致整页白屏。
 function fmtBytes(bytes: number): string {
   const b = Number(bytes) || 0;
   if (b <= 0) return '0 B';
@@ -27,23 +25,18 @@ function fmtMinutes(seconds: number): string {
   return s <= 0 ? '0' : `${Math.round((s / 60) * 10) / 10}`;
 }
 
-// 金额展示统一保留 2 位小数（用户计费金额 / 供应商成本），缺失或非法按 0 处理。
 function fmtMoney(value: number): string {
   return (Number(value) || 0).toFixed(2);
 }
 
 export function SettingsUsage({ identity, role }: { identity: ClientIdentity; role?: Role }) {
   const { t } = useI18n();
-  // 供应商成本（采买成本/毛利口径）仅 admin/owner 可见；镜像后端 tenant.go Usage 的
-  // requireRole(RoleAdmin) 门禁。role 未解析（成员体系未配置/读取失败）时放行，与服务端一致。
   const canViewSupplierCost = can(role, 'usage.supplierCost');
   const [quota, setQuota] = useState<TenantQuota | null>(null);
   const [usage, setUsage] = useState<TenantUsage | null>(null);
   const [storage, setStorage] = useState<StorageUsage | null>(null);
   const [policy, setPolicy] = useState<TenantPolicy | null>(null);
   const [loading, setLoading] = useState(true);
-  // A26：分区错误单独记录（核心 / 存储 / 策略），失败时给出原因与重试，不再统一渲染成"暂不可用"。
-  // 核心区 = 配额 + 用量，是这一页唯一会被用户直接拿去质疑计费口径的数字，必须能解释。
   const [coreError, setCoreError] = useState('');
   const [storageError, setStorageError] = useState('');
   const [policyError, setPolicyError] = useState('');
@@ -88,8 +81,20 @@ export function SettingsUsage({ identity, role }: { identity: ClientIdentity; ro
     );
   }
 
+  const quotaSeconds = Number(quota?.monthlySeconds ?? 0);
+  const usedSeconds = Number(usage?.secondsUsed ?? 0);
+  const ratioPct = quotaSeconds > 0 ? Math.min(100, Math.round((usedSeconds / quotaSeconds) * 100)) : null;
+  const remainSeconds = Math.max(0, quotaSeconds - usedSeconds);
+  const totalBytes = Number(storage?.totalBytes ?? 0);
+  const storageParts = storage ? [
+    { key: 'source', label: t('usage.catSource'), objects: Number(storage.sourceObjects) || 0, bytes: Number(storage.sourceBytes) || 0, cls: 'source' },
+    { key: 'artifact', label: t('usage.catArtifact'), objects: Number(storage.artifactObjects) || 0, bytes: Number(storage.artifactBytes) || 0, cls: 'artifact' },
+    { key: 'other', label: t('usage.catOther'), objects: Number(storage.otherObjects) || 0, bytes: Number(storage.otherBytes) || 0, cls: 'other' }
+  ] : [];
+  const maxPartBytes = Math.max(1, ...storageParts.map((p) => p.bytes));
+
   return (
-    <div className="page-stack">
+    <div className="page-stack usage-page">
       <section className="page-header-row">
         <div>
           <span className="eyebrow">{t('usage.eyebrow')}</span>
@@ -97,128 +102,114 @@ export function SettingsUsage({ identity, role }: { identity: ClientIdentity; ro
           <small className="page-sub">{t('usage.subtitle')}</small>
         </div>
         <div className="page-actions">
-          <button type="button" className="button-primary" onClick={() => void load()}>
+          <button type="button" className="button-ghost" onClick={() => void load()}>
             {t('common.refresh')}
           </button>
         </div>
       </section>
 
-      {/* A26：核心区失败必须给原因 + 重试。此前 coreError 只被赋值、从未渲染，
-          配额/用量拉不到时指标卡只剩一排「—」，用户只能理解为"平台没这个数"。 */}
       {coreError && (
         <LoadFailure error={coreError} onRetry={() => void load()} retryLabel={t('common.retry')} />
       )}
 
-      <section className="stat-grid" aria-label={t('usage.title')}>
-        <Stat label={t('usage.monthlyQuota')} value={quota ? t('usage.minutes', { n: fmtMinutes(quota.monthlySeconds) }) : '—'} />
-        <Stat label={t('usage.used')} value={usage ? t('usage.minutes', { n: fmtMinutes(usage.secondsUsed) }) : '—'} />
-        <Stat
-          label={t('usage.ratio')}
-          value={quota && quota.monthlySeconds > 0 ? `${Math.round((Math.min(usage?.secondsUsed ?? 0, quota.monthlySeconds) / quota.monthlySeconds) * 100)}%` : '—'}
-        />
-        <Stat label={t('usage.maxConcurrent')} value={quota ? String(quota.maxConcurrentJobs ?? 0) : '—'} />
+      <section className="panel usage-quota-card">
+        <div className="usage-quota-head">
+          <div>
+            <span className="eyebrow">{t('usage.used')} · {t('usage.monthlyQuota')}</span>
+            <strong className="usage-quota-numbers">
+              {usage ? t('usage.minutes', { n: fmtMinutes(usedSeconds) }) : '—'}
+              <small> / {quota ? t('usage.minutes', { n: fmtMinutes(quotaSeconds) }) : t('common.none')}</small>
+            </strong>
+          </div>
+          <span className={`badge ${ratioPct !== null && ratioPct >= 90 ? 'amber' : 'green'}`}>
+            {ratioPct !== null ? `${ratioPct}%` : '—'}
+          </span>
+        </div>
+        <div className="usage-meter" aria-label={t('usage.ratio')}>
+          <i style={{ width: `${ratioPct ?? 0}%` }} />
+        </div>
+        <div className="usage-quota-foot">
+          <span>{t('usage.remaining')}: <strong>{quota ? t('usage.minutes', { n: fmtMinutes(remainSeconds) }) : '—'}</strong></span>
+          <span>{t('usage.maxConcurrent')}: <strong>{quota ? String(quota.maxConcurrentJobs ?? 0) : '—'}</strong></span>
+        </div>
       </section>
 
-      <section className="stat-grid" aria-label={t('usage.supplierCost')}>
-        <Stat label={t('usage.userAmount')} value={usage ? `${usage.currency} ${fmtMoney(usage.userAmount)}` : '—'} note={t('usage.byPricing')} />
-        {canViewSupplierCost && (
-          <Stat label={t('usage.supplierCost')} value={usage ? `${usage.currency} ${fmtMoney(usage.supplierCost)}` : '—'} note={t('usage.splitBilling')} />
-        )}
-        <Stat label={t('usage.costUnits')} value={usage ? String(usage.costUnits ?? 0) : '—'} note={t('usage.monthlyUnits')} />
-      </section>
+      <div className="usage-bento-grid">
+        <section className="panel">
+          <header className="table-head">
+            <h2>{t('usage.storageTitle')}</h2>
+            {storage && <span className="usage-total-chip">{t('usage.total')}: {fmtBytes(storage.totalBytes)}</span>}
+          </header>
+          {storageError ? (
+            <LoadFailure error={storageError} onRetry={() => void load()} retryLabel={t('common.retry')} />
+          ) : !storage ? (
+            <EmptyState message={t('usage.storageUnavailable')} />
+          ) : (
+            <div className="storage-breakdown">
+              <div className="storage-stack-bar" aria-hidden="true">
+                {totalBytes > 0 && storageParts.map((part) => (
+                  <i key={part.key} className={part.cls} style={{ width: `${(part.bytes / totalBytes) * 100}%` }} />
+                ))}
+              </div>
+              <div className="storage-cat-head"><span>{t('usage.colCategory')}</span><span>{t('usage.colBytes')}</span></div>
+              <div className="storage-cat-list">
+                {storageParts.map((part) => (
+                  <div key={part.key} className="storage-cat-item">
+                    <div className="storage-cat-top">
+                      <span className={`storage-dot ${part.cls}`} />{part.label}
+                      <strong>{fmtBytes(part.bytes)}</strong>
+                    </div>
+                    <div className="storage-cat-meta">{t('usage.colObjects')}: {part.objects}</div>
+                    <div className="storage-mini-bar"><i className={part.cls} style={{ width: `${(part.bytes / maxPartBytes) * 100}%` }} /></div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </section>
+
+        <section className="panel">
+          <header className="table-head"><h2>{t('usage.costTitle')}</h2></header>
+          <div className="usage-cost-list">
+            <div className="usage-cost-item">
+              <span>{t('usage.userAmount')}</span>
+              <strong>{usage ? `${usage.currency} ${fmtMoney(usage.userAmount)}` : '—'}</strong>
+              <small>{t('usage.byPricing')}</small>
+            </div>
+            {canViewSupplierCost && (
+              <div className="usage-cost-item">
+                <span>{t('usage.supplierCost')}</span>
+                <strong>{usage ? `${usage.currency} ${fmtMoney(usage.supplierCost)}` : '—'}</strong>
+                <small>{t('usage.splitBilling')}</small>
+              </div>
+            )}
+            <div className="usage-cost-item">
+              <span>{t('usage.costUnits')}</span>
+              <strong>{usage ? String(usage.costUnits ?? 0) : '—'}</strong>
+              <small>{t('usage.monthlyUnits')}</small>
+            </div>
+          </div>
+        </section>
+      </div>
 
       <section className="panel">
-        <header className="table-head">
-          <h2>{t('usage.storageTitle')}</h2>
-        </header>
-        {storageError ? (
-          <LoadFailure error={storageError} onRetry={() => void load()} retryLabel={t('common.retry')} />
-        ) : !storage ? (
-          <EmptyState message={t('usage.storageUnavailable')} />
-        ) : (
-          <table className="data-table">
-            <thead>
-              <tr>
-                <th>{t('usage.colCategory')}</th>
-                <th>{t('usage.colObjects')}</th>
-                <th>{t('usage.colBytes')}</th>
-              </tr>
-            </thead>
-            <tbody>
-              <Row label={t('usage.catSource')} objects={storage.sourceObjects} bytes={storage.sourceBytes} />
-              <Row label={t('usage.catArtifact')} objects={storage.artifactObjects} bytes={storage.artifactBytes} />
-              <Row label={t('usage.catOther')} objects={storage.otherObjects} bytes={storage.otherBytes} />
-              <tr className="row-total">
-                <td>{t('usage.total')}</td>
-                <td>{(Number(storage.sourceObjects) || 0) + (Number(storage.artifactObjects) || 0) + (Number(storage.otherObjects) || 0)}</td>
-                <td>{fmtBytes(storage.totalBytes)}</td>
-              </tr>
-            </tbody>
-          </table>
-        )}
-      </section>
-
-      <section className="panel">
-        <header className="table-head">
-          <h2>{t('usage.policyTitle')}</h2>
-        </header>
+        <header className="table-head"><h2>{t('usage.policyTitle')}</h2></header>
         {policyError ? (
           <LoadFailure error={policyError} onRetry={() => void load()} retryLabel={t('common.retry')} />
         ) : !policy ? (
           <EmptyState message={t('usage.policyUnavailable')} />
         ) : (
-          <dl className="detail-grid">
-            <div>
-              <dt>{t('usage.backend')}</dt>
-              <dd>{policy.storageBackend || t('usage.defaultBackend')}</dd>
-            </div>
-            <div>
-              <dt>{t('usage.region')}</dt>
-              <dd>{policy.storageRegion || t('usage.notSet')}</dd>
-            </div>
-            <div>
-              <dt>{t('usage.retention')}</dt>
-              <dd>{policy.sourceRetentionDays > 0 ? t('usage.days', { n: policy.sourceRetentionDays }) : t('usage.notSet')}</dd>
-            </div>
-            <div>
-              <dt>{t('usage.transition')}</dt>
-              <dd>{policy.storageTransitionDays > 0 ? t('usage.days', { n: policy.storageTransitionDays }) : t('usage.notIssued')}</dd>
-            </div>
-            <div>
-              <dt>{t('usage.expiration')}</dt>
-              <dd>{policy.storageExpirationDays > 0 ? t('usage.days', { n: policy.storageExpirationDays }) : t('usage.notIssued')}</dd>
-            </div>
-            <div>
-              <dt>{t('usage.envelope')}</dt>
-              <dd>{policy.envelopeEncryption ? t('usage.enabled') : t('usage.disabled')}</dd>
-            </div>
-            <div>
-              <dt>{t('usage.deleteSource')}</dt>
-              <dd>{policy.deleteSourceAfterDefault ? t('usage.defaultDelete') : t('usage.defaultKeep')}</dd>
-            </div>
+          <dl className="detail-grid policy-detail-grid">
+            <div><dt>{t('usage.backend')}</dt><dd>{policy.storageBackend || t('usage.defaultBackend')}</dd></div>
+            <div><dt>{t('usage.region')}</dt><dd>{policy.storageRegion || t('usage.notSet')}</dd></div>
+            <div><dt>{t('usage.retention')}</dt><dd>{policy.sourceRetentionDays > 0 ? t('usage.days', { n: policy.sourceRetentionDays }) : t('usage.notSet')}</dd></div>
+            <div><dt>{t('usage.transition')}</dt><dd>{policy.storageTransitionDays > 0 ? t('usage.days', { n: policy.storageTransitionDays }) : t('usage.notIssued')}</dd></div>
+            <div><dt>{t('usage.expiration')}</dt><dd>{policy.storageExpirationDays > 0 ? t('usage.days', { n: policy.storageExpirationDays }) : t('usage.notIssued')}</dd></div>
+            <div><dt>{t('usage.envelope')}</dt><dd>{policy.envelopeEncryption ? t('usage.enabled') : t('usage.disabled')}</dd></div>
+            <div><dt>{t('usage.deleteSource')}</dt><dd>{policy.deleteSourceAfterDefault ? t('usage.defaultDelete') : t('usage.defaultKeep')}</dd></div>
           </dl>
         )}
       </section>
     </div>
-  );
-}
-
-function Stat({ label, value, note }: { label: string; value: string; note?: string }) {
-  return (
-    <div className="stat-card">
-      <span className="stat-label">{label}</span>
-      <strong className="stat-value">{value}</strong>
-      {note && <small className="stat-note">{note}</small>}
-    </div>
-  );
-}
-
-function Row({ label, objects, bytes }: { label: string; objects: number; bytes: number }) {
-  return (
-    <tr>
-      <td>{label}</td>
-      <td>{Number(objects) || 0}</td>
-      <td>{fmtBytes(bytes)}</td>
-    </tr>
   );
 }

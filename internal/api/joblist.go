@@ -14,7 +14,7 @@ import (
 
 // B4-M6b：任务列表的「阶段筛选 + 排序 + 翻页」走原生 HTTP。
 //
-// 为什么不扩 JobService.List：本环境 buf/protoc 不可用（见实施计划「架构约定」），
+// 为什么不扩 JobService.List：保留既有原生 HTTP 契约（proto 生成链已验证可用，新接口优先走 proto），
 // 既不能给它加 sort/phase 参数，也不能喂新的 proto 消息。
 //
 // 与 JobService.List 的分工：List 保持既有语义不变（供既有调用方），/jobs/page 专供控制台任务列表，
@@ -42,14 +42,15 @@ var jobSortKeys = map[string]bool{
 }
 
 // registerJobListRoutes 挂载任务列表端点（B4-M6b）。
-func registerJobListRoutes(mux *http.ServeMux, jobs JobStore, auth func(http.Handler) http.Handler) {
+func registerJobListRoutes(mux *http.ServeMux, jobs JobStore, auth func(http.Handler) http.Handler, aclOpt ...projectACLCfg) {
+	acl := firstProjectACL(aclOpt)
 	mux.Handle("GET /jobs/page", auth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		publicJobsPage(w, r, jobs)
+		publicJobsPage(w, r, jobs, acl)
 	})))
 }
 
-// publicJobsPage 分页返回筛选/排序后的任务，并附带各阶段的任务数（供筛选项展示可选值与数量）。
-func publicJobsPage(w http.ResponseWriter, r *http.Request, jobs JobStore) {
+// publicJobsPage 分页返回当前成员可见项目的任务，并附带阶段计数与项目名称。
+func publicJobsPage(w http.ResponseWriter, r *http.Request, jobs JobStore, acl projectACLCfg) {
 	principal, err := requirePrincipal(r.Context())
 	if err != nil {
 		writeConnectError(w, err)
@@ -57,9 +58,15 @@ func publicJobsPage(w http.ResponseWriter, r *http.Request, jobs JobStore) {
 	}
 	q := r.URL.Query()
 	f := pipeline.JobFilter{
-		ProjectID: strings.TrimSpace(q.Get("projectId")),
-		Phase:     strings.TrimSpace(q.Get("phase")),
-		Sort:      strings.TrimSpace(q.Get("sort")),
+		ProjectID:  strings.TrimSpace(q.Get("projectId")),
+		Phase:      strings.TrimSpace(q.Get("phase")),
+		Sort:       strings.TrimSpace(q.Get("sort")),
+		AccessUser: acl.accessUser(r.Context(), principal),
+	}
+	if f.ProjectID != "" && acl.enabled() {
+		if !acl.authorizeHTTP(w, r, f.ProjectID) {
+			return
+		}
 	}
 	if f.Sort == "" {
 		f.Sort = "created"
@@ -108,14 +115,35 @@ func publicJobsPage(w http.ResponseWriter, r *http.Request, jobs JobStore) {
 		writeConnectError(w, connect.NewError(connect.CodeInternal, err))
 		return
 	}
+	if f.AccessUser != "" {
+		aware, ok := any(pager).(interface{ SupportsJobAccessFilter() bool })
+		if !ok || !aware.SupportsJobAccessFilter() {
+			jobPtrs := make([]*pipeline.Job, 0, len(rows))
+			for _, row := range rows {
+				jobPtrs = append(jobPtrs, row.Job)
+			}
+			allowed := map[string]bool{}
+			for _, j := range acl.filterJobs(r.Context(), jobPtrs) {
+				allowed[j.ID] = true
+			}
+			kept := rows[:0]
+			for _, row := range rows {
+				if allowed[row.Job.ID] {
+					kept = append(kept, row)
+				}
+			}
+			rows = kept
+		}
+	}
 	items := make([]map[string]any, 0, len(rows))
+	nameCache := map[string]string{}
 	for _, row := range rows {
 		items = append(items, map[string]any{
-			"jobId":     row.Job.ID,
-			"projectId": row.Job.ProjectID,
+			"jobId":       row.Job.ID,
+			"projectId":   row.Job.ProjectID,
+			"projectName": acl.projectName(r.Context(), principal, row.Job.ProjectID, nameCache),
 			// kind 用库内取值（parse/render/script_draft/narration/export），与前端 jobKindKey 一致；
-			// state 用 proto 枚举名（JOB_STATE_*），与 JobService.List 的 JSON 形态保持一致，
-			// 使前端 JobState 映射与状态样式无需为两个来源各写一套。
+			// state 用 proto 枚举名（JOB_STATE_*），与 JobService.List 的 JSON 形态保持一致。
 			"kind":            string(row.Job.Kind),
 			"state":           jobStateProto(row.Job.State).String(),
 			"attempt":         row.Job.Attempt,
@@ -130,7 +158,18 @@ func publicJobsPage(w http.ResponseWriter, r *http.Request, jobs JobStore) {
 	}
 	body := map[string]any{"jobs": items, "nextCursor": next}
 	// 阶段计数失败不拖垮列表：列表本身可用，只是筛选项少了数量。
-	if counts, cerr := pager.PhaseCounts(r.Context(), principal.TenantID, f.ProjectID); cerr == nil {
+	var counts map[string]int
+	var cerr error
+	if f.AccessUser != "" {
+		if ac, ok := any(pager).(accessiblePhaseCounter); ok {
+			counts, cerr = ac.PhaseCountsAccessible(r.Context(), principal.TenantID, f.ProjectID, f.AccessUser)
+		} else {
+			counts, cerr = pager.PhaseCounts(r.Context(), principal.TenantID, f.ProjectID)
+		}
+	} else {
+		counts, cerr = pager.PhaseCounts(r.Context(), principal.TenantID, f.ProjectID)
+	}
+	if cerr == nil {
 		body["phaseCounts"] = counts
 	} else {
 		body["phaseCountsError"] = "load_failed"

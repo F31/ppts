@@ -67,9 +67,13 @@ func (s *NarrationGenerationService) WithVoiceSettings(store app.VoiceSettingsSt
 	return s
 }
 
+func (s *NarrationGenerationService) projectACL() projectACLCfg {
+	return projectACLCfg{projects: s.projects, members: s.members, recorder: s.audit}
+}
+
 // ttsModelHeader 是「本次配音用哪个语音模型」的显式头。
 //
-// 为什么不加 proto 字段：本环境没有 buf/protoc，改 .proto 无法重新生成 pb.go（仓库里
+// 为什么不加 proto 字段：避免仅为一个模型参数改动已上线 proto 契约（仓库里
 // 已有大量同类取舍，见 /projects/{pid}/voice-preview、artifact、collab 等原生端点）。
 // 走头的另一个好处是与 Idempotency-Key、X-PPTS-Bypass-Cache 同层，前端不必等协议升级。
 const ttsModelHeader = "X-PPTS-TTS-Model"
@@ -226,6 +230,9 @@ func (s *NarrationGenerationService) CreateGeneration(ctx context.Context, req *
 	if projectID == "" || voiceID == "" {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("project_id and voice_id are required"))
 	}
+	if _, err := s.projectACL().authorize(ctx, projectID); err != nil {
+		return nil, err
+	}
 	if len(req.Msg.GetSlideIds()) == 0 {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("slide_ids are required until project page-order lookup is available"))
 	}
@@ -352,6 +359,9 @@ func (s *NarrationGenerationService) RegenerateSegments(ctx context.Context, req
 	voiceID := strings.TrimSpace(req.Msg.GetVoiceId())
 	if projectID == "" || slideID == "" || voiceID == "" {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("project_id, slide_id and voice_id are required"))
+	}
+	if _, err := s.projectACL().authorize(ctx, projectID); err != nil {
+		return nil, err
 	}
 	language := requestLanguage(req.Header())
 	sourceRevision := requestSourceRevision(req.Header())
@@ -495,6 +505,9 @@ func (s *NarrationGenerationService) Estimate(ctx context.Context, req *connect.
 	if projectID == "" || len(req.Msg.GetSlideIds()) == 0 {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("project_id and slide_ids are required"))
 	}
+	if _, err := s.projectACL().authorize(ctx, projectID); err != nil {
+		return nil, err
+	}
 	language := requestLanguage(req.Header())
 	sourceRevision := requestSourceRevision(req.Header())
 	totalRunes := 0
@@ -518,7 +531,7 @@ func (s *NarrationGenerationService) Estimate(ctx context.Context, req *connect.
 	}), nil
 }
 
-// registerNarrationRoutes 挂载核心创作辅助的原生 HTTP 端点（buf/protoc 不可用，不新增 Connect RPC）：
+// registerNarrationRoutes 挂载核心创作辅助的原生 HTTP 端点（历史原生 HTTP 契约保留；proto 生成链已由 scripts/proto-codegen-check.sh 验证）：
 // 待确认稿计数与 stale 信号，供生成面板前置检查（C-5 强制阻止 + 过期提示）。
 func registerNarrationRoutes(mux *http.ServeMux, scripts narration.Store, members membership.Reader, projects project.ProjectStore, recorder audit.Recorder, auth func(http.Handler) http.Handler) {
 	mux.Handle("GET /projects/{pid}/narration/draft-count", auth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -581,15 +594,20 @@ func publicNarrationStale(w http.ResponseWriter, r *http.Request, scripts narrat
 	writeJSON(w, http.StatusOK, map[string]any{"slides": slides})
 }
 
-// writeConnectError 将 Connect 错误映射为原生 HTTP 状态码与 JSON 错误体。
+// writeConnectError 将 Connect 错误映射为原生 HTTP 状态码与 {code,message} 错误信封。
+// 与前端 core.ts / apiError.ts 的解析契约一致；code 使用 Connect 规范字符串
+// （unauthenticated / permission_denied / invalid_argument / not_found / resource_exhausted 等）。
 func writeConnectError(w http.ResponseWriter, err error) {
+	code := connect.CodeOf(err)
 	status := http.StatusInternalServerError
-	switch connect.CodeOf(err) {
+	switch code {
 	case connect.CodeUnauthenticated:
 		status = http.StatusUnauthorized
-	case connect.CodePermissionDenied, connect.CodeFailedPrecondition:
+	case connect.CodePermissionDenied:
 		status = http.StatusForbidden
-	case connect.CodeInvalidArgument:
+	case connect.CodeFailedPrecondition, connect.CodeAborted:
+		status = http.StatusConflict
+	case connect.CodeInvalidArgument, connect.CodeOutOfRange:
 		status = http.StatusBadRequest
 	case connect.CodeNotFound:
 		status = http.StatusNotFound
@@ -598,9 +616,20 @@ func writeConnectError(w http.ResponseWriter, err error) {
 	case connect.CodeAlreadyExists:
 		status = http.StatusConflict
 	case connect.CodeUnimplemented:
-		// 能力未配置/后端不支持（如 store 未实现可选读取能力）：语义上是 501，
-		// 与 Internal 区分开，前端才能给出"该能力不可用"而非"服务异常"的提示。
 		status = http.StatusNotImplemented
+	case connect.CodeUnavailable:
+		status = http.StatusServiceUnavailable
+	case connect.CodeDeadlineExceeded:
+		status = http.StatusGatewayTimeout
+	case connect.CodeCanceled:
+		status = http.StatusRequestTimeout
 	}
-	writeJSON(w, status, map[string]string{"error": err.Error()})
+	msg := "internal error"
+	if err != nil {
+		msg = err.Error()
+	}
+	if code == connect.CodeUnknown || code == connect.CodeInternal {
+		msg = "internal error"
+	}
+	writeJSON(w, status, map[string]string{"code": code.String(), "message": msg})
 }

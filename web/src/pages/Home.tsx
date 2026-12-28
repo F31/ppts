@@ -338,14 +338,13 @@ export function Home({ identity, role, roleReady }: { identity: ClientIdentity; 
   const fmtTime = (value: Date) => value.toLocaleTimeString();
 
   return (
-    <div className="page-stack">
+    <div className="page-stack home-page">
       <section className="home-hero">
         <div>
           <span className="eyebrow">{t('home.eyebrow')}</span>
           <h1>{t('home.welcome', { name: identity.account ?? identity.userId ?? t('home.user') })}</h1>
           <p>{t('home.subtitle')}</p>
         </div>
-        {/* 服务端 ProjectService.Create 要求 editor（project.go:35），无权限时不渲染假入口（A22）。 */}
         {canCreateProject && (
           <Link to="/projects" className="button-primary home-cta">
             {t('home.newNarration')}
@@ -353,82 +352,10 @@ export function Home({ identity, role, roleReady }: { identity: ClientIdentity; 
         )}
       </section>
 
-      {error && (
-        <LoadFailure error={error} onRetry={() => void load()} retryLabel={t('common.retry')} />
-      )}
-      {actionError && (
-        <LoadFailure error={actionError} />
-      )}
-
-      <section className="panel home-section">
-        <header>
-          <h2>{t('home.recentProjects')}</h2>
-          <Link to="/projects" className="link-more">{t('home.viewAll')}</Link>
-        </header>
-        {loading ? (
-          <p className="empty-state">{t('common.loading')}</p>
-        ) : error ? (
-          <p className="empty-state">{t('home.loadFailedShort')}</p>
-        ) : projects.length === 0 ? (
-          <div className="empty-state first-run">
-            <p>{t('home.noProjects')}</p>
-          </div>
-        ) : (
-          <div className="recent-projects">
-            {projects.slice(0, ENRICH_WINDOW).map((project) => (
-              <Link key={project.id} to={`/projects/${project.id}/editor`} className="project-card">
-                <strong>{project.title}</strong>
-                <span>rev {project.currentRevision}</span>
-                <em>{voiceReady[project.id] ? t('home.voicedPlayable') : t('home.noVoice')}</em>
-              </Link>
-            ))}
-          </div>
-        )}
-      </section>
-
-      {/* 待处理事项：V1_6 §6.1-3。没有任何待办时不渲染，避免空壳区块。 */}
-      {!loading && !error && todoItems.length > 0 && (
-        <section className="panel home-section">
-          <header>
-            <h2>{t('home.todo')}</h2>
-            {/* 作用域说明只在真的按项目探测过时才显示（任务类待办不依赖项目探测窗口）。 */}
-            {(canNarration || canArtifacts) && (
-              <span className="muted">{t('home.todoScope', { count: voiceScope })}</span>
-            )}
-          </header>
-          <ul className="todo-list">
-            {todoItems.map((item) => (
-              <li key={item.key} className={`todo-item ${item.severity}`}>
-                <span className="todo-text">{item.text}</span>
-                {item.retryJobId && (
-                  <button
-                    type="button"
-                    className="button-ghost"
-                    disabled={retryingJobId === item.retryJobId}
-                    onClick={() => void retryJob(item.retryJobId as string)}
-                  >
-                    {retryingJobId === item.retryJobId ? t('home.retrying') : t('home.todoRetry')}
-                  </button>
-                )}
-                <Link to={item.to} className="todo-action">{item.action}</Link>
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
-
-      {probeErrors.length > 0 && (
-        <div className="load-failure load-failure-stack" role="alert">
-          {probeErrors.map((message) => (
-            <p key={message} className="form-error">{message}</p>
-          ))}
-          <button type="button" onClick={() => void load()}>{t('common.retry')}</button>
-        </div>
-      )}
+      {error && <LoadFailure error={error} onRetry={() => void load()} retryLabel={t('common.retry')} />}
+      {actionError && <LoadFailure error={actionError} />}
 
       <section className="stat-grid" aria-label={t('home.statsAria')}>
-        {/* D0-3 / A04：ListProjectsResponse 无总数（proto/ppts/v1/project.proto:68）。
-            列表完整（无下一页）时才显示精确数；被截断时显示「≥N」并写明"仅最近一页"。 */}
         <StatCard
           label={t('home.stat.projects')}
           value={error ? '—' : projectsTruncated ? t('home.atLeast', { n: projects.length }) : String(projects.length)}
@@ -440,15 +367,10 @@ export function Home({ identity, role, roleReady }: { identity: ClientIdentity; 
                 : t('home.stat.projectsNoteAll')
           }
         />
-        {/* D0-4：口径写明"最近 N 项中已配音"，不再冒充全租户可播放项目数。 */}
         <StatCard
           label={t('home.stat.voiced')}
           value={error || !canNarration ? '—' : String(voicedCount)}
-          note={
-            !canNarration
-              ? t('home.stat.needEditor')
-              : t('home.stat.voicedNote', { count: voiceScope })
-          }
+          note={!canNarration ? t('home.stat.needEditor') : t('home.stat.voicedNote', { count: voiceScope })}
         />
         <StatCard
           label={t('home.stat.activeJobs')}
@@ -458,24 +380,12 @@ export function Home({ identity, role, roleReady }: { identity: ClientIdentity; 
         <StatCard
           label={t('home.stat.usage')}
           value={stats.usageSeconds === null ? '—' : fmtSeconds(stats.usageSeconds)}
-          note={
-            stats.usageSeconds === null
-              ? t('home.stat.unavailable')
-              : t('home.stat.usageNote', { month: usageMonth })
-          }
+          note={stats.usageSeconds === null ? t('home.stat.unavailable') : t('home.stat.usageNote', { month: usageMonth })}
         />
-        {/* V1_6 §202「存储必须标统计时间」：后端 StorageUsage 未返回统计时间字段，
-            因此如实标注为"取数时刻"，不伪造一个服务端统计时间。 */}
         <StatCard
           label={t('home.stat.storage')}
           value={stats.storageBytes === null ? '—' : fmtBytes(stats.storageBytes)}
-          note={
-            stats.storageBytes === null
-              ? t('home.stat.unavailable')
-              : usageFetchedAt
-                ? t('home.stat.storageNoteAt', { time: fmtTime(usageFetchedAt) })
-                : t('home.stat.storageNote')
-          }
+          note={stats.storageBytes === null ? t('home.stat.unavailable') : usageFetchedAt ? t('home.stat.storageNoteAt', { time: fmtTime(usageFetchedAt) }) : t('home.stat.storageNote')}
         />
         <StatCard
           label={t('home.stat.models')}
@@ -494,53 +404,126 @@ export function Home({ identity, role, roleReady }: { identity: ClientIdentity; 
       {!loading && !error && <p className="stats-note">{t('home.statsNote')}</p>}
       {statsError && <p className="stats-note warn-note">{statsError}</p>}
 
-      {/* 最近完成成品：V1_6 §6.1-5。有成品才渲染，无数据不渲染空壳。 */}
-      {!loading && !error && recentArtifacts.length > 0 && (
-        <section className="panel home-section">
-          <header>
-            <h2>{t('home.recentArtifacts')}</h2>
-            <span className="muted">{t('home.artifactsScope', { count: voiceScope })}</span>
-          </header>
-          <div className="artifact-compact">
-            {recentArtifacts.map(({ project, artifact }) => (
-              <Link
-                key={artifact.id}
-                to="/library"
-                className="home-artifact-row"
-                title={t('home.artifactOpen', { title: project.title })}
-              >
-                <span className="home-artifact-format">{t(artifactFormatKey[artifact.format])}</span>
-                <strong>{project.title}</strong>
-                <span className="home-artifact-size">{fmtBytes(artifact.sizeBytes)}</span>
-                <small>{new Date(artifact.createdAt).toLocaleString()}</small>
-              </Link>
-            ))}
-          </div>
-        </section>
-      )}
+      <div className="home-overview-grid">
+        <div className="home-main-col">
+          <section className="panel home-section home-projects-panel">
+            <header>
+              <h2>{t('home.recentProjects')}</h2>
+              <Link to="/projects" className="link-more">{t('home.viewAll')}</Link>
+            </header>
+            {loading ? (
+              <p className="empty-state">{t('common.loading')}</p>
+            ) : error ? (
+              <p className="empty-state">{t('home.loadFailedShort')}</p>
+            ) : projects.length === 0 ? (
+              <div className="empty-state first-run">
+                <p>{t('home.noProjects')}</p>
+                {canCreateProject && <Link to="/projects" className="button-primary">{t('home.newNarration')}</Link>}
+              </div>
+            ) : (
+              <div className="recent-projects">
+                {projects.slice(0, ENRICH_WINDOW).map((project) => (
+                  <Link key={project.id} to={`/projects/${project.id}/editor`} className="project-card">
+                    <span className="project-card-art" aria-hidden="true">
+                      <span className="project-card-art-mark">{(project.title || 'P').trim().slice(0, 1).toUpperCase()}</span>
+                    </span>
+                    <span className="project-card-body">
+                      <strong>{project.title}</strong>
+                      <span>rev {project.currentRevision}</span>
+                      <em data-ready={voiceReady[project.id] ? 'true' : 'false'}>{voiceReady[project.id] ? t('home.voicedPlayable') : t('home.noVoice')}</em>
+                    </span>
+                  </Link>
+                ))}
+              </div>
+            )}
+          </section>
 
-      <section className="panel home-section">
-        <header>
-          <h2>{t('home.recentJobs')}</h2>
-          <Link to="/jobs" className="link-more">{t('home.jobsCenter')}</Link>
-        </header>
-        {loading ? (
-          <p className="empty-state">{t('common.loading')}</p>
-        ) : jobs.length === 0 ? (
-          <p className="empty-state">{t('home.noJobs')}</p>
-        ) : (
-          <div className="jobs-compact">
-            {jobs.slice(0, ENRICH_WINDOW).map((job) => (
-              <Link key={job.jobId} to={`/jobs?job=${job.jobId}`} className="job-row">
-                <span className={`state-tag ${job.state.toLowerCase()}`}>{t(jobStateKey[job.state])}</span>
-                <strong>{jobKindKey[job.kind] ? t(jobKindKey[job.kind]) : job.kind}</strong>
-                <span className="job-progress">{job.progressPercent >= 0 ? t('home.progress', { percent: job.progressPercent }) : ''}</span>
-                <small>{new Date(job.updatedAtUnix * 1000).toLocaleString()}</small>
-              </Link>
-            ))}
-          </div>
-        )}
-      </section>
+          {!loading && !error && recentArtifacts.length > 0 && (
+            <section className="panel home-section home-artifacts-panel">
+              <header>
+                <h2>{t('home.recentArtifacts')}</h2>
+                <span className="muted">{t('home.artifactsScope', { count: voiceScope })}</span>
+              </header>
+              <div className="artifact-compact">
+                {recentArtifacts.map(({ project, artifact }) => (
+                  <Link
+                    key={artifact.id}
+                    to="/library"
+                    className="home-artifact-row"
+                    title={t('home.artifactOpen', { title: project.title })}
+                  >
+                    <span className="home-artifact-format">{t(artifactFormatKey[artifact.format])}</span>
+                    <strong>{project.title}</strong>
+                    <span className="home-artifact-size">{fmtBytes(artifact.sizeBytes)}</span>
+                    <small>{new Date(artifact.createdAt).toLocaleString()}</small>
+                  </Link>
+                ))}
+              </div>
+            </section>
+          )}
+        </div>
+
+        <div className="home-side-stack">
+          {!loading && probeErrors.length > 0 && (
+            <section className="panel home-section home-probe-warning" role="status" aria-live="polite">
+              <ul>
+                {probeErrors.map((message) => <li key={message}>{message}</li>)}
+              </ul>
+            </section>
+          )}
+          {!loading && !error && todoItems.length > 0 && (
+            <section className="panel home-section home-todo-panel">
+              <header>
+                <h2>{t('home.todo')}</h2>
+                {(canNarration || canArtifacts) && (
+                  <span className="muted">{t('home.todoScope', { count: voiceScope })}</span>
+                )}
+              </header>
+              <ul className="todo-list">
+                {todoItems.map((item) => (
+                  <li key={item.key} className={`todo-item ${item.severity}`}>
+                    <span className="todo-text">{item.text}</span>
+                    {item.retryJobId && (
+                      <button
+                        type="button"
+                        className="button-ghost"
+                        disabled={retryingJobId === item.retryJobId}
+                        onClick={() => void retryJob(item.retryJobId as string)}
+                      >
+                        {retryingJobId === item.retryJobId ? t('home.retrying') : t('home.todoRetry')}
+                      </button>
+                    )}
+                    <Link to={item.to} className="todo-action">{item.action}</Link>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
+
+          <section className="panel home-section home-jobs-panel">
+            <header>
+              <h2>{t('home.recentJobs')}</h2>
+              <Link to="/jobs" className="link-more">{t('home.jobsCenter')}</Link>
+            </header>
+            {loading ? (
+              <p className="empty-state">{t('common.loading')}</p>
+            ) : jobs.length === 0 ? (
+              <p className="empty-state">{t('home.noJobs')}</p>
+            ) : (
+              <div className="jobs-compact">
+                {jobs.slice(0, ENRICH_WINDOW).map((job) => (
+                  <Link key={job.jobId} to={`/jobs?job=${job.jobId}`} className="job-row">
+                    <span className={`state-tag ${job.state.replace(/^JOB_STATE_/, '').toLowerCase()}`}>{t(jobStateKey[job.state])}</span>
+                    <strong>{jobKindKey[job.kind] ? t(jobKindKey[job.kind]) : job.kind}</strong>
+                    <span className="job-progress">{job.progressPercent >= 0 ? t('home.progress', { percent: job.progressPercent }) : ''}</span>
+                    <small>{new Date(job.updatedAtUnix * 1000).toLocaleString()}</small>
+                  </Link>
+                ))}
+              </div>
+            )}
+          </section>
+        </div>
+      </div>
     </div>
   );
 }

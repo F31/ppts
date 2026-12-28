@@ -52,7 +52,7 @@ func (h *PronunciationHandler) create(w http.ResponseWriter, r *http.Request) {
 		Name  string              `json:"name"`
 		Rules pronunciation.Rules `json:"rules"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20)).Decode(&req); err != nil {
 		http.Error(w, `{"code":"invalid","message":"invalid request body"}`, http.StatusBadRequest)
 		return
 	}
@@ -89,7 +89,7 @@ func (h *PronunciationHandler) update(w http.ResponseWriter, r *http.Request) {
 		Name  string              `json:"name"`
 		Rules pronunciation.Rules `json:"rules"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20)).Decode(&req); err != nil {
 		http.Error(w, `{"code":"invalid","message":"invalid request body"}`, http.StatusBadRequest)
 		return
 	}

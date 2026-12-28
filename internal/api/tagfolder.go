@@ -12,7 +12,7 @@ import (
 	"github.com/F31/ppts/internal/project"
 )
 
-// registerTagFolderRoutes 挂载标签 + 分组体系原生 HTTP 端点（buf/protoc 不可用，不新增 Connect RPC；#94）。
+// registerTagFolderRoutes 挂载标签 + 分组体系原生 HTTP 端点（历史原生 HTTP 契约保留；proto 生成链已由 scripts/proto-codegen-check.sh 验证；#94）。
 // 读取（GET）任意已认证成员可见；写入（POST/PUT/DELETE）要求 editor 及以上（project.organize 能力）。
 //   - GET    /tags                            列出租户标签
 //   - POST   /tags                            新建标签 {name,color?}
@@ -126,7 +126,7 @@ func mutateTag(w http.ResponseWriter, r *http.Request, projects project.ProjectS
 		Name  string `json:"name"`
 		Color string `json:"color"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20)).Decode(&body); err != nil {
 		writeConnectError(w, connect.NewError(connect.CodeInvalidArgument, err))
 		return
 	}
@@ -204,7 +204,7 @@ func mutateFolder(w http.ResponseWriter, r *http.Request, projects project.Proje
 		Name          string `json:"name"`
 		AfterFolderID string `json:"after_folder_id"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20)).Decode(&body); err != nil {
 		writeConnectError(w, connect.NewError(connect.CodeInvalidArgument, err))
 		return
 	}
@@ -328,7 +328,7 @@ func moveProject(w http.ResponseWriter, r *http.Request, projects project.Projec
 	var body struct {
 		FolderID string `json:"folderId"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20)).Decode(&body); err != nil {
 		writeConnectError(w, connect.NewError(connect.CodeInvalidArgument, err))
 		return
 	}

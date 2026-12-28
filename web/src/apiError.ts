@@ -1,19 +1,8 @@
 import { ConnectError } from './api';
 
-export type Translator = (key: string) => string;
+export type Translator = (key: string, vars?: Record<string, string | number>) => string;
 
-// describeApiError 是 A26「无接口功能：隐藏或明确不可用」的前端统一出口。
-//
-// 背景：此前多处用 `.catch(() => null)` / `.catch(() => {})` 把接口错误吞掉，
-// 渲染成"暂无数据 / 暂不可用"，用户与开发者都无法区分
-// 「服务端没有这个能力」「没有权限」「网络/服务异常」「真的没有数据」四种情况，
-// 既掩盖了真实故障，也违反"不留假状态"的要求。
-//
-// 约定：任何"可能失败且结果会渲染成空态"的请求，都必须走这里把原因显式带到界面上；
-// 调用方负责同时提供重试入口（修复入口）。
-// isUnimplemented 判定"当前部署未提供该能力"（后端 503 feature_disabled / 501 unimplemented）。
-// 用于可选项探测：能力确实不存在时，调用方应隐藏入口，而不是把部署差异渲染成故障
-// （A26「无接口功能：隐藏或明确不可用」——此处选"隐藏"）。
+// isUnimplemented 判定「当前部署未提供该能力」（后端 503 feature_disabled / 501 unimplemented）。
 export function isUnimplemented(error: unknown): boolean {
   return (
     error instanceof ConnectError &&
@@ -21,49 +10,106 @@ export function isUnimplemented(error: unknown): boolean {
   );
 }
 
+function isGenericHttpMessage(message: string): boolean {
+  return !message || message.includes(': HTTP ');
+}
+
+// describeApiError 是「接口失败 → 用户可读、可操作文案」的统一出口。
+// 优先按业务 code 取本地化文案（i18n 静态字面量可被零孤儿门禁扫描）；
+// 参数校验/状态类错误若服务端给了具体可读原因则保留原因；5xx/内部错误不回显内部细节。
 export function describeApiError(error: unknown, fallback: string, t?: Translator): string {
   if (error instanceof ConnectError) {
-    // ConnectError 的 code 对原生 HTTP 端点是 `http_<status>`，对 Connect RPC 是标准码。
+    const raw = error.code;
+    const code = raw === 'invalid' || raw === 'invalid_body' ? 'invalid_argument' : raw === 'forbidden' ? 'permission_denied' : raw;
     if (t) {
-      // feature_disabled：后端明确声明"该功能在本部署未提供"（如 SQLite 单租户 profile 无公开区）。
-      if (isUnimplemented(error)) {
-        return t('err.unimplemented');
+      switch (code) {
+        case 'feature_disabled':
+        case 'unimplemented':
+        case 'http_501':
+          return t('err.unimplemented');
+        case 'http_404':
+          return t('err.notFound');
+        case 'not_found':
+          return t('err.resourceNotFound');
+        case 'http_401':
+        case 'unauthenticated':
+          return t('err.unauthenticated');
+        case 'http_403':
+        case 'permission_denied':
+          return t('err.forbidden');
+        case 'quota_exceeded':
+          return t('err.quotaExceeded');
+        case 'http_429':
+        case 'resource_exhausted':
+          return t('err.rateLimited');
+        case 'rate_limited':
+          return t('login.rateLimited');
+        case 'account_locked':
+          return t('err.accountLocked');
+        case 'http_503':
+        case 'unavailable':
+          return t('err.unavailable');
+        case 'internal':
+        case 'internal_error':
+        case 'http_500':
+        case 'unknown':
+          return t('err.internal');
+        case 'registration_failed':
+          return t('err.registrationFailed');
+        case 'invalid_account':
+          return t('login.accountInvalid');
+        case 'weak_password':
+          return t('login.passwordHint');
+        case 'invalid_org_name':
+          return t('login.orgNameInvalid');
+        case 'invalid_account_type':
+          return t('login.accountType');
+        case 'invalid_invite_code':
+          return t('login.inviteInvalid');
+        case 'registration_disabled':
+          return t('login.registrationDisabled');
+        case 'registration_daily_limited':
+          return t('login.dailyLimited');
+        case 'invalid_token':
+          return t('err.invalidToken');
+        case 'invalid_current_password':
+          return t('err.invalidCurrentPassword');
+        case 'text_too_long':
+          return t('err.textTooLong');
+        case 'clone_unsupported':
+          return t('err.cloneUnsupported');
+        case 'tts_failed':
+          return t('err.ttsFailed');
+        case 'email_unverified':
+          return t('err.emailUnverified');
+        case 'already_exists':
+        case 'http_409':
+          return t('err.conflict');
+        case 'invalid_argument':
+        case 'http_400':
+          if (!isGenericHttpMessage(error.message)) return error.message;
+          return t('err.invalidArgument');
+        default:
+          break;
       }
-      // http_404：传输层 404，接口（端点）确实不存在——"接口不存在（404）"是正确文案。
-      // not_found：Connect 应用层 404，表示"请求的资源/操作目标不存在"（如讲解尚未生成、
-      // 项目未解析、成员不在租户内等正常业务语义）。二者语义不同，绝不能都报成"接口不存在"。
-      if (error.code === 'http_404') return t('err.notFound');
-      if (error.code === 'not_found') return t('err.resourceNotFound');
-      if (error.code === 'http_401' || error.code === 'unauthenticated') return t('err.unauthenticated');
-      if (error.code === 'http_403' || error.code === 'permission_denied') return t('err.forbidden');
-      if (error.code === 'http_503' || error.code === 'unavailable') return t('err.unavailable');
-      if (error.code === 'registration_failed') return t('err.registrationFailed');
-      if (error.code === 'invalid_account') return t('login.accountInvalid');
-      if (error.code === 'weak_password') return t('login.passwordHint');
-      if (error.code === 'invalid_org_name') return t('login.orgNameInvalid');
-      if (error.code === 'invalid_account_type') return t('login.accountType');
-      if (error.code === 'invalid_invite_code') return t('login.inviteInvalid');
-      if (error.code === 'registration_disabled') return t('login.registrationDisabled');
-      if (error.code === 'registration_daily_limited') return t('login.dailyLimited');
-      if (error.code === 'rate_limited' || error.code === 'http_429') return t('login.rateLimited');
+      // 其余业务码：若服务端给了具体可读原因（非默认 "xxx: HTTP N"）优先展示，不丢细节。
+      if (!isGenericHttpMessage(error.message)) return error.message;
     }
-    return `${fallback}（${error.code}）`;
+    if (!isGenericHttpMessage(error.message)) return error.message;
+    return fallback;
   }
-  if (error instanceof Error && error.message) return `${fallback}：${error.message}`;
+  if (error instanceof Error && error.message) return error.message;
   return fallback;
 }
 
-// isNotFound 判定"资源确实不存在"，用于区分 404（正常业务语义，如讲解尚未生成）
-// 与其他错误（异常，必须显式报错而非降级成同一文案）。
+// isNotFound 判定「资源确实不存在」（含跨项目无权限故意返回的 404）。
 export function isNotFound(error: unknown): boolean {
   return error instanceof ConnectError && (error.code === 'http_404' || error.code === 'not_found');
 }
 
-// Settled 是"取值结果"：要么拿到数据（error 为 null），要么拿到错误（data 为 null）。
 export type Settled<T> = { data: T | null; error: unknown };
 
-// settle 把"可能失败的取值"变成显式结果，替代 `.catch(() => null)`。
-// 这样调用方既能渲染降级值，又能把真实原因交给 describeApiError 显示到界面上。
+// settle 把「可能失败的取值」变成显式结果，替代 .catch(() => null)。
 export async function settle<T>(fn: () => Promise<T>): Promise<Settled<T>> {
   try {
     return { data: await fn(), error: null };

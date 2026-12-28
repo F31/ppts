@@ -542,6 +542,15 @@ func (s *SQLiteStore) RetryFailed(ctx context.Context, id, tenantID string) (*Jo
 }
 
 func (s *SQLiteStore) List(ctx context.Context, tenantID, projectID, state, cursor string, pageSize int) ([]*Job, string, error) {
+	return s.list(ctx, tenantID, projectID, state, cursor, pageSize, "")
+}
+
+// ListAccessible 按项目 ACL（accessUser 为 owner 或协作者）过滤任务列表。
+func (s *SQLiteStore) ListAccessible(ctx context.Context, tenantID, projectID, state, cursor string, pageSize int, accessUser string) ([]*Job, string, error) {
+	return s.list(ctx, tenantID, projectID, state, cursor, pageSize, accessUser)
+}
+
+func (s *SQLiteStore) list(ctx context.Context, tenantID, projectID, state, cursor string, pageSize int, accessUser string) ([]*Job, string, error) {
 	if pageSize <= 0 || pageSize > 100 {
 		pageSize = 50
 	}
@@ -566,6 +575,7 @@ func (s *SQLiteStore) List(ctx context.Context, tenantID, projectID, state, curs
 		ts := db.FormatTime(db.ParseTime(key))
 		args = append(args, ts, ts, id)
 	}
+	where, args = jobAccessWhereSQLite(where, args, tenantID, accessUser)
 	args = append(args, pageSize+1)
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT `+jobSelectColumns+` FROM jobs WHERE `+where+` ORDER BY created_at DESC, id DESC LIMIT ?`, args...)
@@ -754,6 +764,7 @@ func (s *SQLiteStore) ListPage(ctx context.Context, tenantID string, f JobFilter
 		where += fmt.Sprintf(" AND (%s %s ? OR (%s = ? AND id %s ?))", sortExpr, cmp, sortExpr, cmp)
 		args = append(args, key, key, id)
 	}
+	where, args = jobAccessWhereSQLite(where, args, tenantID, f.AccessUser)
 	args = append(args, pageSize+1)
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT `+jobSelectColumns+jobPageExtraColumns(dialectSQLite)+` FROM jobs WHERE `+where+
@@ -783,12 +794,17 @@ func (s *SQLiteStore) ListPage(ctx context.Context, tenantID string, f JobFilter
 }
 
 func (s *SQLiteStore) PhaseCounts(ctx context.Context, tenantID, projectID string) (map[string]int, error) {
+	return s.PhaseCountsAccessible(ctx, tenantID, projectID, "")
+}
+
+func (s *SQLiteStore) PhaseCountsAccessible(ctx context.Context, tenantID, projectID, accessUser string) (map[string]int, error) {
 	args := []any{tenantID}
 	where := "tenant_id = ?"
 	if projectID != "" {
 		where += " AND project_id = ?"
 		args = append(args, projectID)
 	}
+	where, args = jobAccessWhereSQLite(where, args, tenantID, accessUser)
 	rows, err := s.db.QueryContext(ctx, `SELECT phase, count(*) FROM jobs WHERE `+where+` GROUP BY phase`, args...)
 	if err != nil {
 		return nil, err

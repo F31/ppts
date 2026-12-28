@@ -2,10 +2,11 @@ import { useCallback, useEffect, useState } from 'react';
 import { createDictionary, deleteDictionary, listDictionaries, updateDictionary, type ClientIdentity } from '../api';
 import { useI18n } from '../i18n';
 import { useConfirmDialog } from '../components/ConfirmDialog';
+import { Icon } from '../components/Icon';
 import type { PronunciationDictionary, PronunciationRule } from '../types';
 
 type EditorState = {
-  id: string; // 空=新建
+  id: string;
   name: string;
   rules: PronunciationRule[];
 };
@@ -21,6 +22,7 @@ export function SettingsDictionary({ identity }: { identity: ClientIdentity }) {
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [editor, setEditor] = useState<EditorState | null>(null);
+  const [query, setQuery] = useState('');
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -41,11 +43,13 @@ export function SettingsDictionary({ identity }: { identity: ClientIdentity }) {
   const startNew = () => {
     setError('');
     setEditor({ id: '', name: '', rules: [{ ...emptyRule }] });
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const startEdit = (dict: PronunciationDictionary) => {
     setError('');
     setEditor({ id: dict.id, name: dict.name, rules: dict.rules.length ? dict.rules.map((r) => ({ ...r })) : [{ ...emptyRule }] });
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const save = async () => {
@@ -93,8 +97,14 @@ export function SettingsDictionary({ identity }: { identity: ClientIdentity }) {
     );
   };
 
+  const q = query.trim().toLowerCase();
+  const filtered = dictionaries.filter((dict) =>
+    !q || dict.name.toLowerCase().includes(q) || dict.rules.some((r) => r.pattern.toLowerCase().includes(q) || r.replacement.toLowerCase().includes(q))
+  );
+  const totalRules = dictionaries.reduce((sum, dict) => sum + dict.rules.length, 0);
+
   return (
-    <div className="page-stack">
+    <div className="page-stack dict-page">
       <section className="page-header-row">
         <div>
           <span className="eyebrow">{t('dict.eyebrow')}</span>
@@ -105,101 +115,135 @@ export function SettingsDictionary({ identity }: { identity: ClientIdentity }) {
           <button type="button" className="button-primary" onClick={startNew}>
             {t('dict.new')}
           </button>
-          <button type="button" onClick={() => void load()}>
+          <button type="button" className="button-ghost" onClick={() => void load()}>
             {t('common.refresh')}
           </button>
         </div>
       </section>
 
       {error && <p className="form-error" role="alert">{error}</p>}
-      {notice && <p className="floating-notice" role="status" aria-live="polite">{notice}</p>}
+      {notice && <p className="floating-notice" role="status">{notice}</p>}
 
       {editor && (
-        <section className="panel editor-form">
+        <section className="panel editor-form dict-editor-panel">
           <header className="table-head">
-            <h2>{editor.id ? t('dict.editorEdit') : t('dict.editorNew')}</h2>
+            <div className="panel-title-with-icon">
+              <button type="button" className="icon-btn plain" onClick={() => setEditor(null)} aria-label={t('common.cancel')}><Icon name="arrow-left" size={17} /></button>
+              <div>
+                <h2>{editor.id ? t('dict.editorEdit') : t('dict.editorNew')}</h2>
+                <small className="cell-sub">{t('dict.rulesCountSummary', { n: editor.rules.length })}</small>
+              </div>
+            </div>
           </header>
           <div className="form-stack">
-            <label className="field-label">
+            <label className="field-label dict-name-field">
               {t('dict.nameLabel')}
               <input
                 value={editor.name}
                 placeholder={t('dict.namePlaceholder')}
-                onChange={(e) => setEditor((c) => (c ? { ...c, name: e.currentTarget.value } : c))}
+                onChange={(e) => setEditor((c) => (c ? { ...c, name: e.target.value } : c))}
               />
             </label>
+            <div className="dict-rule-head" aria-hidden="true">
+              <span>{t('dict.patternPlaceholder')}</span>
+              <span>{t('dict.replacementPlaceholder')}</span>
+              <span>{t('common.enable')}</span>
+              <span />
+            </div>
             {editor.rules.map((rule, index) => (
-              <div key={index} className="dict-rule-row">
-                <input value={rule.pattern} placeholder={t('dict.patternPlaceholder')} onChange={(e) => setRule(index, { pattern: e.currentTarget.value })} />
-                <input value={rule.replacement} placeholder={t('dict.replacementPlaceholder')} onChange={(e) => setRule(index, { replacement: e.currentTarget.value })} />
+              <div key={index} className="dict-rule-row dict-rule-card-row">
+                <input value={rule.pattern} placeholder={t('dict.patternPlaceholder')} onChange={(e) => setRule(index, { pattern: e.target.value })} />
+                <input value={rule.replacement} placeholder={t('dict.replacementPlaceholder')} onChange={(e) => setRule(index, { replacement: e.target.value })} />
                 <label className="check-inline">
                   <input type="checkbox" checked={rule.enabled} onChange={(e) => setRule(index, { enabled: e.currentTarget.checked })} />
-                  {t('common.enable')}
+                  <span className="dict-check-text">{t('common.enable')}</span>
                 </label>
                 <button type="button" className="danger" onClick={() => setEditor((c) => (c ? { ...c, rules: c.rules.filter((_, i) => i !== index) } : c))}>
                   {t('dict.deleteRow')}
                 </button>
               </div>
             ))}
-            <div className="row-actions">
-              <button type="button" onClick={() => setEditor((c) => (c ? { ...c, rules: [...c.rules, { ...emptyRule }] } : c))}>
-                {t('dict.addRule')}
+            <div className="row-actions dict-editor-actions">
+              <button type="button" className="button-ghost" onClick={() => setEditor((c) => (c ? { ...c, rules: [...c.rules, { ...emptyRule }] } : c))}>
+                <Icon name="plus" size={14} />{t('dict.addRule')}
               </button>
-              <button type="button" className="button-primary" onClick={() => void save()}>
-                {t('common.save')}
-              </button>
-              <button type="button" onClick={() => setEditor(null)}>
-                {t('common.cancel')}
-              </button>
+              <div className="row-actions">
+                <button type="button" className="button-ghost" onClick={() => setEditor(null)}>
+                  {t('common.cancel')}
+                </button>
+                <button type="button" className="button-primary" onClick={() => void save()}>
+                  {t('common.save')}
+                </button>
+              </div>
             </div>
           </div>
         </section>
       )}
 
-      <section className="panel">
-        <header className="table-head">
-          <h2>{t('dict.listTitle')}</h2>
+      <section className="panel dict-list-panel">
+        <header className="table-head member-list-toolbar">
+          <div className="panel-title-with-count">
+            <h2>{t('dict.listTitle')}</h2>
+            <span className="count-pill">{dictionaries.length}</span>
+            <span className="cell-sub dict-total-rules">{totalRules}</span>
+          </div>
+          <label className="mg-search dict-search">
+            <Icon name="search" size={15} />
+            <input value={query} placeholder={t('dict.searchPlaceholder')} aria-label={t('dict.searchPlaceholder')} onChange={(e) => setQuery(e.target.value)} />
+          </label>
         </header>
         {loading ? (
           <p className="empty-state">{t('common.loading')}</p>
         ) : dictionaries.length === 0 ? (
           <p className="empty-state">{t('dict.empty')}</p>
+        ) : filtered.length === 0 ? (
+          <div className="mg-empty">
+            <p>{t('dict.noResults')}</p>
+            <button type="button" className="button-ghost" onClick={() => setQuery('')}>{t('members.clearSearch')}</button>
+          </div>
         ) : (
-          <table className="data-table">
-            <thead>
-              <tr>
-                <th>{t('dict.colName')}</th>
-                <th>{t('dict.colRules')}</th>
-                <th>{t('dict.colEnabled')}</th>
-                <th className="col-actions">{t('dict.colActions')}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {dictionaries.map((dict) => {
-                const enabled = dict.rules.filter((rule) => rule.enabled).length;
-                return (
-                  <tr key={dict.id}>
-                    <td>
-                      <strong>{dict.name || t('dict.unnamed')}</strong>
-                      <small className="cell-sub block-sub">{dict.id}</small>
-                    </td>
-                    <td>{dict.rules.length}</td>
-                    <td>{enabled}</td>
-                    <td className="col-actions">
-                      <div className="row-actions">
-                        <button type="button" onClick={() => startEdit(dict)}>
-                          {t('common.edit')}
-                        </button>
-                        <button type="button" className="danger" onClick={() => void onDelete(dict)}>
-                          {t('common.delete')}
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+          <div className="table-scroll">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>{t('dict.colName')}</th>
+                  <th>{t('dict.colRules')}</th>
+                  <th>{t('dict.colEnabled')}</th>
+                  <th className="col-actions">{t('dict.colActions')}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filtered.map((dict) => {
+                  const enabled = dict.rules.filter((rule) => rule.enabled).length;
+                  return (
+                    <tr key={dict.id}>
+                      <td>
+                        <strong>{dict.name || t('dict.unnamed')}</strong>
+                        <div className="dict-preview-tags">
+                          {dict.rules.slice(0, 2).map((rule, idx) => (
+                            <span key={idx} className="dict-mini-tag">{rule.pattern} → {rule.replacement}</span>
+                          ))}
+                          {dict.rules.length > 2 && <span className="cell-sub">+{dict.rules.length - 2}</span>}
+                        </div>
+                      </td>
+                      <td>{dict.rules.length}</td>
+                      <td><span className="badge green no-dot">{enabled}</span></td>
+                      <td className="col-actions">
+                        <div className="row-actions">
+                          <button type="button" onClick={() => startEdit(dict)}>
+                            {t('common.edit')}
+                          </button>
+                          <button type="button" className="danger" onClick={() => void onDelete(dict)}>
+                            {t('common.delete')}
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
         )}
       </section>
       {confirmDialogEl}

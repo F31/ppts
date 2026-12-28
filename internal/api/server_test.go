@@ -1522,7 +1522,7 @@ func TestJobServiceCancelEnforcesRole(t *testing.T) {
 	}
 	members := &fakeRoleReader{role: membership.RoleViewer}
 	jobs := &jobCreatorStub{job: job}
-	server := httptest.NewServer(NewHandler(&fakeProjectStore{}, newFakeUploadStore(), &fakeScriptStore{}, jobs, &fakeArtifactStore{}, testObjects(t), nil, Options{DevHeaders: true, Members: members}))
+	server := httptest.NewServer(NewHandler(&fakeProjectStore{projects: []*project.Project{{ID: "project-1", TenantID: "tenant-1", OwnerUser: "user-1", Title: "Demo"}}}, newFakeUploadStore(), &fakeScriptStore{}, jobs, &fakeArtifactStore{}, testObjects(t), nil, Options{DevHeaders: true, Members: members}))
 	t.Cleanup(server.Close)
 	client := pptsv1connect.NewJobServiceClient(http.DefaultClient, server.URL)
 
@@ -1576,7 +1576,7 @@ func TestProjectWriteOperationsEnforceRoles(t *testing.T) {
 func TestScriptWriteOperationsEnforceRoles(t *testing.T) {
 	members := &fakeRoleReader{role: membership.RoleViewer}
 	store := &fakeScriptStore{revision: newTestRevision()}
-	server := httptest.NewServer(NewHandler(&fakeProjectStore{}, newFakeUploadStore(), store, &jobCreatorStub{}, &fakeArtifactStore{}, testObjects(t), nil, Options{DevHeaders: true, Members: members}))
+	server := httptest.NewServer(NewHandler(&fakeProjectStore{projects: []*project.Project{{ID: "project-1", TenantID: "tenant-1", OwnerUser: "user-1", Title: "Demo"}}}, newFakeUploadStore(), store, &jobCreatorStub{}, &fakeArtifactStore{}, testObjects(t), nil, Options{DevHeaders: true, Members: members}))
 	t.Cleanup(server.Close)
 	client := pptsv1connect.NewScriptServiceClient(http.DefaultClient, server.URL)
 	segment := &pptsv1.Segment{SegmentId: "seg-1", DisplayText: "第一页", SpokenText: "第一页"}
@@ -2701,7 +2701,7 @@ func TestArtifactManifestRouteMounted(t *testing.T) {
 		TimelineKey: timelineKey.String(), CreatedAt: time.Unix(1, 0),
 	}}
 	server := httptest.NewServer(NewHandler(
-		&fakeProjectStore{}, newFakeUploadStore(), &fakeScriptStore{}, &jobCreatorStub{},
+		&fakeProjectStore{projects: []*project.Project{{ID: "project-1", TenantID: "tenant-1", OwnerUser: "user-1", Title: "Demo"}}}, newFakeUploadStore(), &fakeScriptStore{}, &jobCreatorStub{},
 		artifacts, objects, nil, Options{DevHeaders: true, Members: members},
 	))
 	t.Cleanup(server.Close)

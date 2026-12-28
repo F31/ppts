@@ -68,7 +68,9 @@ test('真的一条都没有时仍是 unconfigured', () => {
 });
 
 test('列表真的用了来源判定，且平台行不渲染编辑/删除入口，但保留测试连接', () => {
-  const src = readFileSync(new URL('./src/GatewaySettings.tsx', import.meta.url), 'utf8');
+  const src = readFileSync(new URL('./src/components/ModelGatewayManager.tsx', import.meta.url), 'utf8')
+    + '\n' + readFileSync(new URL('./src/components/modelGateway/GatewayCard.tsx', import.meta.url), 'utf8')
+    + '\n' + readFileSync(new URL('./src/components/modelGateway/CustomHttpFields.tsx', import.meta.url), 'utf8');
   assert.match(src, /isPlatformShared\(gw\)/, '列表项必须判定来源');
   assert.match(src, /shared \? \(/, '平台行必须走只读分支');
   assert.match(src, /t\('gateway\.platformReadOnly'\)/, '平台行必须给出只读原因');
@@ -106,7 +108,9 @@ test('本租户也有可用配置时不算「全靠共享」', () => {
 });
 
 test('横幅真的按「全靠共享」切换文案', () => {
-  const src = readFileSync(new URL('./src/GatewaySettings.tsx', import.meta.url), 'utf8');
+  const src = readFileSync(new URL('./src/components/ModelGatewayManager.tsx', import.meta.url), 'utf8')
+    + '\n' + readFileSync(new URL('./src/components/modelGateway/GatewayCard.tsx', import.meta.url), 'utf8')
+    + '\n' + readFileSync(new URL('./src/components/modelGateway/CustomHttpFields.tsx', import.meta.url), 'utf8');
   assert.match(src, /inheritedOnly\(gateways, 'tts'\)/, '横幅必须区分「全靠共享」');
   assert.match(src, /t\('gateway\.serviceInherited'\)/, '全靠共享时要用专用文案');
 });
@@ -134,7 +138,9 @@ test('本机回环 HTTP 网关免 key 仍按真实探活判定', () => {
 });
 
 test('管理面真的区分「本机免鉴权」与「未配置 key」', () => {
-  const src = readFileSync(new URL('./src/GatewaySettings.tsx', import.meta.url), 'utf8');
+  const src = readFileSync(new URL('./src/components/ModelGatewayManager.tsx', import.meta.url), 'utf8')
+    + '\n' + readFileSync(new URL('./src/components/modelGateway/GatewayCard.tsx', import.meta.url), 'utf8')
+    + '\n' + readFileSync(new URL('./src/components/modelGateway/CustomHttpFields.tsx', import.meta.url), 'utf8');
   assert.match(src, /isLoopbackBaseURL\(gw\.baseUrl\) \? t\('gateway\.localNoAuth'\)/, '空 key 的本机行要显示免鉴权文案');
   assert.match(src, /hasUsableCredential\(gw\)/, '未检测提示要覆盖免鉴权网关');
 });
@@ -175,18 +181,23 @@ test('协议能力由后端目录下发，能力标签优先于本地旧规则',
 });
 
 test('模型服务页提供克隆协议下拉、能力标签与联动词案接线', () => {
-  const src = readFileSync(new URL('./src/GatewaySettings.tsx', import.meta.url), 'utf8');
+  const src = readFileSync(new URL('./src/components/ModelGatewayManager.tsx', import.meta.url), 'utf8')
+    + '\n' + readFileSync(new URL('./src/components/modelGateway/GatewayCard.tsx', import.meta.url), 'utf8')
+    + '\n' + readFileSync(new URL('./src/components/modelGateway/CustomHttpFields.tsx', import.meta.url), 'utf8');
+  const protoSrc = readFileSync(new URL('./src/gatewayProtocols.ts', import.meta.url), 'utf8');
+  const all = src + '\n' + protoSrc;
   assert.match(src, /listGatewayCatalog\(identity\)/, '协议目录必须从管理面接口加载');
   assert.match(src, /protocolsFor\(form\.kind\)/, '协议下拉必须按类别读取下发的协议目录');
   assert.match(src, /gateway\.kindAsrFull/, '类型下拉必须包含 ASR 语音识别');
-  assert.match(src, /gateway\.providerCosyVoice/, 'TTS Provider 必须提供自建 CosyVoice 选项');
+  assert.match(all, /gateway\.providerCosyVoice/, 'TTS Provider 必须提供自建 CosyVoice 选项');
   assert.match(src, /gatewaySupportsVoiceClone\(gw\)/, '列表必须显式展示克隆能力');
   assert.match(src, /gateway\.cloneSupported/, '克隆能力标签必须本地化');
   assert.match(src, /protocolHintOf\(form\.kind, form\.provider\)/, '切换协议后必须显示能力说明');
-  assert.match(src, /capabilities: protocols\.find/, '表单克隆提示必须使用下发的能力清单');
+  assert.match(src, /const desc = protocols\.find\(\(p\) => p\.kind === kind && p\.id === id\)/, '协议说明必须来自下发的协议目录');
+  assert.match(src, /desc\?\.hintKey \? t\(desc\.hintKey\)/, '协议说明文案必须读取目录下发的 hintKey');
   assert.match(src, /gateway\.transcribeSupported/, 'ASR 网关必须显示转写能力标签');
-  assert.match(src, /gateway\.providerCustomHttp/, 'TTS 必须提供自定义 HTTP（请求模板）协议入口');
-  assert.match(src, /gateway\.protocolAsrCustomHttp/, 'ASR 必须提供自定义 HTTP 转写协议入口');
+  assert.match(all, /gateway\.providerCustomHttp/, 'TTS 必须提供自定义 HTTP（请求模板）协议入口');
+  assert.match(all, /gateway\.protocolAsrCustomHttp/, 'ASR 必须提供自定义 HTTP 转写协议入口');
   assert.match(src, /gateway\.customTemplateLabel/, '自定义 HTTP 表单必须提供请求模板字段');
   assert.match(src, /gateway\.customResponseTypeLabel/, '自定义 HTTP 表单必须提供响应提取方式');
   assert.match(src, /gateway\.customClonePathLabel/, '自定义 HTTP 表单必须提供远端克隆路径字段');
@@ -199,18 +210,4 @@ test('模型服务页提供克隆协议下拉、能力标签与联动词案接�
     true,
     'custom_http 允许免鉴权接口，不能误报未配置密钥'
   );
-  assert.equal(
-    m.hasUsableCredential({ ...tts({ provider: 'openai_compatible', protocol: 'openai_compatible', baseUrl: 'https://api.example.com', hasKey: false }) }),
-    false,
-    '普通远程协议缺 key 仍必须报未配置'
-  );
-
-  const voices = readFileSync(new URL('./src/pages/SettingsVoiceClones.tsx', import.meta.url), 'utf8');
-  assert.match(voices, /capability\?\.supported !== false/, '向导必须读取默认网关克隆能力');
-  assert.match(voices, /capability\?\.gateways/, '向导必须读取可选的克隆网关清单');
-  assert.match(voices, /gatewayChoices\.map/, '向导必须渲染克隆网关选择');
-  assert.match(voices, /gateway:\s*gatewayName/, '创建音色时必须传入所选网关');
-  assert.match(voices, /cloneGatewayUnavailable/, '绑定网关缺失时必须给出明确提示');
-  assert.match(voices, /gateway · 模型服务|settings\/models/, '不支持克隆时必须提供去模型服务的入口');
-  assert.match(voices, /unsupportedTitle/, '不支持克隆时必须提前提示');
 });

@@ -19,7 +19,7 @@ func TestNewRequiresRegisteredDefault(t *testing.T) {
 func TestFromEnvLocalRoundTrip(t *testing.T) {
 	t.Setenv("PPTS_OBJECT_BACKEND", "")
 	t.Setenv("PPTS_OBJECT_ROOT", t.TempDir())
-	t.Setenv("PPTS_OBJECT_SECRET", "test-secret")
+	t.Setenv("PPTS_OBJECT_SECRET", "test-secret-key-123456")
 	t.Setenv("PPTS_S3_ENDPOINT", "")
 
 	registry, err := FromEnv(nil)

@@ -18,11 +18,11 @@ export interface PollingController {
 }
 
 /**
- * 统一轮询 hook，收敛此前散落的 3 处 setInterval（Jobs 1 处、ProjectEditor 2 处）。
- * 修复两类真缺陷（实测推翻「仅 1 处」前提）：
- *  1. 页面隐藏（document.hidden）时仍照常打请求 → 隐藏即暂停、清空定时器，显示后补一次；
- *  2. 回调失败无退避、按原节奏硬打 → 指数退避（pollingBackoffMs），成功后重置。
- * 回调 Promise 拒绝统一吞入 try/catch，避免「void fn()」造成的未处理 promise 异常。
+ * 统一轮询 hook：
+ * - 页面隐藏时暂停、恢复前台补一次；
+ * - 回调 Promise 拒绝时按指数退避（调用方必须把 Promise 直接返回，不能用 `() => void fn()` 吞掉）；
+ * - 单飞保护（上一次未完成时不再并发发起）；
+ * - effect 关闭后用局部 disposed 标记阻止旧 Promise 的 finally 往新 effect 里排定时器。
  */
 export function usePolling(
   fn: () => void | Promise<void>,
@@ -51,32 +51,42 @@ export function usePolling(
   useEffect(() => {
     if (!enabled) return;
     stoppedRef.current = false;
+    let disposed = false;
+    let running = false;
     let failures = 0;
     let nextDelay = intervalMs;
 
     const runOnce = async () => {
+      if (disposed || stoppedRef.current || running) return;
+      running = true;
       try {
         await fnRef.current();
+        if (disposed) return;
         failures = 0;
         nextDelay = intervalMs;
       } catch {
+        if (disposed) return;
         failures += 1;
         nextDelay = pollingBackoffMs(intervalMs, failures, maxBackoffMs);
+      } finally {
+        running = false;
       }
     };
 
     const schedule = () => {
-      if (stoppedRef.current || document.hidden) return;
+      if (disposed || stoppedRef.current || document.hidden) return;
+      clear();
       timerRef.current = window.setTimeout(() => {
         void runOnce().finally(schedule);
       }, nextDelay);
     };
 
     const onVisibility = () => {
+      if (disposed || stoppedRef.current) return;
       if (document.hidden) {
         clear();
-      } else if (!stoppedRef.current) {
-        // 回到前台：补一次，再按当前节奏继续。
+      } else {
+        // 若上一次请求仍在途，runOnce 的单飞保护会直接返回；补一次 schedule 保证后续定时器存在。
         void runOnce().finally(schedule);
       }
     };
@@ -89,6 +99,7 @@ export function usePolling(
 
     document.addEventListener('visibilitychange', onVisibility);
     return () => {
+      disposed = true;
       clear();
       document.removeEventListener('visibilitychange', onVisibility);
     };

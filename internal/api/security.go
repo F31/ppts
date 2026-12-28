@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/F31/ppts/internal/config"
@@ -85,4 +86,48 @@ func securityHeaders(next http.Handler, cfg SecurityHeadersConfig) http.Handler 
 // SecurityHeaders 以环境变量配置包装 handler（cmd/ppts 装配用）。
 func SecurityHeaders(next http.Handler) http.Handler {
 	return securityHeaders(next, securityHeadersFromEnv())
+}
+
+// SessionOriginGuard 对纯 Cookie 会话（无显式 Authorization Bearer）的写请求做同源纵深校验：
+// Sec-Fetch-Site: cross-site 或与请求 Host 不一致的 Origin 一律拒绝。SameSite=Lax 之外的补充防线。
+// 匿名测试直接构造带 Cookie 请求且不写 Origin/Sec-Fetch-Site 时不误伤。
+func SessionOriginGuard(next http.Handler, trustProxy bool) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
+		default:
+			next.ServeHTTP(w, r)
+			return
+		}
+		if strings.TrimSpace(r.Header.Get("Authorization")) != "" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		c, err := r.Cookie(SessionCookieName)
+		if err != nil || strings.TrimSpace(c.Value) == "" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if strings.EqualFold(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")), "cross-site") {
+			writeJSON(w, http.StatusForbidden, map[string]string{"code": "forbidden", "message": "cross-site session request rejected"})
+			return
+		}
+		if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" {
+			u, perr := url.Parse(origin)
+			if perr != nil || u.Host == "" || !strings.EqualFold(u.Host, expectedRequestHost(r, trustProxy)) {
+				writeJSON(w, http.StatusForbidden, map[string]string{"code": "forbidden", "message": "cross-origin session request rejected"})
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func expectedRequestHost(r *http.Request, trustProxy bool) string {
+	if trustProxy {
+		if fh := strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-Host"), ",")[0]); fh != "" {
+			return fh
+		}
+	}
+	return r.Host
 }

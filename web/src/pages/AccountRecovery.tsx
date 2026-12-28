@@ -9,20 +9,31 @@ import { navigate } from '../router';
 //   - mode="reset" ：用重置令牌设置新密码（GET /reset-password?token=...）。
 export function AccountRecovery({ mode, token }: { mode: 'verify' | 'reset'; token: string }) {
   const { t } = useI18n();
+  // 固化初始 token，避免地址栏清理 query 后父组件重渲染传入空字符串。
+  const [initialToken] = useState(token);
   const [state, setState] = useState<'idle' | 'working' | 'done' | 'error'>(mode === 'verify' ? 'working' : 'idle');
   const [error, setError] = useState('');
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
 
+  // token 不进浏览器历史与后续 Referer：挂载后立即从地址栏移除。
+  useEffect(() => {
+    const url = new URL(window.location.href);
+    if (url.searchParams.has('token')) {
+      url.searchParams.delete('token');
+      window.history.replaceState({}, document.title, url.pathname + url.search + url.hash);
+    }
+  }, []);
+
   useEffect(() => {
     if (mode !== 'verify') return;
-    if (!token) {
+    if (!initialToken) {
       setState('error');
       setError(t('recovery.missingToken'));
       return;
     }
     let cancelled = false;
-    verifyEmail(token)
+    verifyEmail(initialToken)
       .then(() => {
         if (!cancelled) setState('done');
       })
@@ -35,10 +46,10 @@ export function AccountRecovery({ mode, token }: { mode: 'verify' | 'reset'; tok
     return () => {
       cancelled = true;
     };
-  }, [mode, token, t]);
+  }, [mode, initialToken, t]);
 
   const submitReset = async () => {
-    if (!token) {
+    if (!initialToken) {
       setError(t('recovery.missingToken'));
       return;
     }
@@ -49,7 +60,7 @@ export function AccountRecovery({ mode, token }: { mode: 'verify' | 'reset'; tok
     setState('working');
     setError('');
     try {
-      await resetPassword(token, password);
+      await resetPassword(initialToken, password);
       setState('done');
     } catch (err) {
       setState('error');

@@ -122,7 +122,7 @@ func editorSetSlideNotes(w http.ResponseWriter, r *http.Request, notesStore proj
 	var body struct {
 		Notes string `json:"notes"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20)).Decode(&body); err != nil {
 		writeConnectError(w, connect.NewError(connect.CodeInvalidArgument, err))
 		return
 	}

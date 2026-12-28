@@ -7,7 +7,7 @@
 // 它驱动的是真浏览器：真实的内嵌 dist、真实的 fetch、真实的 React 渲染。
 // Bash 脚本里的 curl 只能证明接口通，证明不了"用户点下去以后看到了什么"。
 
-export async function connectCDP(port = 9222, targetMatch = "127.0.0.1") {
+export async function connectCDP(port = 9222, targetMatch = "127.0.0.1", onEvent) {
   const list = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
   const page =
     list.find((t) => t.type === "page" && (t.url || "").includes(targetMatch)) ||
@@ -31,6 +31,13 @@ export async function connectCDP(port = 9222, targetMatch = "127.0.0.1") {
       msg = JSON.parse(event.data);
     } catch {
       return;
+    }
+    if (!msg.id && typeof onEvent === "function") {
+      try {
+        onEvent(msg);
+      } catch {
+        /* 事件回调异常不阻塞协议响应 */
+      }
     }
     if (msg.id && pending.has(msg.id)) {
       const { resolve, reject } = pending.get(msg.id);

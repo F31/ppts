@@ -117,7 +117,15 @@ func openStores(ctx context.Context) (*storeSet, error) {
 
 	switch cfg.Driver {
 	case db.DriverPostgres:
-		pool, err := pgxpool.New(ctx, cfg.DSN)
+		poolCfg, err := pgxpool.ParseConfig(cfg.DSN)
+		if err != nil {
+			return nil, err
+		}
+		// 显式连接预算（默认 20，可用 PPTS_DB_MAX_CONNS 覆盖），避免 pgx 默认按 CPU 核数
+		// 再叠加多个池导致多副本下打爆 PG max_connections。
+		poolCfg.MaxConns = int32(config.Int("PPTS_DB_MAX_CONNS", 20))
+		poolCfg.MinConns = int32(config.Int("PPTS_DB_MIN_CONNS", 2))
+		pool, err := pgxpool.NewWithConfig(ctx, poolCfg)
 		if err != nil {
 			return nil, err
 		}
@@ -125,11 +133,7 @@ func openStores(ctx context.Context) (*storeSet, error) {
 			pool.Close()
 			return nil, err
 		}
-		jobs, err := pipeline.NewPGStore(ctx, cfg.DSN)
-		if err != nil {
-			pool.Close()
-			return nil, err
-		}
+		jobs := pipeline.NewPGStoreWithPool(pool)
 		set.pg = pool
 		set.jobs = jobs
 		set.claimer = jobs

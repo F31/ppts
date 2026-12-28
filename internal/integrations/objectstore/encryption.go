@@ -50,7 +50,7 @@ func (s *encryptionStore) Put(ctx context.Context, key ObjectKey, r io.Reader, m
 		}
 		return s.store.Put(ctx, key, r, meta)
 	}
-	plain, err := io.ReadAll(r)
+	plain, err := readEnvelopePlaintext(r)
 	if err != nil {
 		return err
 	}
@@ -80,7 +80,7 @@ func (s *encryptionStore) Get(ctx context.Context, key ObjectKey) (io.ReadCloser
 		return rc, meta, nil
 	}
 	defer rc.Close()
-	sealed, err := io.ReadAll(rc)
+	sealed, err := readEnvelopePlaintext(rc)
 	if err != nil {
 		return nil, ObjectMeta{}, err
 	}

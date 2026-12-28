@@ -120,7 +120,7 @@ export async function previewVoiceClone(
     url: `/api/voice-clones/${encodeURIComponent(id)}/preview`,
     headers: {
       ...identityHeaders(identity),
-      ...languageHeader(),
+      ...languageHeader(identity),
       'Content-Type': 'application/json'
     },
     body: { text: body.text, language: body.language },
@@ -144,7 +144,7 @@ async function requestJSONForm<T>(identity: ClientIdentity, url: string, form: F
   const response = await requestRaw({
     method: 'POST',
     url,
-    headers: { ...identityHeaders(identity), ...languageHeader() },
+    headers: { ...identityHeaders(identity), ...languageHeader(identity) },
     body: form,
     label: `POST ${url}`,
     timeoutMs

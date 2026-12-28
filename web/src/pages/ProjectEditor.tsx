@@ -1,9 +1,7 @@
-import type { PointerEvent as ReactPointerEvent } from 'react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { usePolling } from '../hooks/usePolling';
 import {
   ConnectError,
-  createDictionary,
   animationSpecsOf,
   applyAnimationToAll,
   applyAnimationBatch,
@@ -13,8 +11,6 @@ import {
   createGeneration,
   getAnimationExportOptions,
   estimateNarration,
-  updateDictionary,
-  deleteDictionary,
   getNarrationStale,
   getStaleAnimationAnchors,
   getRevisionNarration,
@@ -25,24 +21,18 @@ import {
   getProject,
   getProjectSlides,
   getSourceRevisions,
-  getSlideNotes,
-  setSlideNotes,
   type SourceRevisionSummary,
   getScript,
   getScriptCompare,
-  listDictionaries,
   getSlideRenderURLs,
   getProjectParseStatus,
   type ProjectParseStatus,
   getSlideScriptSources,
-  listJobsPage,
   listProjectScripts,
   listVoiceClones,
   listVoiceModels,
   regenerateScriptDraft,
   rewriteScriptText,
-  setScriptLanguagePreference,
-  setSourceRevisionPreference,
   setSlideScriptSource,
   updateScript as updateScriptApi,
   type AnimationExportOptions,
@@ -56,11 +46,10 @@ import {
   type VoiceClone,
   type VoiceModel
 } from '../api';
-import { describeApiError, isNotFound, isUnimplemented } from '../apiError';
+import { describeApiError, isNotFound } from '../apiError';
 import { Player } from '../Player';
 import { StagePlayback } from '../StagePlayback';
 import { can } from '../permissions';
-import { AnimationEditor } from '../AnimationEditor';
 import type { AnimationStagePreview } from '../animationPreview';
 import { evaluateDraftJob, planScriptReuse, type DraftJobOutcome } from '../oneClickJob';
 import { summarizeApplyAllReasons, APPLY_ALL_REASON_KEYS } from '../animationPreview';
@@ -74,16 +63,15 @@ import { ScriptConflictError, ScriptEditor, type ScriptEditorHandle, type Script
 import { ExportDialog, type ExportFormat, type ExportOptions } from '../components/ExportDialog';
 import { ScriptCompareDialog } from '../components/ScriptCompareDialog';
 import { useI18n } from '../i18n';
+import { useTheme } from '../ThemeContext';
+import { Icon } from '../components/Icon';
 import { readDraftOffset } from '../syncOffset';
 import { Link, navigate } from '../router';
-import type { Job, PlaybackManifest, PronunciationRule, Role, ScriptMode, ScriptRevision, ScriptSegment } from '../types';
+import type { PlaybackManifest, Role, ScriptMode, ScriptRevision, ScriptSegment } from '../types';
 import { hiddenCount, isHiddenPage, scopeSlideIds } from '../slideVisibility';
 import { formatNarrationPageFailure, narrationPageNumber, parseNarrationPageFailure } from '../narrationFailure';
 import { jobRevisionNo, manifestMatchesSlides, modeLabel, scriptModeOptions, sleep } from './projectEditor/helpers';
 import {
-  ONE_CLICK_PRESETS,
-  genActiveStates,
-  genJobKinds,
   topProbeIds,
   type ConflictState,
   type DraftStatus,
@@ -92,14 +80,16 @@ import {
 import { OneClickDrawer } from './projectEditor/OneClickDrawer';
 import { computeOneDraftPlan } from './projectEditor/oneClickPlan';
 import { useFocusAssist } from './projectEditor/useFocusAssist';
+import { useEditorGenerationJobs } from './projectEditor/useEditorGenerationJobs';
 import { useProbes } from './projectEditor/useProbes';
 import { useScriptPanelResize } from './projectEditor/useScriptPanelResize';
 import { OneDraftDrawer } from './projectEditor/OneDraftDrawer';
-import { VoicePropsDrawer } from './projectEditor/VoicePropsDrawer';
+import { VoiceSettingsPanel } from './projectEditor/VoiceSettingsPanel';
 import { useOneDraftForm } from './projectEditor/useOneDraftForm';
 import { useSlideNotes } from './projectEditor/useSlideNotes';
 import { useVoiceDraft } from './projectEditor/useVoiceDraft';
 import { useVoicePreview } from './projectEditor/useVoicePreview';
+import { useEditorPronunciation } from './projectEditor/useEditorPronunciation';
 import { animationDroppedText, exportFailureText } from '../animationText';
 import { useDialogA11y } from '../a11y';
 
@@ -108,6 +98,8 @@ import { useDialogA11y } from '../a11y';
 
 // 纯函数助手（manifestMatchesSlides / jobRevisionNo / modeLabel / scriptModeOptions / sleep）
 // 抽到 ./projectEditor/helpers，避免编辑器主文件膨胀、便于单测。
+
+const AnimationEditor = lazy(() => import('../AnimationEditor').then((m) => ({ default: m.AnimationEditor })));
 
 export function ProjectEditor({
   identity,
@@ -126,8 +118,18 @@ export function ProjectEditor({
   role?: Role;
   roleReady?: boolean;
 }) {
-  const { t, lang } = useI18n();
+  const { t, lang, toggle: toggleLang } = useI18n();
+  const { theme, toggle: toggleTheme } = useTheme();
   const [slidesState, setSlidesState] = useState<SlidesState>({ mode: 'loading' });
+
+  const scriptLanguageRef = useRef('');
+  const sourceRevisionRef = useRef<number | undefined>(undefined);
+  sourceRevisionRef.current = slidesState.mode === 'real' ? slidesState.revisionNo : undefined;
+  const requestIdentity = useMemo<ClientIdentity>(() => ({
+    ...identity,
+    get scriptLanguage() { return scriptLanguageRef.current; },
+    get sourceRevision() { return sourceRevisionRef.current; }
+  }), [identity]);
   // 页面列表加载失败后的重试计数（与 scriptsRefreshNonce 同款：变化即重跑加载 effect）。
   const [slidesReloadKey, setSlidesReloadKey] = useState(0);
   // 空态是否源于"文档尚未解析/解析未完成"：仅在此情况下做有限自动轮询解析状态。
@@ -195,11 +197,11 @@ export function ProjectEditor({
     setText: setSlideNotesText,
     load: loadSlideNotes,
     scheduleSave: scheduleSaveNotes
-  } = useSlideNotes(identity, projectId, t);
+  } = useSlideNotes(requestIdentity, projectId, t);
 
   useEffect(() => {
     let cancelled = false;
-    getSourceRevisions(identity, projectId)
+    getSourceRevisions(requestIdentity, projectId)
       .then((r) => {
         if (cancelled) return;
         clearProbe('revisions');
@@ -210,7 +212,7 @@ export function ProjectEditor({
         // 失败时版本下拉会整体不渲染（功能消失），比报错更难排查 → 必须显式说明。
         if (!cancelled) reportProbe('revisions', err, 'editor.revisionsFailed');
       });
-    getProject(identity, projectId)
+    getProject(requestIdentity, projectId)
       .then((p) => {
         if (cancelled) return;
         clearProbe('project');
@@ -223,15 +225,11 @@ export function ProjectEditor({
     return () => {
       cancelled = true;
     };
-  }, [identity, projectId, probesReloadKey, reportProbe, clearProbe]);
+  }, [requestIdentity, projectId, probesReloadKey, reportProbe, clearProbe]);
 
   // M4 ⑦：生成范围 + 待确认稿数（C-5 前置检查）。
   // 讲稿改动后是否待重新生成语音（用于讲稿栏提示）。
   const [voiceDirty, setVoiceDirty] = useState(false);
-  // B3-M5：本项目活跃的生成任务（配音/讲稿），驱动顶部"生成中继续编辑"快照提示。
-  // 修正：c5a723e 引入 refreshActiveGenJobs 时漏声明该 state 与 NarrationEstimate 类型导入，
-  // 会导致 `npm run build`（tsc）失败，此处补齐。
-  const [activeGenJobs, setActiveGenJobs] = useState<Job[]>([]);
   const [exporting, setExporting] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   // G2-2 并排对照：数据每次打开时现取（原文来自服务端解析产物，缓存会看到旧版原文）。
@@ -253,11 +251,8 @@ export function ProjectEditor({
   // 与 probeErrors.thumbnails（请求失败）刻意分成两个状态——两者外观都是"没有缩略图"，
   // 但一个是环境未配置、一个是请求出错，混为一谈就无法定位。
   const [renderUnavailable, setRenderUnavailable] = useState(false);
-  // 讲稿栏三 Tab（讲稿 / 配音 / 动效）：沿用 propsOpen / animationOpen 作为唯一真源，
-  // 由它派生当前 Tab，避免再引入一份会漂移的 tab 状态。两个都关 = 讲稿 Tab。
-  const [propsOpen, setPropsOpen] = useState(false);
-  // 逐页动效 Tab：与配音设置同一个面板形态，内嵌在讲稿栏里，不额外占一列。
-  const [animationOpen, setAnimationOpen] = useState(false);
+  // 讲稿栏三 Tab（讲稿 / 配音 / 动效）：唯一状态源。
+  const [activeScriptTab, setActiveScriptTab] = useState<'script' | 'voice' | 'animation'>('script');
   // 单页动效视频统一在中间主舞台播放。抽屉是全屏遮罩，把 <video> 留在抽屉里
   // 会与主区域的 Player/页图并存成两个画面；预览成功后抽屉自动收起，画面只留一个。
   // 场景是 JSON（data URL 图），没有 blob 需要释放。
@@ -297,7 +292,6 @@ export function ProjectEditor({
     // 不强制把面板切回讲稿（否则用户正在调动效会被跳走）。
   }, []);
 
-  const propsDialogRef = useDialogA11y<HTMLElement>(() => setPropsOpen(false));
   const [oneDraftOpen, setOneDraftOpen] = useState(false);
   const oneDraftDialogRef = useDialogA11y<HTMLElement>(() => setOneDraftOpen(false));
   // 项目讲稿语言：'' = 浏览器默认；一键成稿选定语言后切换，使面板与生成的讲稿一致。
@@ -308,6 +302,7 @@ export function ProjectEditor({
       return '';
     }
   });
+  scriptLanguageRef.current = scriptLanguage;
   // 一键成稿完成后强制重载讲稿（语言未变时也要刷新）。
   const [scriptsRefreshNonce, setScriptsRefreshNonce] = useState(0);
   // 成稿表单（语言/来源/模式/篇幅/风格/听众/覆盖策略）集中成一份，两个入口共用。
@@ -343,10 +338,8 @@ export function ProjectEditor({
     focusSuggestionsStatus,
     focusSuggestionsError,
     loadFocusSuggestions
-  } = useFocusAssist(identity, projectId, activeSlideID, activeSourceRevision, t);
+  } = useFocusAssist(requestIdentity, projectId, activeSlideID, activeSourceRevision, t);
 
-  // 配音任务活跃标志（供 5s 轮询判断"配音任务刚结束"→ 重建播放清单，见 refreshActiveGenJobs）。
-  const narrationActiveRef = useRef(false);
   const autoNotesDraftRef = useRef<Set<string>>(new Set());
   const [autoNotesFailed, setAutoNotesFailed] = useState<string[]>([]);
   // B4-M1 权限边界（A22）：能力判定统一走 permissions.can，逐条镜像服务端 requireRole。
@@ -360,11 +353,11 @@ export function ProjectEditor({
   // 元素级轨道编辑因此一直被关掉，而面板没有说明原因（又一个「能力没启用却不知道」）。
   // 失败不报错：导出与规格保存本身照常可用，只是相关选项置灰并说明原因。
   useEffect(() => {
-    if (!exportOpen && !animationOpen) return;
+    if (!exportOpen && activeScriptTab !== 'animation') return;
     if (!realManifest) return;
     let cancelled = false;
     setExportAnimationLoading(true);
-    getAnimationExportOptions(identity, projectId, realManifest.timelineKey)
+    getAnimationExportOptions(requestIdentity, projectId, realManifest.timelineKey)
       .then((opts) => {
         if (!cancelled) setExportAnimation(opts);
       })
@@ -377,7 +370,7 @@ export function ProjectEditor({
     return () => {
       cancelled = true;
     };
-  }, [exportOpen, animationOpen, realManifest, identity, projectId]);
+  }, [exportOpen, activeScriptTab, realManifest, requestIdentity, projectId]);
 
   useEffect(() => {
     if (!openExport || exportQueryHandledRef.current || !canExport || !realManifest) return;
@@ -387,8 +380,7 @@ export function ProjectEditor({
 
   // M3 ⑥：无备注页讲稿来源选择（持久化）。
   const [slideSources, setSlideSources] = useState<Record<string, SlideScriptSource>>({});
-  const [dictNotice, setDictNotice] = useState<string>('');
-  const [pronunciationRules, setPronunciationRules] = useState<PronunciationRule[] | null>(null);
+  const { pronunciationRules, dictNotice, ensurePronunciationRules, addToDictionary, editDictionaryEntry, removeDictionaryEntry } = useEditorPronunciation(requestIdentity, t);
 
   // 页面列表
   useEffect(() => {
@@ -406,7 +398,7 @@ export function ProjectEditor({
       // 「探测说就绪、实际却 404」的竞态。探测接口本身失败时降级走原路径，不阻塞页面。
       let st: ProjectParseStatus | null = null;
       try {
-        st = await getProjectParseStatus(identity, projectId);
+        st = await getProjectParseStatus(requestIdentity, projectId);
       } catch {
         // 降级：仍尝试 GetSlides，由下方 catch 正常报错。
       }
@@ -427,7 +419,7 @@ export function ProjectEditor({
         return;
       }
       try {
-        const res = await getProjectSlides(identity, projectId, initRevisionNo);
+        const res = await getProjectSlides(requestIdentity, projectId, initRevisionNo);
         if (cancelled) return;
         setSlideEmptyFromNotFound(false);
         setSlidesState(res.slides.length === 0 ? { mode: 'empty' } : { mode: 'real', slides: res.slides, revisionNo: res.revisionNo });
@@ -448,7 +440,7 @@ export function ProjectEditor({
     return () => {
       cancelled = true;
     };
-  }, [identity, projectId, initRevisionNo, slidesReloadKey, t]);
+  }, [requestIdentity, projectId, initRevisionNo, slidesReloadKey, t]);
 
   // 解析是异步的：导入后立刻打开编辑器时解析产物常未就绪。仅当空态源于"未就绪"时做有限
   // 自动轮询，解析完成后页面列表自动出现，无需用户手动刷新；上限 20 次（约 40s），避免对
@@ -489,7 +481,7 @@ export function ProjectEditor({
           setRealManifest(null);
           return;
         }
-        const status = await getRevisionNarration(identity, projectId, revNo);
+        const status = await getRevisionNarration(requestIdentity, projectId, revNo);
         clearProbe('narration');
         setExportPagePngKeys(status.pagePngKeys ?? []);
         if (cancelled || !status.ready || !status.timelineKey) return;
@@ -498,7 +490,7 @@ export function ProjectEditor({
           return;
         }
         const manifest = await getPlaybackManifest({
-          identity,
+          identity: requestIdentity,
           projectId,
           timelineKey: status.timelineKey,
           pagePngKeys: status.pagePngKeys ?? [],
@@ -523,7 +515,7 @@ export function ProjectEditor({
     return () => {
       cancelled = true;
     };
-  }, [slidesState, identity, projectId, t, probesReloadKey, reportProbe, clearProbe]);
+  }, [slidesState, requestIdentity, projectId, t, probesReloadKey, reportProbe, clearProbe]);
 
   // 当前页备注：幻灯片或修订号变化时自动加载（含首次进入）。
   useEffect(() => {
@@ -540,7 +532,7 @@ export function ProjectEditor({
       return;
     }
     let cancelled = false;
-    getSlideRenderURLs(identity, projectId, slidesState.revisionNo)
+    getSlideRenderURLs(requestIdentity, projectId, slidesState.revisionNo)
       .then((res) => {
         if (cancelled) return;
         clearProbe('thumbnails');
@@ -561,7 +553,7 @@ export function ProjectEditor({
     return () => {
       cancelled = true;
     };
-  }, [slidesState, identity, projectId, probesReloadKey, reportProbe, clearProbe]);
+  }, [slidesState, requestIdentity, projectId, probesReloadKey, reportProbe, clearProbe]);
 
   // M3 ⑥：加载项目内"无备注页讲稿来源"选择（持久化，供生成草稿时 Worker 尊重）。
   useEffect(() => {
@@ -570,7 +562,7 @@ export function ProjectEditor({
       return;
     }
     let cancelled = false;
-    getSlideScriptSources(identity, projectId)
+    getSlideScriptSources(requestIdentity, projectId)
       .then((res) => {
         if (cancelled) return;
         clearProbe('scriptSources');
@@ -585,7 +577,7 @@ export function ProjectEditor({
     return () => {
       cancelled = true;
     };
-  }, [slidesState, identity, projectId, probesReloadKey, reportProbe, clearProbe]);
+  }, [slidesState, requestIdentity, projectId, probesReloadKey, reportProbe, clearProbe]);
 
   // 重建当前配音的播放清单（getNarration → manifest → realManifest）。
   // 作为「生成完成后的兜底"刷新"」：同步轮询窗口（generateNarrationFor 的 120s）结束后，
@@ -597,13 +589,13 @@ export function ProjectEditor({
     const revNo = Number(slidesState.revisionNo) || 0;
     if (!revNo) return;
     try {
-      const status = await getRevisionNarration(identity, projectId, revNo);
+      const status = await getRevisionNarration(requestIdentity, projectId, revNo);
       clearProbe('narration');
       setExportPagePngKeys(status.pagePngKeys ?? []);
       if (!status.ready || !status.timelineKey) return;
       if (Number(status.revisionNo) !== revNo) return;
       const manifest = await getPlaybackManifest({
-        identity,
+        identity: requestIdentity,
         projectId,
         timelineKey: status.timelineKey,
         pagePngKeys: status.pagePngKeys ?? [],
@@ -618,45 +610,15 @@ export function ProjectEditor({
     } catch {
       // 后台刷新失败不升级为错误（任务结束动作各有自己的错误路径）。
     }
-  }, [slidesState, identity, projectId, t, clearProbe]);
+  }, [slidesState, requestIdentity, projectId, t, clearProbe]);
 
-  // B3-M5：感知本项目活跃的生成任务（配音/讲稿），驱动"生成中继续编辑"顶部快照提示。
-  // 生成任务以创建时已确认的讲稿快照为输入（C-5：lockConfirmedOnly），故生成期间仍可继续编辑，
-  // 新改动需下一次生成才生效。此处用 5s 轮询（与任务中心断线回退频率一致），避免在编辑器内持有长连接。
-  const refreshActiveGenJobs = useCallback(async () => {
-    try {
-      const page = await listJobsPage(identity, { projectId, pageSize: 20 });
-      const active = page.jobs.filter((job) => genJobKinds.includes(job.kind) && genActiveStates.includes(job.state));
-      // 配音任务由"活跃"转为"结束"（成功/失败/取消）时立即重建播放清单：
-      // 同步轮询（generateNarrationFor）超过 120s 窗口而让位的场景，靠这里补上 manifest，
-      // 否则播放器只有在手工刷新（重新挂载）后才会出现。
-      const hadActiveNarration = narrationActiveRef.current;
-      const hasActiveNarration = active.some((job) => job.kind === 'narration');
-      narrationActiveRef.current = hasActiveNarration;
-      setActiveGenJobs(active);
-      if (hadActiveNarration && !hasActiveNarration) {
-        void refreshNarrationManifest();
-      }
-    } catch {
-      // 任务服务不可用时保持上一次结果，不打扰编辑。
-    }
-  }, [identity, projectId, refreshNarrationManifest]);
+  // 活跃生成任务轮询与配音结束回调收敛到领域 hook。
+  const { activeGenJobs, refreshNow: refreshActiveGenJobs } = useEditorGenerationJobs(requestIdentity, projectId, refreshNarrationManifest);
 
-  // 统一轮询 hook：页面隐藏暂停 + 失败指数退避。挂载即补一次，之后每 5s。
-  usePolling(() => void refreshActiveGenJobs(), { intervalMs: 5000 });
-
-  // 先于数据请求同步"当前查看的源版本"：讲稿/来源/配音按 (源版本, slide_id) 隔离，
-  // 版本切换后所有请求都必须携带新版本，否则会读写到别的版本（slide_id 跨版本会重复）。
-  useEffect(() => {
-    setSourceRevisionPreference(slidesState.mode === 'real' ? slidesState.revisionNo : undefined);
-  }, [slidesState]);
-
-  // 先于数据请求同步讲稿语言偏好（effect 按声明顺序执行）。
-  useEffect(() => {
-    setScriptLanguagePreference(scriptLanguage || undefined);
-  }, [scriptLanguage]);
+  // 语言与源版本请求头由下方 requestIdentity 显式携带（卸载编辑器即失效，不污染其他页面）。
 
   const persistScriptLanguage = (language: string) => {
+    scriptLanguageRef.current = language;
     setScriptLanguage(language);
     try {
       window.localStorage.setItem(`ppts:script-language:${projectId}`, language);
@@ -679,7 +641,7 @@ export function ProjectEditor({
     let cancelled = false;
     void (async () => {
       try {
-        const { scripts } = await listProjectScripts(identity, projectId);
+        const { scripts } = await listProjectScripts(requestIdentity, projectId);
         if (cancelled) return;
         const found: Record<string, ScriptRevision> = {};
         // 端点按项目列出（含**其它版本残留**的 slideId，如上一版才有的页），
@@ -702,7 +664,7 @@ export function ProjectEditor({
     return () => {
       cancelled = true;
     };
-  }, [slidesState, identity, projectId, scriptLanguage, scriptsRefreshNonce, t]);
+  }, [slidesState, requestIdentity, projectId, scriptLanguage, scriptsRefreshNonce, t]);
 
   // 语音属性：加载项目已保存的（模型/音色/语速）+ 可选模型与音色（来自 TTS 网关配置）。
   // 没有真实音色时不再退到开发占位值；占位音色会被正式 TTS 上游拒绝，生成必失败。
@@ -711,7 +673,7 @@ export function ProjectEditor({
     (async () => {
       let models: VoiceModel[] = [];
       try {
-        models = await listVoiceModels(identity, projectId);
+        models = await listVoiceModels(requestIdentity, projectId);
         clearProbe('voiceModels');
       } catch (err: unknown) {
         // 网关未启用（isUnimplemented）→ 保持空列表走开发兜底，reportProbe 会放行；
@@ -721,7 +683,7 @@ export function ProjectEditor({
       // 我的音色（声音克隆）：探测失败只隐藏分组，不影响系统音色；不占用 voiceModels 探针。
       let clones: VoiceClone[] = [];
       try {
-        const data = await listVoiceClones(identity);
+        const data = await listVoiceClones(requestIdentity);
         clones = (data.clones ?? []).filter((c) => c.status === 'ready');
       } catch {
         // 能力未上线 / 只读成员：不报错，音色下拉只显示系统音色。
@@ -731,7 +693,7 @@ export function ProjectEditor({
 
       let saved: ProjectVoiceSettings | null = null;
       try {
-        saved = await getVoiceSettings(identity, projectId);
+        saved = await getVoiceSettings(requestIdentity, projectId);
         clearProbe('voiceSettings');
       } catch (err: unknown) {
         // 失败时下面的取值会退回缺省（语速 100%、开发音色）→ 用户已存的音色像被清空了。
@@ -761,7 +723,7 @@ export function ProjectEditor({
     return () => {
       cancelled = true;
     };
-  }, [identity, projectId, probesReloadKey, reportProbe, clearProbe]);
+  }, [requestIdentity, projectId, probesReloadKey, reportProbe, clearProbe]);
 
   // B2 M2 ⑧：Ctrl/Cmd+S 立即保存当前页草稿（阻止浏览器保存网页）。
   useEffect(() => {
@@ -793,6 +755,23 @@ export function ProjectEditor({
   const activeRenderURL = activeSlide ? renderUrls[activeSlide.slideId] : undefined;
   const activeRealScript = isReady ? realScripts[activeSlideID] : undefined;
   const activeIndex = isReady ? slidesState.slides.findIndex((slide) => slide.slideId === activeSlideID) : -1;
+  const segmentStartUs = useMemo(() => {
+    const out: Record<string, number> = {};
+    if (!realManifest?.timelineJson) return out;
+    try {
+      const tl = JSON.parse(realManifest.timelineJson) as { slides?: Array<{ slideId: string; segments?: Array<{ segmentId: string; startUs: number }> }> };
+      for (const sl of tl.slides ?? []) {
+        for (const seg of sl.segments ?? []) {
+          if (!(seg.segmentId in out)) out[seg.segmentId] = seg.startUs;
+          const shortId = seg.segmentId.startsWith(`${sl.slideId}:`) ? seg.segmentId.slice(sl.slideId.length + 1) : seg.segmentId;
+          if (!(shortId in out)) out[shortId] = seg.startUs;
+        }
+      }
+    } catch {
+      /* 时间轴尚未就绪时不显示假时间 */
+    }
+    return out;
+  }, [realManifest?.timelineJson]);
   // 当前页的讲稿来源选择（无备注页）。
   const activeSource = activeSlide ? slideSources[activeSlide.slideId]?.source ?? 'layout' : 'layout';
   const activeCustom = activeSlide ? slideSources[activeSlide.slideId]?.customText ?? '' : '';
@@ -855,7 +834,7 @@ export function ProjectEditor({
     const total = slidesState.mode === 'real' ? slidesState.slides.length : 0;
     const refresh = async () => {
       try {
-        const job = await getJob(identity, oneDraftJobId);
+        const job = await getJob(requestIdentity, oneDraftJobId);
         if (cancelled) return;
         const pct = Math.max(0, Math.min(100, job.progressPercent || 0));
         const done = total > 0 ? Math.round((pct / 100) * total) : pct;
@@ -867,7 +846,7 @@ export function ProjectEditor({
           // 步骤计数是后端逐页登记的结果（success=生成 / skipped=跳过 / degraded=保留原文），
           // 取不到时明确标注不可用，不编数字。
           try {
-            const detail = await getJobDetail(identity, oneDraftJobId);
+            const detail = await getJobDetail(requestIdentity, oneDraftJobId);
             if (!cancelled) {
               if (detail.stepsError) {
                 setOneDraftResult(null);
@@ -905,7 +884,7 @@ export function ProjectEditor({
             const found: Record<string, ScriptRevision> = {};
             await Promise.all(slidesState.slides.map(async (slide) => {
               try {
-                found[slide.slideId] = await getScript(identity, projectId, slide.slideId);
+                found[slide.slideId] = await getScript(requestIdentity, projectId, slide.slideId);
               } catch {
                 // 单页刷新失败不影响任务完成提示。
               }
@@ -928,7 +907,7 @@ export function ProjectEditor({
           lastPct = pct;
           if (slidesState.mode === 'real') {
             try {
-              const { scripts } = await listProjectScripts(identity, projectId);
+              const { scripts } = await listProjectScripts(requestIdentity, projectId);
               if (!cancelled) {
                 const allowed = new Set(slidesState.slides.map((slide) => slide.slideId));
                 const found: Record<string, ScriptRevision> = {};
@@ -952,10 +931,10 @@ export function ProjectEditor({
     return () => {
       cancelled = true;
     };
-  }, [identity, oneDraftJobId, projectId, slidesState, t]);
+  }, [requestIdentity, oneDraftJobId, projectId, slidesState, t]);
 
   // 统一轮询 hook 驱动 oneDraft 进度刷新：enabled 随任务是否存在启停，隐藏暂停 + 失败退避。
-  const oneDraftPolling = usePolling(() => void oneDraftRefreshRef.current(), {
+  const oneDraftPolling = usePolling(async () => { await oneDraftRefreshRef.current(); }, {
     intervalMs: 2000,
     enabled: oneDraftJobId != null,
   });
@@ -964,7 +943,7 @@ export function ProjectEditor({
   // 提交在途时用户可能已切页，原页在途期间的编辑仍须能落库（R-13，见 ScriptEditor 草案表）。
   const commitRealScript = useCallback(
     async (slideId: string, segments: ScriptSegment[], expectedRevision: number): Promise<ScriptRevision> => {
-      const result = await updateScriptApi(identity, projectId, slideId, expectedRevision, segments);
+      const result = await updateScriptApi(requestIdentity, projectId, slideId, expectedRevision, segments);
       if (result.conflict && result.latest) {
         setConflict({
           slideId,
@@ -977,7 +956,7 @@ export function ProjectEditor({
       }
       return result.revision;
     },
-    [identity, projectId, t]
+    [requestIdentity, projectId, t]
   );
 
   // B2 M2 ⑧：切换页面前先刷新（提交）当前页待保存队列，避免丢失未保存编辑。
@@ -1023,7 +1002,7 @@ export function ProjectEditor({
     setBatchError('');
     setBatchMessage('');
     try {
-      const result = await applyAnimationBatch(identity, batchScope, activeSlideID, targets);
+      const result = await applyAnimationBatch(requestIdentity, batchScope, activeSlideID, targets);
       // 汇总与逐页结果必须自洽，否则"已套用"就是假反馈。
       if (!batchApplyConsistent(result)) {
         setBatchError(t('editor.animationBatchInconsistent'));
@@ -1055,7 +1034,7 @@ export function ProjectEditor({
     setBatchError('');
     setBatchMessage('');
     try {
-      const result = await restoreAnimationBatch(identity, batchScope, batchUndo);
+      const result = await restoreAnimationBatch(requestIdentity, batchScope, batchUndo);
       setBatchMessage(t('editor.animationBatchUndone', { count: result.restored }));
       setBatchUndo(null);
       reloadProbes();
@@ -1075,7 +1054,7 @@ export function ProjectEditor({
   const arrowNavRef = useRef<(event: KeyboardEvent) => void>(() => {});
   arrowNavRef.current = (event) => {
     if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
-    if (oneDraftOpen || propsOpen || exportOpen || oneClickOpen || animationOpen) return;
+    if (oneDraftOpen || activeScriptTab !== 'script' || exportOpen || oneClickOpen) return;
     const active = document.activeElement as HTMLElement | null;
     const tag = active ? active.tagName.toLowerCase() : '';
     const isTextInput =
@@ -1101,10 +1080,10 @@ export function ProjectEditor({
   const rewriteActive = useCallback(
     async (text: string, action: RewriteAction) => {
       if (!isReady || !canEditScript) throw new Error(t('editor.rewriteNotAllowed'));
-      const result = await rewriteScriptText(identity, projectId, activeSlideID, text, action);
+      const result = await rewriteScriptText(requestIdentity, projectId, activeSlideID, text, action);
       return result.text;
     },
-    [identity, projectId, activeSlideID, isReady, canEditScript, t]
+    [requestIdentity, projectId, activeSlideID, isReady, canEditScript, t]
   );
 
   const rewriteError = useCallback(
@@ -1118,94 +1097,13 @@ export function ProjectEditor({
   const saveSlideSource = useCallback(
     async (slideId: string, source: string, customText = '') => {
       try {
-        const saved = await setSlideScriptSource(identity, projectId, slideId, source, customText);
+        const saved = await setSlideScriptSource(requestIdentity, projectId, slideId, source, customText);
         setSlideSources((current) => ({ ...current, [slideId]: saved }));
       } catch (error) {
         setDraftStatus({ phase: 'error', message: error instanceof Error ? error.message : t('editor.sourceSaveFailed') });
       }
     },
-    [identity, projectId, t]
-  );
-
-  // M4 ⑤：读音调整弹窗「添加到租户词典」——构造单条规则（原词→读音）并写入当前租户发音词典。
-  const ensurePronunciationRules = useCallback(async () => {
-    if (pronunciationRules !== null) return;
-    try {
-      const dictionaries = await listDictionaries(identity);
-      setPronunciationRules(dictionaries.flatMap((dict) => dict.rules ?? []).filter((rule) => rule.enabled && rule.pattern && rule.replacement));
-    } catch {
-      setPronunciationRules([]);
-    }
-  }, [identity, pronunciationRules]);
-
-  const addToDictionary = useCallback(
-    async (word: string, reading: string) => {
-      try {
-        await createDictionary(identity, {
-          name: t('editor.dictName', { word }),
-          rules: [{ pattern: word, replacement: reading, enabled: true }]
-        });
-        setPronunciationRules((current) => [...(current ?? []), { pattern: word, replacement: reading, enabled: true }]);
-        setDictNotice(t('editor.dictAdded', { word }));
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        setDictNotice(`${t('editor.dictAddFailed')}：${message}`);
-      }
-    },
-    [identity, t]
-  );
-
-  // 编辑词典来源读音：定位包含该 pattern 的辞书并更新其规则。
-  const editDictionaryEntry = useCallback(
-    async (word: string, reading: string) => {
-      try {
-        const dictionaries = await listDictionaries(identity);
-        const dict = dictionaries.find((d) => d.rules?.some((r) => r.pattern === word));
-        if (dict) {
-          const rules = dict.rules?.map((r) => (r.pattern === word ? { ...r, replacement: reading } : r)) ?? [];
-          if (!rules.some((r) => r.pattern === word)) rules.push({ pattern: word, replacement: reading, enabled: true });
-          await updateDictionary(identity, dict.id, { name: dict.name, rules });
-        } else {
-          await createDictionary(identity, {
-            name: t('editor.dictName', { word }),
-            rules: [{ pattern: word, replacement: reading, enabled: true }]
-          });
-        }
-        setPronunciationRules((current) => {
-          const rest = (current ?? []).filter((r) => r.pattern !== word);
-          return [...rest, { pattern: word, replacement: reading, enabled: true }];
-        });
-        setDictNotice(t('editor.dictUpdated', { word }));
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        setDictNotice(`${t('editor.dictUpdateFailed')}：${message}`);
-      }
-    },
-    [identity, t]
-  );
-
-  // 删除词典来源读音：从辞书中移除该 pattern；辞书变为空则整体删除。
-  const removeDictionaryEntry = useCallback(
-    async (word: string) => {
-      try {
-        const dictionaries = await listDictionaries(identity);
-        for (const dict of dictionaries) {
-          if (!dict.rules?.some((r) => r.pattern === word)) continue;
-          const rules = dict.rules.filter((r) => r.pattern !== word);
-          if (rules.length === 0) {
-            await deleteDictionary(identity, dict.id);
-          } else {
-            await updateDictionary(identity, dict.id, { name: dict.name, rules });
-          }
-        }
-        setPronunciationRules((current) => (current ?? []).filter((r) => r.pattern !== word));
-        setDictNotice(t('editor.dictRemoved', { word }));
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        setDictNotice(`${t('editor.dictRemoveFailed')}：${message}`);
-      }
-    },
-    [identity, t]
+    [requestIdentity, projectId, t]
   );
 
   const handleScriptStatus = useCallback((status: ScriptEditorStatus) => {
@@ -1219,7 +1117,7 @@ export function ProjectEditor({
   const voicesForModel = (name: string): string[] => voiceModels.find((m) => m.name === name)?.voices ?? [];
 
   // 草稿值 + 保存动作（见 ./projectEditor/useVoiceDraft）；配音流水线仍留在编辑器。
-  const voiceDraft = useVoiceDraft({ identity, projectId, t, voiceOptions: voicesForModel });
+  const voiceDraft = useVoiceDraft({ identity: requestIdentity, projectId, t, voiceOptions: voicesForModel });
 
   const friendlyOneDraftError = (message: string): string => {
     if (/context deadline exceeded|Client\.Timeout|awaiting headers/i.test(message)) {
@@ -1232,7 +1130,7 @@ export function ProjectEditor({
   const refreshVoiceStale = async () => {
     setVoiceStaleLoading(true);
     try {
-      const res = await getNarrationStale(identity, projectId);
+      const res = await getNarrationStale(requestIdentity, projectId);
       clearProbe('voiceStale');
       setVoiceStaleIds(res.slides.filter((slide) => slide.stale).map((slide) => slide.slideId));
     } catch (err: unknown) {
@@ -1246,7 +1144,7 @@ export function ProjectEditor({
 
   const refreshAnimationStale = async () => {
     try {
-      const res = await getStaleAnimationAnchors(identity, projectId, {
+      const res = await getStaleAnimationAnchors(requestIdentity, projectId, {
         sourceRevisionNo: activeSourceRevision
       });
       setAnimationStaleCount(res.slides?.length ?? 0);
@@ -1258,28 +1156,19 @@ export function ProjectEditor({
   const openVoiceDialog = () => {
     // 草稿回到已保存值、生成方式回到增量、清掉上次失败提示，再拉一次待配音范围。
     voiceDraft.reset({ model: voiceModelName, voice: voiceId, ratePercent });
-    setPropsOpen(true);
-    setAnimationOpen(false);
+    setActiveScriptTab('voice');
     void refreshVoiceStale();
   };
 
-  // 讲稿栏当前 Tab：动效 > 配音 > 讲稿（与旧的模态抽屉优先级一致）。
-  const activeScriptTab: 'script' | 'voice' | 'animation' = animationOpen
-    ? 'animation'
-    : propsOpen
-      ? 'voice'
-      : 'script';
   const selectScriptTab = (tab: 'script' | 'voice' | 'animation') => {
     if (tab === 'voice') {
       openVoiceDialog();
     } else if (tab === 'animation') {
       // 动效需要真实页面；无页面时不切换（按钮也会禁用）。
       if (slidesState.mode !== 'real' || !activeSlideID) return;
-      setPropsOpen(false);
-      setAnimationOpen(true);
+      setActiveScriptTab('animation');
     } else {
-      setPropsOpen(false);
-      setAnimationOpen(false);
+      setActiveScriptTab('script');
       // 只切 Tab，不动主舞台预览——预览归主区域管，Tab 切换不越界清理。
     }
   };
@@ -1294,13 +1183,13 @@ export function ProjectEditor({
     durationMs: voicePreviewDuration,
     play: playVoicePreview
   } = useVoicePreview({
-    identity,
+    identity: requestIdentity,
     projectId,
     t,
     model: voiceDraft.draft.model,
     voice: voiceDraft.draft.voice,
     ratePercent: voiceDraft.draft.ratePercent,
-    panelOpen: propsOpen
+    panelOpen: activeScriptTab === 'voice'
   });
 
   // 「配音」：先保存语音配置，再按所选生成方式发起配音任务。
@@ -1311,8 +1200,8 @@ export function ProjectEditor({
     setVoiceModelName(saved.model);
     setRatePercent(saved.ratePercent || 100);
     if (saved.voice) setVoiceId(saved.voice);
-    setPropsOpen(false);
-    // 生成在弹窗关闭后继续；进度显示在讲稿栏与顶部任务提示。
+    setActiveScriptTab('script');
+    // 生成在列表页继续；进度显示在讲稿栏与顶部任务提示。
     void runVoiceGeneration(voiceDraft.genMode, {
       voiceId: saved.voice || voiceDraft.draft.voice,
       ratePercent: saved.ratePercent || voiceDraft.draft.ratePercent,
@@ -1336,7 +1225,7 @@ export function ProjectEditor({
       return { ...segment, displayText: text, spokenText: text };
     });
     try {
-      const result = await updateScriptApi(identity, projectId, conflict.slideId, conflict.latest.revision, segments);
+      const result = await updateScriptApi(requestIdentity, projectId, conflict.slideId, conflict.latest.revision, segments);
       if (result.conflict && result.latest) {
         setConflict({ ...conflict, latest: result.latest });
         return;
@@ -1375,7 +1264,7 @@ export function ProjectEditor({
     setDraftStatus({ phase: 'generating', message: t('editor.generateQueued', { mode: modeLabel(mode, t) }) });
     try {
       // 统一走原生端点：它会绑定项目当前版本，并支持来源/受众/风格/长度与覆盖策略。
-      await regenerateScriptDraft(identity, projectId, slideIds, mode, { ...options, overwrite });
+      await regenerateScriptDraft(requestIdentity, projectId, slideIds, mode, { ...options, overwrite });
       const targets = slidesState.mode === 'real' ? slidesState.slides.filter((slide) => slideIds.includes(slide.slideId)) : [];
       const found: Record<string, ScriptRevision> = {};
       const deadline = Date.now() + 120_000;
@@ -1383,7 +1272,7 @@ export function ProjectEditor({
         for (const slide of targets) {
           if (found[slide.slideId]) continue;
           try {
-            const rev = await getScript(identity, projectId, slide.slideId);
+            const rev = await getScript(requestIdentity, projectId, slide.slideId);
             if (Number(rev.revision) !== baseline[slide.slideId]) found[slide.slideId] = rev;
           } catch {
             // 尚未生成完成，继续等待。
@@ -1436,14 +1325,13 @@ export function ProjectEditor({
     const slideIds = slidesState.slides.map((slide) => slide.slideId);
     const targetSeconds = oneDraftLength === 'brief' ? 30 : oneDraftLength === 'detailed' ? 90 : 60;
     // 生成语言即讲稿展示语言：先切换偏好，面板随后按该语言加载生成结果。
-    setScriptLanguagePreference(oneDraftLanguage);
     persistScriptLanguage(oneDraftLanguage);
     setOneDraftRunning(true);
     setOneDraftResult(null);
     setOneDraftResultUnavailable(false);
     setOneDraftProgress({ done: 0, total: slideIds.length, message: t('editor.oneDraftProgressStart') });
     try {
-      const result = await regenerateScriptDraft(identity, projectId, slideIds, oneDraftMode, {
+      const result = await regenerateScriptDraft(requestIdentity, projectId, slideIds, oneDraftMode, {
         language: oneDraftLanguage,
         sourceMode: oneDraftSource,
         audience: oneDraftAudience,
@@ -1470,7 +1358,7 @@ export function ProjectEditor({
     }
     setDraftStatus({ phase: 'generating', message: t('editor.copyingOriginalNotes') });
     try {
-      const current = await getScript(identity, projectId, activeSlideID).catch(() => activeRealScript);
+      const current = await getScript(requestIdentity, projectId, activeSlideID).catch(() => activeRealScript);
       const base = current.segments[0];
       const segment: ScriptSegment = {
         segmentId: base?.segmentId || 'seg-01',
@@ -1481,7 +1369,7 @@ export function ProjectEditor({
         sourceAnchors: [{ slideId: activeSlideID, shapeId: '', kind: 'notes', raw: notes, confidence: 1 }],
         status: 'draft'
       };
-      const result = await updateScriptApi(identity, projectId, activeSlideID, current.revision, [segment]);
+      const result = await updateScriptApi(requestIdentity, projectId, activeSlideID, current.revision, [segment]);
       if (result.conflict && result.latest) {
         setRealScripts((current) => ({ ...current, [activeSlideID]: result.latest! }));
         setDraftStatus({ phase: 'error', message: t('script.conflict') });
@@ -1532,7 +1420,7 @@ export function ProjectEditor({
       return;
     }
     try {
-      const data = await getScriptCompare(identity, projectId, activeSlideID);
+      const data = await getScriptCompare(requestIdentity, projectId, activeSlideID);
       setCompareData(data);
     } catch (error) {
       setCompareData(null);
@@ -1602,7 +1490,7 @@ export function ProjectEditor({
     setNarrationStatus({ phase: 'generating', message: t('editor.narrationQueued') });
     try {
       try {
-        const est = await estimateNarration(identity, projectId, slideIds, selectedVoice, selectedRate);
+        const est = await estimateNarration(requestIdentity, projectId, slideIds, selectedVoice, selectedRate);
         setNarrationEstimate(est);
         setNarrationStatus({
           phase: 'generating',
@@ -1613,7 +1501,7 @@ export function ProjectEditor({
       }
       const previousTimelineKey = realManifest?.timelineKey ?? '';
       const idempotencyKey = `narration-${projectId}-${Date.now()}`;
-      const generation = await createGeneration(identity, projectId, slideIds, selectedVoice, idempotencyKey, {
+      const generation = await createGeneration(requestIdentity, projectId, slideIds, selectedVoice, idempotencyKey, {
         ratePercent: selectedRate,
         lockConfirmedOnly: false,
         bypassCache,
@@ -1627,7 +1515,7 @@ export function ProjectEditor({
       while (Date.now() < deadline) {
         await sleep(1500);
         try {
-          const job = await getJob(identity, generation.jobId);
+          const job = await getJob(requestIdentity, generation.jobId);
           if (job.state === 'JOB_STATE_FAILED' || job.state === 'JOB_STATE_CANCELED') {
             const message = job.lastError?.message || t('editor.narrationFailed');
             setNarrationStatus({ phase: 'error', message });
@@ -1637,7 +1525,7 @@ export function ProjectEditor({
         } catch {
           // 任务查询失败不阻塞，继续用 narration 状态兜底。
         }
-        status = await getRevisionNarration(identity, projectId, Number(slidesState.revisionNo) || 0);
+        status = await getRevisionNarration(requestIdentity, projectId, Number(slidesState.revisionNo) || 0);
         setExportPagePngKeys(status.pagePngKeys ?? []);
         if (status.ready && (jobSucceeded || !previousTimelineKey || status.timelineKey !== previousTimelineKey)) break;
       }
@@ -1647,7 +1535,7 @@ export function ProjectEditor({
         return message;
       }
       const manifest = await getPlaybackManifest({
-        identity,
+        identity: requestIdentity,
         projectId,
         timelineKey: status.timelineKey,
         pagePngKeys: status.pagePngKeys,
@@ -1709,7 +1597,7 @@ export function ProjectEditor({
     if (mode === 'incremental') {
       let stale = voiceStaleIds;
       try {
-        const res = await getNarrationStale(identity, projectId);
+        const res = await getNarrationStale(requestIdentity, projectId);
         stale = res.slides.filter((slide) => slide.stale).map((slide) => slide.slideId);
         setVoiceStaleIds(stale);
       } catch {
@@ -1739,12 +1627,12 @@ export function ProjectEditor({
     const deadline = Date.now() + 300_000;
     while (Date.now() < deadline) {
       await sleep(1500);
-      const job = await getJob(identity, jobId);
+      const job = await getJob(requestIdentity, jobId);
       if (job.state === 'JOB_STATE_SUCCEEDED') {
         // job 终态不等于逐页成功：script_draft handler 允许单页 failed / degraded
         // 而任务整体仍记 succeeded（真机 job dbec0b01：12 failed + 3 degraded + 7 success）。
         // 必须读 job detail 复核 stepCounts，否则会拿半成品继续配音，界面还报「完成」。
-        const outcome = evaluateDraftJob(await getJobDetail(identity, jobId));
+        const outcome = evaluateDraftJob(await getJobDetail(requestIdentity, jobId));
         if (!outcome.ok) throw new Error(t(outcome.errorKey, outcome.params));
         return outcome;
       }
@@ -1783,7 +1671,7 @@ export function ProjectEditor({
     const slideIds = slides.map((slide) => slide.slideId);
     // 配音范围必须在讲稿步结束后现查：点击时的 realScripts 还不包含这一轮新写成的讲稿。
     const scriptIdsForVoice = async (): Promise<string[]> => {
-      const { scripts } = await listProjectScripts(identity, projectId);
+      const { scripts } = await listProjectScripts(requestIdentity, projectId);
       const have = new Set(
         scripts.filter((rev) => (rev.segments?.length ?? 0) > 0).map((rev) => rev.slideId)
       );
@@ -1812,7 +1700,7 @@ export function ProjectEditor({
       // 不配音这一轮时，导出只能用已经存在的时间轴。没有时间轴就先拦住，
       // 避免套完动效才告诉用户「成片没交出去」。
       if (steps.export && !steps.voice) {
-        const status = await getRevisionNarration(identity, projectId, revisionNo);
+        const status = await getRevisionNarration(requestIdentity, projectId, revisionNo);
         if (!status.ready || !status.timelineKey) {
           setOneClickError(t('editor.oneClickExportNoTimeline'));
           return;
@@ -1824,7 +1712,6 @@ export function ProjectEditor({
       setOneClickOpen(false);
       // 讲稿列表按当前语言头过滤。先切到这一轮要用的语言，再决定哪些页可以沿用。
       if (steps.script || steps.voice) {
-        setScriptLanguagePreference(language);
         persistScriptLanguage(language);
       }
       const scopedIds = scopeSlideIds(slides, slideIds, (slide) => slide.slideId, includeHidden);
@@ -1840,7 +1727,7 @@ export function ProjectEditor({
         if (!reusePlan.skipJob) {
           setOneClickPhase('script');
           const targetSeconds = length === 'brief' ? 30 : length === 'detailed' ? 90 : 60;
-          const result = await regenerateScriptDraft(identity, projectId, reusePlan.generate, mode, {
+          const result = await regenerateScriptDraft(requestIdentity, projectId, reusePlan.generate, mode, {
             language,
             sourceMode,
             audience,
@@ -1872,12 +1759,12 @@ export function ProjectEditor({
         // generateNarrationFor 失败时只改 narrationStatus、不抛错。把页和原因带出来，
         // 不能再用一句「配音生成失败」把是哪一页盖掉。
         if (voiceError) throw new Error(formatNarrationPageFailure(voiceError, slides, t));
-        const status = await getRevisionNarration(identity, projectId, revisionNo);
+        const status = await getRevisionNarration(requestIdentity, projectId, revisionNo);
         if (!status.ready) throw new Error(t('editor.narrationFailed'));
       }
       if (steps.animation) {
         setOneClickPhase('animation');
-        const result = await applyAnimationToAll(identity, {
+        const result = await applyAnimationToAll(requestIdentity, {
           projectId,
           sourceRevisionNo: revisionNo,
           language: scriptLanguage || language
@@ -1889,20 +1776,20 @@ export function ProjectEditor({
       if (steps.export) {
         setOneClickPhase('export');
         // 配音刚跑完时 React state 里的 manifest 还是上一拍；导出必须现查时间轴。
-        const status = await getRevisionNarration(identity, projectId, revisionNo);
+        const status = await getRevisionNarration(requestIdentity, projectId, revisionNo);
         if (!status.ready || !status.timelineKey) {
           throw new Error(t('editor.oneClickExportNoTimeline'));
         }
         setExportPagePngKeys(status.pagePngKeys ?? []);
         let animation: AnimationExportSpec[] = [];
         try {
-          const opts = await getAnimationExportOptions(identity, projectId, status.timelineKey);
+          const opts = await getAnimationExportOptions(requestIdentity, projectId, status.timelineKey);
           animation = animationSpecsOf(opts);
         } catch {
           // 规格探测失败仍导出静态版：成片任务必须进队列，不能整步吞掉。
         }
         try {
-          const result = await createArtifactExport(identity, {
+          const result = await createArtifactExport(requestIdentity, {
             projectId,
             format: 'ARTIFACT_FORMAT_MP4',
             timelineKey: status.timelineKey,
@@ -1973,7 +1860,7 @@ export function ProjectEditor({
       // 动画规格只对 mp4 有意义；勾了但探测结果里一页都没有时会传空数组，
       // 后端归一成"不要动画"，产物与不勾完全一致（同一个快照键）。
       const animation = options.animation && format === 'ARTIFACT_FORMAT_MP4' ? animationSpecsOf(exportAnimation) : [];
-      const result = await createArtifactExport(identity, {
+      const result = await createArtifactExport(requestIdentity, {
         projectId,
         format,
         timelineKey: realManifest.timelineKey,
@@ -2029,7 +1916,8 @@ export function ProjectEditor({
       <header className="editor-header">
         <div className="editor-header-left">
           <Link to="/projects" className="back-link" title={t('editor.backToProjectsTitle')}>
-            {t('editor.backToProjects')}
+            <Icon name="arrow-left" size={15} />
+            <span>{t('editor.backToProjects')}</span>
           </Link>
           <div className="editor-title-row">
             <span className="editor-title" title={projectTitle || projectId}>{projectTitle || projectId}</span>
@@ -2066,6 +1954,7 @@ export function ProjectEditor({
           <button
             type="button"
             className="primary"
+            data-action="open-one-click"
             disabled={!isReady}
             onClick={() => setOneClickOpen(true)}
           >
@@ -2080,6 +1969,7 @@ export function ProjectEditor({
             <button
               type="button"
               className="button-ghost"
+              data-action="open-export"
               disabled={exporting}
               onClick={() => {
                 setExportError('');
@@ -2089,6 +1979,14 @@ export function ProjectEditor({
               {t('editor.export')}
             </button>
           )}
+          <div className="editor-utility-actions">
+            <button type="button" className="editor-icon-btn" data-action="toggle-theme" onClick={toggleTheme} title={t('shell.themeToggle')} aria-label={t('shell.themeToggle')}>
+              <Icon name={theme === 'dark' ? 'sun' : 'moon'} size={15} />
+            </button>
+            <button type="button" className="editor-lang-btn" data-action="toggle-lang" onClick={toggleLang} title={t('shell.languageToggle')} aria-label={t('shell.languageToggle')}>
+              {lang === 'zh' ? 'EN' : '中文'}
+            </button>
+          </div>
         </div>
       </header>
 
@@ -2329,6 +2227,12 @@ export function ProjectEditor({
         </aside>
 
         <section className="slide-preview" aria-label={t('editor.slidePreview')}>
+          <div className="slide-preview-caption">
+            <span>
+              {activeIndex >= 0 ? `${activeIndex + 1} / ${pageCount}` : ''}
+            </span>
+            <strong className="nowrap-ellipsis">{activeSlide?.title}</strong>
+          </div>
           {stagePreview ? (
             <div className="slide-stage-preview">
               <StagePlayback scene={stagePreview.scene} />
@@ -2346,7 +2250,7 @@ export function ProjectEditor({
                     className="button-ghost"
                     onClick={() => {
                       clearStagePreview();
-                      setAnimationOpen(true);
+                      setActiveScriptTab('animation');
                     }}
                   >
                     {t('editor.oneClickBackToAnimation')}
@@ -2381,12 +2285,7 @@ export function ProjectEditor({
           ) : (
             <div className="slide-preview-empty">{t('editor.renderPending')}</div>
           )}
-          <div className="slide-preview-caption">
-            <span>
-              {activeIndex >= 0 ? `${activeIndex + 1} / ${pageCount}` : ''}
-            </span>
-            <strong className="nowrap-ellipsis">{activeSlide?.title}</strong>
-          </div>
+
           {/* 幻灯片备注编辑器：位于 PPT 显示区下方（播放器预览上方） */}
           {slidesState.mode === 'real' && activeSlideID && (
             <section className="notes-editor" aria-label={t('editor.notesAria')}>
@@ -2400,7 +2299,7 @@ export function ProjectEditor({
                 onChange={(e) => setSlideNotesText(e.currentTarget.value)}
                 onBlur={() => scheduleSaveNotes(slideNotesText, activeSlideID, initRevisionNo ?? currentRevision)}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+                  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.nativeEvent.isComposing) {
                     e.preventDefault();
                     scheduleSaveNotes(slideNotesText, activeSlideID, initRevisionNo ?? currentRevision);
                   }
@@ -2441,6 +2340,7 @@ export function ProjectEditor({
               {(['script', 'voice', 'animation'] as const).map((tab) => (
                 <button
                   key={tab}
+                  data-script-tab={tab}
                   type="button"
                   role="tab"
                   aria-selected={activeScriptTab === tab}
@@ -2465,10 +2365,10 @@ export function ProjectEditor({
               </label>
             )}
           </div>
+          {dictNotice && <p className="dict-notice" role="status">{dictNotice}</p>}
           {activeScriptTab === 'voice' && (
             <div className="script-tabpanel" role="tabpanel">
-              <VoicePropsDrawer
-                dialogRef={propsDialogRef}
+              <VoiceSettingsPanel
                 t={t}
                 models={voiceModels}
                 clones={voiceClones}
@@ -2504,14 +2404,14 @@ export function ProjectEditor({
                 onRetryStale={() => void refreshVoiceStale()}
                 onRetryProbes={() => reloadProbes()}
                 onSubmit={() => void voiceDialogGenerate()}
-                inline
               />
             </div>
           )}
           {activeScriptTab === 'animation' && slidesState.mode === 'real' && activeSlideID && (
             <div className="script-tabpanel" role="tabpanel">
+              <Suspense fallback={<p className="empty-state" role="status">{t('common.loading')}</p>}>
               <AnimationEditor
-                identity={identity}
+                identity={requestIdentity}
                 projectId={projectId}
                 slideId={activeSlideID}
                 slideTitle={activeSlide?.title}
@@ -2521,9 +2421,8 @@ export function ProjectEditor({
                 canEdit={canEditScript}
                 trackEditor={exportAnimation?.capabilities?.trackEditor === true}
                 onPreview={handleStagePreview}
-                onClose={() => selectScriptTab('script')}
-                inline
               />
+              </Suspense>
             </div>
           )}
           <div className={`script-column-body${activeScriptTab === 'script' ? '' : ' hidden'}`}>
@@ -2538,6 +2437,7 @@ export function ProjectEditor({
               ref={scriptEditorRef}
               script={activeRealScript}
               slideTitle={activeSlide?.title || activeSlideID}
+              segmentStartUs={segmentStartUs}
               onChange={(next) => setRealScripts((current) => ({ ...current, [next.slideId]: next }))}
               commit={commitRealScript}
               onCommitError={commitError}

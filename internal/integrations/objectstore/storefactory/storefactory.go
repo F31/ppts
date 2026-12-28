@@ -83,10 +83,25 @@ func New(cfg Config, resolver objectstore.BackendResolver) (*objectstore.Registr
 
 // FromEnv 从环境变量构建 Registry。
 func FromEnv(resolver objectstore.BackendResolver) (*objectstore.Registry, error) {
+	defaultBackend := config.String("PPTS_OBJECT_BACKEND", "")
+	localRoot := config.String("PPTS_OBJECT_ROOT", "")
+	// 仅在 local 后端需要启用时才补默认根目录；纯 S3 部署且不配本地根目录时保持原行为（不建本地密钥文件）。
+	s3Endpoint := config.String("PPTS_S3_ENDPOINT", "")
+	if localRoot == "" && (s3Endpoint == "" || defaultBackend == "" || defaultBackend == "local") {
+		localRoot = "var/ppts-objects"
+	}
+	localSecret := ""
+	if localRoot != "" {
+		secret, err := resolveLocalSecret(localRoot, config.String("PPTS_OBJECT_SECRET", ""))
+		if err != nil {
+			return nil, err
+		}
+		localSecret = secret
+	}
 	cfg := Config{
-		Default:     config.String("PPTS_OBJECT_BACKEND", ""),
-		LocalRoot:   config.String("PPTS_OBJECT_ROOT", ""),
-		LocalSecret: config.String("PPTS_OBJECT_SECRET", ""),
+		Default:     defaultBackend,
+		LocalRoot:   localRoot,
+		LocalSecret: localSecret,
 	}
 	if endpoint := config.String("PPTS_S3_ENDPOINT", ""); endpoint != "" {
 		// 没配按明文。写错（例如 not-a-bool）拒绝启动，不把「配错了」当成 false。

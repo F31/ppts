@@ -17,8 +17,7 @@ function initialTheme(): Theme {
     const stored = localStorage.getItem(STORAGE_KEY);
     if (stored === 'dark' || stored === 'light') return stored;
   }
-  // 用户决策：默认深色
-  return 'dark';
+  return 'light';
 }
 
 export function ThemeProvider({ children }: { children: ReactNode }) {
@@ -26,6 +25,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
+    document.getElementById('theme-color')?.setAttribute('content', theme === 'light' ? '#f4f2ec' : '#121714');
     if (typeof localStorage !== 'undefined') localStorage.setItem(STORAGE_KEY, theme);
   }, [theme]);
 

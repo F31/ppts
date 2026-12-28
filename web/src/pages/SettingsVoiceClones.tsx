@@ -12,9 +12,9 @@ import {
 } from '../api';
 import { ConnectError } from '../api';
 import { describeApiError } from '../apiError';
-import { useDialogA11y } from '../a11y';
 import { useConfirmDialog } from '../components/ConfirmDialog';
 import { useI18n } from '../i18n';
+import { Icon } from '../components/Icon';
 import { navigate } from '../router';
 import { prepareCloneSample } from '../voiceSampleAudio';
 import type { Translate } from './projectEditor/model';
@@ -38,7 +38,7 @@ type WizardStep = 1 | 2;
  * 授权勾选不可默认、不可跳过；样本先做本地校验（时长/大小/格式），
  * 再以 multipart 上传；试听用一次性 Blob，URL 由本组件创建与释放。
  */
-export function SettingsVoiceClones({ identity }: { identity: ClientIdentity }) {
+export function SettingsVoiceClones({ identity, embedded = false }: { identity: ClientIdentity; embedded?: boolean }) {
   const { t, lang } = useI18n();
   const confirmDialog = useConfirmDialog();
   const [clones, setClones] = useState<VoiceClone[]>([]);
@@ -186,14 +186,41 @@ export function SettingsVoiceClones({ identity }: { identity: ClientIdentity }) 
 
   const quotaReached = clones.length >= quota;
 
+  if (wizardOpen) {
+    return (
+      <div className="page-stack">
+        <CloneWizard
+          identity={identity}
+          t={t}
+          quota={quota}
+          capability={capability}
+          onClose={() => setWizardOpen(false)}
+          onCreated={() => {
+            setWizardOpen(false);
+            setNotice(t('voiceclone.created'));
+            void load();
+          }}
+        />
+        {confirmDialog.dialog}
+      </div>
+    );
+  }
+
   return (
     <div className="page-stack">
-      <section className="page-header-row">
-        <div>
-          <span className="eyebrow">{t('voiceclone.eyebrow')}</span>
-          <h1>{t('voiceclone.title')}</h1>
-          <small className="page-sub">{t('voiceclone.subtitle')}</small>
-        </div>
+      <section className={`page-header-row${embedded ? ' voice-embedded-bar' : ''}`}>
+        {embedded ? (
+          <div>
+            <strong>{t('voiceclone.title')}</strong>
+            <p>{t('voiceclone.subtitle')}</p>
+          </div>
+        ) : (
+          <div>
+            <span className="eyebrow">{t('voiceclone.eyebrow')}</span>
+            <h1>{t('voiceclone.title')}</h1>
+            <small className="page-sub">{t('voiceclone.subtitle')}</small>
+          </div>
+        )}
         <div className="page-actions">
           <button
             type="button"
@@ -204,7 +231,7 @@ export function SettingsVoiceClones({ identity }: { identity: ClientIdentity }) 
           >
             {t('voiceclone.new')}
           </button>
-          <button type="button" onClick={() => void load()}>{t('common.refresh')}</button>
+          <button type="button" className="button-ghost" onClick={() => void load()}>{t('common.refresh')}</button>
         </div>
       </section>
 
@@ -243,7 +270,7 @@ export function SettingsVoiceClones({ identity }: { identity: ClientIdentity }) 
             return (
             <article key={clone.id} className="vcard">
               <div className="vcard-top">
-                <div className="vcard-avatar"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round"><rect x="9" y="2" width="6" height="12" rx="3" /><path d="M5 10a7 7 0 0 0 14 0M12 17v5M8 22h8" /></svg></div>
+                <div className="vcard-avatar vcard-avatar-letter">{clone.name.trim().slice(0, 1) || 'V'}</div>
                 <div className="vcard-id">
                   <div className="vcard-name">{clone.name} <span className="clone-tag">{t('voiceclone.cloneTag')}</span></div>
                   <small className="cell-sub">{clone.note || t('voiceclone.noNote')} · {formatDate(clone.createdAt)}</small>
@@ -255,7 +282,8 @@ export function SettingsVoiceClones({ identity }: { identity: ClientIdentity }) 
                 {clone.gatewayName && <span>{t('voiceclone.gatewayMeta', { name: clone.gatewayName })}</span>}
                 <span>{t('voiceclone.usage', { count: clone.usageCount })}</span>
               </div>
-              <div className="row-actions">
+              <div className="vcard-quote" title={clone.refText}>“{clone.refText || clone.note || t('voiceclone.noNote')}”</div>
+              <div className="row-actions vcard-foot-actions">
                 <button
                   type="button"
                   className={`voiceclone-preview${playing ? ' playing' : ''}${previewing ? ' loading' : ''}`}
@@ -274,8 +302,10 @@ export function SettingsVoiceClones({ identity }: { identity: ClientIdentity }) 
                   )}
                   <span>{previewing ? t('voiceclone.previewing') : playing ? t('voiceclone.playing') : t('voiceclone.preview')}</span>
                 </button>
-                <button type="button" onClick={() => void onRename(clone)}>{t('common.edit')}</button>
-                <button type="button" className="danger" onClick={() => void onDelete(clone)}>{t('common.delete')}</button>
+                <div className="vcard-secondary-actions">
+                  <button type="button" className="button-ghost" onClick={() => void onRename(clone)}>{t('common.edit')}</button>
+                  <button type="button" className="button-ghost vcard-delete" onClick={() => void onDelete(clone)}>{t('common.delete')}</button>
+                </div>
               </div>
             </article>
             );
@@ -283,21 +313,6 @@ export function SettingsVoiceClones({ identity }: { identity: ClientIdentity }) 
         </div>
       )}
 
-      {wizardOpen && (
-        <CloneWizard
-          identity={identity}
-          t={t}
-          lang={lang}
-          quota={quota}
-          capability={capability}
-          onClose={() => setWizardOpen(false)}
-          onCreated={() => {
-            setWizardOpen(false);
-            setNotice(t('voiceclone.created'));
-            void load();
-          }}
-        />
-      )}
       {confirmDialog.dialog}
     </div>
   );
@@ -315,14 +330,13 @@ function formatDate(iso: string): string {
 type WizardProps = {
   identity: ClientIdentity;
   t: Translate;
-  lang: 'zh' | 'en';
   quota: number;
   capability: VoiceCloneCapability | null;
   onClose: () => void;
   onCreated: () => void;
 };
 
-function CloneWizard({ identity, t, lang, quota, capability, onClose, onCreated }: WizardProps) {
+function CloneWizard({ identity, t, quota, capability, onClose, onCreated }: WizardProps) {
   const cloneSupported = capability?.supported !== false;
   // 克隆网关由管理面按协议能力下发；旧后端没有 gateways 字段时沿用默认网关解析。
   const gatewayChoices = capability?.gateways ?? [];
@@ -336,7 +350,6 @@ function CloneWizard({ identity, t, lang, quota, capability, onClose, onCreated 
       : gatewayChoices.find((gw) => gw.isDefault)?.name ?? gatewayChoices[0].name));
   }, [capability]);
   const gatewayReady = gatewayChoices.length === 0 || gatewayName.length > 0;
-  const dialogRef = useDialogA11y<HTMLDivElement>(onClose);
   const [step, setStep] = useState<WizardStep>(1);
   const [method, setMethod] = useState<'record' | 'upload'>('record');
   const [sample, setSample] = useState<File | null>(null);
@@ -693,17 +706,8 @@ function CloneWizard({ identity, t, lang, quota, capability, onClose, onCreated 
     setStep(2);
   };
 
-  return (
-    <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label={t('voiceclone.wizardTitle')} ref={dialogRef}>
-      <section className="modal-card clone-wizard">
-        <header>
-          <div>
-            <span className="eyebrow">{t('voiceclone.eyebrow')}</span>
-            <h2>{t('voiceclone.wizardTitle')}</h2>
-          </div>
-          <button type="button" onClick={onClose} aria-label={t('common.close')}>×</button>
-        </header>
-
+  const stepsAndFooter = (
+    <>
         <ol className="wizard-steps" aria-label={t('voiceclone.steps')}>
           {[1, 2].map((n) => (
             <li key={n} className={n < step ? 'done' : n === step ? 'current' : ''}>
@@ -866,7 +870,58 @@ function CloneWizard({ identity, t, lang, quota, capability, onClose, onCreated 
             </button>
           </div>
         </footer>
-      </section>
+    </>
+  );
+
+  return (
+    <div className="clone-wizard-page page-stack">
+        <div className="clone-inline-top">
+          <button type="button" className="mg-back-btn" onClick={onClose} aria-label={t('common.cancel')}>
+            <Icon name="arrow-left" size={18} />
+          </button>
+          <div>
+            <div className="mg-breadcrumb">
+              <button type="button" onClick={onClose}>{t('voiceclone.title')}</button>
+              <span>/</span>
+              <strong>{t('voiceclone.wizardTitle')}</strong>
+            </div>
+            <h2>{t('voiceclone.wizardTitle')}</h2>
+            <p>{t('voiceclone.subtitle')}</p>
+          </div>
+        </div>
+
+        <div className="clone-inline-grid">
+          <section className="panel clone-wizard clone-wizard-inline">
+            {stepsAndFooter}
+          </section>
+
+          <aside className="clone-live-card" aria-label={t('voiceclone.livePreview')}>
+            <span className="clone-live-label">{t('voiceclone.livePreview')}</span>
+            <div className="clone-live-avatar">{name.trim().slice(0, 1) || 'V'}</div>
+            <h3>{name || t('voiceclone.defaultName')}</h3>
+            <p className="clone-live-note">{note || (gatewayName ? gatewayName : t('voiceclone.noNote'))}</p>
+            <div className="clone-live-tags">
+              <span>{method === 'record' ? t('voiceclone.record') : t('voiceclone.upload')}</span>
+              <span>{sampleSec}s</span>
+              {gatewayName && <span>{gatewayName}</span>}
+            </div>
+            <div className={`clone-live-wave${recording || transcribing ? ' active' : ''}`} aria-hidden="true">
+              {Array.from({ length: 28 }, (_, i) => <i key={i} style={{ height: `${10 + ((i * 17) % 26)}px` }} />)}
+            </div>
+            {sampleUrl ? (
+              <audio className="clone-live-audio" controls preload="metadata" src={sampleUrl} />
+            ) : (
+              <div className="clone-live-waiting">{t('voiceclone.liveWaiting')}</div>
+            )}
+            <div className="clone-live-quote" title={refText}>“{refText || t('voiceclone.refTextPlaceholder')}”</div>
+            <ul className="clone-live-checks">
+              <li className={sampleValid ? 'done' : ''}><Icon name={sampleValid ? 'check' : 'clock'} size={13} />{t('voiceclone.checkSample')}</li>
+              <li className={refValid ? 'done' : ''}><Icon name={refValid ? 'check' : 'clock'} size={13} />{t('voiceclone.checkRef')}</li>
+              <li className={consent1 && consent2 ? 'done' : ''}><Icon name={consent1 && consent2 ? 'check' : 'clock'} size={13} />{t('voiceclone.checkConsent')}</li>
+            </ul>
+          </aside>
+        </div>
     </div>
   );
 }
+

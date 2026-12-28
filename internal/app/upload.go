@@ -165,6 +165,11 @@ func (s *UploadService) CreateUpload(ctx context.Context, tenantID string, in Up
 	return &UploadResult{Session: ses, SignedURLs: []string{signed}, ObjectKey: key.String()}, nil
 }
 
+// GetUploadSession 返回上传会话供 transport 在 Complete/Abort 前做项目级授权校验。
+func (s *UploadService) GetUploadSession(ctx context.Context, tenantID, uploadID string) (*upload.UploadSession, error) {
+	return s.uploads.Get(ctx, tenantID, uploadID)
+}
+
 // CompleteUpload 校验对象存在、大小与哈希一致，然后创建源版本与解析任务。
 // 已完成会话幂等返回已存结果；中止会话拒绝。
 func (s *UploadService) CompleteUpload(ctx context.Context, tenantID, uploadID, expectedHash string, sizeBytes int64) (sourceRevisionID, jobID string, err error) {

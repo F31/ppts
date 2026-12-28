@@ -85,7 +85,7 @@ export function Admin({ identity }: { identity: ClientIdentity }) {
   const pageIndex = history.length;
 
   return (
-    <section className="page">
+    <section className="page admin-modern">
       <header className="page-header">
         <div>
           <span className="eyebrow">{t('admin.title')}</span>
@@ -124,7 +124,7 @@ export function Admin({ identity }: { identity: ClientIdentity }) {
         {loading ? (
           <p className="panel-note">{t('admin.loading')}</p>
         ) : (
-          <table className="data-table">
+          <div className="table-scroll"><table className="data-table">
             <thead>
               <tr>
                 <th>{t('admin.tenants')}</th>
@@ -168,7 +168,7 @@ export function Admin({ identity }: { identity: ClientIdentity }) {
                 </tr>
               )}
             </tbody>
-          </table>
+          </table></div>
         )}
       </section>
     </section>

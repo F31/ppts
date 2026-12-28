@@ -162,7 +162,7 @@ func createArtifactShare(w http.ResponseWriter, r *http.Request, artifacts artif
 		Password      string `json:"password"`
 		ExpiresInDays int    `json:"expiresInDays"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20)).Decode(&body); err != nil {
 		writeConnectError(w, connect.NewError(connect.CodeInvalidArgument, err))
 		return
 	}

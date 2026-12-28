@@ -17,7 +17,7 @@ import (
 	"github.com/F31/ppts/internal/project"
 )
 
-// registerRevisionRoutes 挂载源版本历史只读端点（buf/protoc 不可用，不新增 Connect RPC）：
+// registerRevisionRoutes 挂载源版本历史只读端点（历史原生 HTTP 契约保留；proto 生成链已由 scripts/proto-codegen-check.sh 验证）：
 //   - GET    /projects/{pid}/revisions                 返回 current_revision 与未软删版本列表（倒序）。
 //   - PATCH  /projects/{pid}/revisions/{revisionNo}    更新 PPT 显示名。
 //   - DELETE /projects/{pid}/revisions/{revisionNo}    软删指定版本（禁止删除当前生效版本）。
@@ -119,7 +119,7 @@ func editorUpdateRevisionDisplayName(w http.ResponseWriter, r *http.Request, pro
 	var body struct {
 		DisplayName string `json:"display_name"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20)).Decode(&body); err != nil {
 		writeConnectError(w, connect.NewError(connect.CodeInvalidArgument, err))
 		return
 	}

@@ -94,8 +94,8 @@ function ConfirmDialog({
   };
 
   return (
-    <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label={t(request.titleKey)} ref={dialogRef}>
-      <section className="modal-card confirm-dialog">
+    <div className="modal-backdrop" role="presentation">
+      <section className="modal-card confirm-dialog" role="dialog" aria-modal="true" aria-label={t(request.titleKey)} ref={dialogRef}>
         <header>
           <h2>{t(request.titleKey)}</h2>
         </header>
@@ -119,17 +119,18 @@ function ConfirmDialog({
             value={value}
             onChange={(e) => setValue(e.currentTarget.value)}
             onKeyDown={(e) => {
-              if (e.key === 'Enter') onConfirm(value);
+              if (e.key === 'Enter' && !e.nativeEvent.isComposing) onConfirm(value);
             }}
           />
         )}
         <footer className="confirm-actions">
-          <button type="button" className="button-ghost" onClick={onCancel}>
+          <button type="button" className="button-ghost" data-action="confirm-cancel" onClick={onCancel}>
             {cancelLabel}
           </button>
           <button
             type="button"
             className={danger ? 'button-primary danger' : 'button-primary'}
+            data-action="confirm-submit"
             onClick={handleConfirm}
           >
             {confirmLabel}

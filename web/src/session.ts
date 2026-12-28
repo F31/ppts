@@ -1,17 +1,27 @@
 import { createContext, useContext } from 'react';
 import type { ClientIdentity } from './api';
 import type { LocalIdentity } from './localAuth';
+import type { Role } from './types';
+
+export type SessionLimits = {
+  maxUploadBytes: number;
+  maxParsePages: number;
+  supportedFormats: string[];
+};
 
 export type Session = {
   identity: ClientIdentity | null;
-  // local：本实例是单租户本地模式（无账号体系）。此时没有可完成的登出，
-  // 界面不应提供「退出登录」，登录页则提供「进入本机实例」。
   local: boolean;
   loginDev: (identity: ClientIdentity) => void;
   loginLocal: (identity: LocalIdentity) => void;
   loginOIDC: () => void;
   loginEmail: (identity: ClientIdentity) => void;
   logout: () => void;
+  // serverRole / capabilities / limits 来自 GET /auth/session 的权威下发（未返回时回退本地角色表/默认值）。
+  serverRole?: Role;
+  capabilities?: readonly string[];
+  limits?: SessionLimits;
+  features?: Record<string, boolean>;
 };
 
 export const SessionContext = createContext<Session | null>(null);

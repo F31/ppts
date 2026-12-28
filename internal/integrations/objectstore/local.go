@@ -168,7 +168,7 @@ func (l *LocalFS) Get(_ context.Context, key ObjectKey) (io.ReadCloser, ObjectMe
 		f.Close()
 		return nil, ObjectMeta{}, err
 	}
-	return f, ObjectMeta{Size: st.Size()}, nil
+	return f, ObjectMeta{Size: st.Size(), ContentType: localContentType(full)}, nil
 }
 
 // Delete 删对象；对象不存在时按幂等处理（不报错）。

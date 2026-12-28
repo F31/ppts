@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useI18n } from '../i18n';
 import { can } from '../permissions';
+import { useDialogA11y } from '../a11y';
 import { describeApiError, settle } from '../apiError';
 import {
   createArtifactShareLink,
@@ -40,6 +41,7 @@ export function ArtifactSharePanel({
 }) {
   const { t } = useI18n();
   const canManage = can(role, 'project.share');
+  const dialogRef = useDialogA11y<HTMLDivElement>(onClose);
   // 视频分享没有进度漏斗，逐链接的观看统计端点仍返回 400；播放次数在链接行上
   // 逐条显示，成品库卡片仍按成品汇总。所以这里只为 HTML 包暴露「观看数据」。
   const isVideo = artifact.format === 'mp4';
@@ -118,7 +120,7 @@ export function ArtifactSharePanel({
 
   return (
     <div className="modal-backdrop" role="presentation" onClick={onClose}>
-      <div className="modal-card artifact-share-dialog" role="dialog" aria-modal="true" onClick={(e) => e.stopPropagation()}>
+      <div className="modal-card artifact-share-dialog" role="dialog" aria-modal="true" ref={dialogRef} onClick={(e) => e.stopPropagation()}>
         <header>
           <div>
             <span className="eyebrow">{t('artifactShare.eyebrow')}</span>
