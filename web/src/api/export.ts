@@ -7,6 +7,7 @@
 import type { ArtifactFormat } from '../types';
 import type { ClientIdentity } from './identity';
 import { connectJSON, getJSON, postJSON } from './http';
+import { invalidateSharedRead } from './readCache';
 // ---- 导出（ExportService） ----
 
 export async function createExport(
@@ -21,7 +22,7 @@ export async function createExport(
     idempotencyKey: string;
   }
 ): Promise<{ jobId: string }> {
-  return connectJSON<{ jobId: string }>(
+  const res = await connectJSON<{ jobId: string }>(
     identity,
     '/ppts.v1.ExportService/CreateExport',
     {
@@ -34,6 +35,8 @@ export async function createExport(
     },
     { 'Idempotency-Key': params.idempotencyKey }
   );
+  invalidateSharedRead('jobs');
+  return res;
 }
 
 export async function createDownload(identity: ClientIdentity, artifactId: string, ttlSeconds = 900): Promise<{ signedUrl: string; expiresAtUnix: number }> {
@@ -165,7 +168,7 @@ export async function createArtifactExport(
     // 漏掉前缀时 mux 上是 404（没有 SPA 兜底：SPA 只兜 GET），表现为
     // 「点导出 → 立刻提示 HTTP 404」，而且只在 UI 上出现——脚本验收走的是完整路径，
     // 从 M6-1 到本轮一直没被发现。见 api-contract-check.mjs 的路由表校验。
-    return postJSON<ExportJobResult>(identity, `/api/projects/${encodeURIComponent(params.projectId)}/exports`, {
+    const res = await postJSON<ExportJobResult>(identity, `/api/projects/${encodeURIComponent(params.projectId)}/exports`, {
       // 两个 HTML 形态走同一个端点、同一份快照结构；差别只在后端写成 zip 还是一个 .html。
       format:
         params.format === 'html_bundle' ? 'html_bundle' : params.format === 'html_single' ? 'html_single' : 'mp4',
@@ -179,6 +182,8 @@ export async function createArtifactExport(
       directBeats: specs.length > 0 && params.directBeats ? true : undefined,
       idempotencyKey: params.idempotencyKey
     });
+    invalidateSharedRead('jobs');
+    return res;
   }
   if (specs.length > 0) {
     // 只有 mp4 能出动画。走到这里说明调用方把动画挂到了别的格式上——

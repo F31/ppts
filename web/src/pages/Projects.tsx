@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { archiveProject, listProjectsPage, type ClientIdentity } from '../api';
 import { describeApiError } from '../apiError';
 import { useI18n } from '../i18n';
@@ -8,14 +8,15 @@ import { useSession } from '../session';
 import { jobKindKey, type Job, type Project, type Role } from '../types';
 import { describeProjectCard } from './projects/projectStatus';
 import { useConfirmDialog } from '../components/ConfirmDialog';
-import { ImportDialog } from '../components/ImportDialog';
 import { Icon } from '../components/Icon';
-import { ProjectCreateModal } from './projects/ProjectCreateModal';
 import { ProjectGalleryCard, type ProjectCardAction } from './projects/ProjectGalleryCard';
-import { ArchivedProjectsDrawer } from './projects/ArchivedProjectsDrawer';
 import { ACTIVE_JOB_STATES } from './projects/projectStatus';
 import { useProjectSummaries } from './projects/useProjectSummaries';
 import { listJobs } from '../api';
+
+const ProjectCreateModal = lazy(() => import('./projects/ProjectCreateModal').then((m) => ({ default: m.ProjectCreateModal })));
+const ImportDialog = lazy(() => import('../components/ImportDialog').then((m) => ({ default: m.ImportDialog })));
+const ArchivedProjectsDrawer = lazy(() => import('./projects/ArchivedProjectsDrawer').then((m) => ({ default: m.ArchivedProjectsDrawer })));
 
 const PAGE_SIZE = 12;
 
@@ -234,27 +235,35 @@ export function Projects({ identity, role, roleReady }: { identity: ClientIdenti
       )}
 
       {createMode && (
-        <ProjectCreateModal
-          identity={identity}
-          mode={createMode}
-          onClose={() => setCreateMode(null)}
-          onChanged={() => { void loadFirst(); reloadSummaries(); }}
-        />
+        <Suspense fallback={null}>
+          <ProjectCreateModal
+            identity={identity}
+            mode={createMode}
+            onClose={() => setCreateMode(null)}
+            onChanged={() => { void loadFirst(); reloadSummaries(); }}
+          />
+        </Suspense>
       )}
       {importProject && (
-        <ImportDialog
-          identity={identity}
-          project={importProject}
-          onClose={() => setImportProject(null)}
-          onCompleted={() => { void loadFirst(); }}
-        />
+        <Suspense fallback={null}>
+          <ImportDialog
+            identity={identity}
+            project={importProject}
+            onClose={() => setImportProject(null)}
+            onCompleted={() => { void loadFirst(); }}
+          />
+        </Suspense>
       )}
-      <ArchivedProjectsDrawer
-        open={archivedOpen}
-        onClose={() => setArchivedOpen(false)}
-        identity={identity}
-        onRestored={(title) => { setNotice(t('projects.restored', { title })); void loadFirst(); }}
-      />
+      {archivedOpen && (
+        <Suspense fallback={null}>
+          <ArchivedProjectsDrawer
+            open={archivedOpen}
+            onClose={() => setArchivedOpen(false)}
+            identity={identity}
+            onRestored={(title) => { setNotice(t('projects.restored', { title })); void loadFirst(); }}
+          />
+        </Suspense>
+      )}
       {confirmDialogEl}
     </div>
   );

@@ -7,6 +7,7 @@
 import type { PlaybackManifest } from '../types';
 import type { ClientIdentity } from './identity';
 import { connectJSON, deleteJSON, getJSON } from './http';
+import { invalidateSharedRead } from './readCache';
 export async function createGeneration(
   identity: ClientIdentity,
   projectId: string,
@@ -26,7 +27,7 @@ export async function createGeneration(
   const headers: Record<string, string> = { 'Idempotency-Key': idempotencyKey };
   if (opts.bypassCache) headers['X-PPTS-Bypass-Cache'] = 'true';
   if (opts.model) headers['X-PPTS-TTS-Model'] = opts.model;
-  return connectJSON<{ jobId: string; withinBudget: boolean }>(
+  const res = await connectJSON<{ jobId: string; withinBudget: boolean }>(
     identity,
     '/ppts.v1.NarrationService/CreateGeneration',
     {
@@ -38,6 +39,8 @@ export async function createGeneration(
     },
     headers
   );
+  invalidateSharedRead('jobs');
+  return res;
 }
 
 export type NarrationEstimate = {

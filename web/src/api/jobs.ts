@@ -9,7 +9,7 @@ import type { Job } from '../types';
 import type { ClientIdentity } from './identity';
 import { connectJSON, getJSON } from './http';
 import { identityHeaders } from './identity';
-import { identityScopeKey, sharedRead } from './readCache';
+import { identityScopeKey, sharedRead, invalidateSharedRead } from './readCache';
 // ---- 任务（JobService） ----
 
 export async function listJobs(identity: ClientIdentity, projectId?: string): Promise<Job[]> {
@@ -171,11 +171,15 @@ export async function getJobsPage(
 }
 
 export async function cancelJob(identity: ClientIdentity, jobId: string): Promise<Job> {
-  return connectJSON<Job>(identity, '/ppts.v1.JobService/Cancel', { jobId });
+  const job = await connectJSON<Job>(identity, '/ppts.v1.JobService/Cancel', { jobId });
+  invalidateSharedRead('jobs');
+  return job;
 }
 
 export async function retryFailedJob(identity: ClientIdentity, jobId: string): Promise<Job> {
-  return connectJSON<Job>(identity, '/ppts.v1.JobService/RetryFailed', { jobId });
+  const job = await connectJSON<Job>(identity, '/ppts.v1.JobService/RetryFailed', { jobId });
+  invalidateSharedRead('jobs');
+  return job;
 }
 
 export type JobEventMessage = { seq: number; job: Job };

@@ -82,3 +82,16 @@ test('effectiveOffsetMs prefers baked manifest value, clamps, then falls back to
     delete globalThis.window;
   }
 });
+
+test('segmentIndexAt binary search matches naive scan across boundaries and gaps', () => {
+  const segs = [{ startUs: 100 }, { startUs: 200 }, { startUs: 500 }, { startUs: 900 }];
+  const naive = (t) => {
+    let idx = -1;
+    segs.forEach((s, i) => { if (s.startUs <= t) idx = i; });
+    return idx;
+  };
+  for (let t = 0; t <= 1000; t += 7) {
+    assert.equal(clock.segmentIndexAt(segs, t), naive(t), `t=${t}`);
+  }
+  assert.equal(clock.segmentIndexAt([], 10), -1);
+});

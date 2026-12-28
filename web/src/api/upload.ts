@@ -6,6 +6,7 @@
 
 import type { ClientIdentity } from './identity';
 import { connectJSON } from './http';
+import { invalidateSharedRead } from './readCache';
 export type UploadSession = {
   uploadId: string;
   signedUploadUrls: string[];
@@ -67,11 +68,15 @@ export async function completeUpload(
   expectedHash: string,
   sizeBytes: number
 ): Promise<CompletedUpload> {
-  return connectJSON<CompletedUpload>(
+  const done = await connectJSON<CompletedUpload>(
     identity,
     '/ppts.v1.UploadService/CompleteUpload',
     { uploadId, expectedHash, sizeBytes }
   );
+  // 完成上传会触发解析任务并推进源版本：同时失效任务缓存与项目列表缓存。
+  invalidateSharedRead('jobs');
+  invalidateSharedRead('projects-page');
+  return done;
 }
 
 export async function abortUpload(identity: ClientIdentity, uploadId: string): Promise<void> {

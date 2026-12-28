@@ -9,7 +9,7 @@ import type { Project, SlideSummary } from '../types';
 import type { ClientIdentity } from './identity';
 import { DOWNLOAD_TIMEOUT_MS, connectJSON, deleteJSON, getJSON, patchJSON, postJSON } from './http';
 import { identityHeaders } from './identity';
-import { identityScopeKey, sharedRead } from './readCache';
+import { identityScopeKey, sharedRead, invalidateSharedRead } from './readCache';
 const RESOURCE_LIST_TIMEOUT_MS = 60_000;
 
 export async function listProjects(identity: ClientIdentity): Promise<Project[]> {
@@ -33,6 +33,7 @@ export async function listArchivedProjects(identity: ClientIdentity): Promise<Ar
 // restoreProject 恢复已归档项目（需 ADMIN，与归档同级）。
 export async function restoreProject(identity: ClientIdentity, projectId: string): Promise<void> {
   await postJSON(identity, `/projects/${encodeURIComponent(projectId)}/restore`, {});
+  invalidateSharedRead('projects-page');
 }
 
 export type ProjectPage = { projects: Project[]; nextCursor: string };
@@ -68,11 +69,14 @@ export async function getProject(identity: ClientIdentity, id: string): Promise<
 
 export async function createProject(identity: ClientIdentity, title: string): Promise<Project> {
   const data = await connectJSON<{ project: Project }>(identity, '/ppts.v1.ProjectService/Create', { title });
+  invalidateSharedRead('projects-page');
   return data.project;
 }
 
 export async function archiveProject(identity: ClientIdentity, id: string): Promise<Project> {
-  return connectJSON<Project>(identity, '/ppts.v1.ProjectService/Archive', { id });
+  const p = await connectJSON<Project>(identity, '/ppts.v1.ProjectService/Archive', { id });
+  invalidateSharedRead('projects-page');
+  return p;
 }
 
 export async function getProjectSlides(

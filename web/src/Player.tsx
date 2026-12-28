@@ -1,9 +1,9 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Icon } from './components/Icon';
 import './protoPlayer.css';
 import { useI18n } from './i18n';
 import type { PlaybackManifest, PlaybackResource, Timeline } from './types';
-import { formatShortClock, progress, slideAt, spokenCharAt, splitLines, subtitleAt } from './playerClock';
+import { formatShortClock, progress, segmentIndexAt, slideAt, spokenCharAt, splitLines, subtitleAt } from './playerClock';
 import {
   clampSyncOffset,
   clearDraftOffset,
@@ -65,14 +65,16 @@ export function Player({ manifest, activeSlideId, activeSlideIndex = -1, activeI
 
   const [playing, setPlaying] = useState(false);
   const [positionUs, setPositionUs] = useState(initialPositionUs);
+  const [seekNonce, setSeekNonce] = useState(0);
+  const positionUsRef = useRef(positionUs);
+  positionUsRef.current = positionUs;
+  const lastClockCommitRef = useRef(0);
   const [speed, setSpeed] = useState(1);
   const [buffering, setBuffering] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
   const [controlsVisible, setControlsVisible] = useState(true);
   const [subtitlesEnabled, setSubtitlesEnabled] = useState(true);
   const [transcriptOpen, setTranscriptOpen] = useState(true);
-  const [transcriptAutoScroll, setTranscriptAutoScroll] = useState(true);
-  const transcriptListRef = useRef<HTMLDivElement | null>(null);
   const syncPopRef = useRef<HTMLDetailsElement | null>(null);
   // 手动同步偏移（毫秒，正=高亮延后）。
   // 成品预览（manifest 带固化 displayOffsetMs）只读固化值；编辑器实时预览用 localStorage 草稿，
@@ -141,6 +143,21 @@ export function Player({ manifest, activeSlideId, activeSlideIndex = -1, activeI
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeSlide.slideId]);
 
+  const playingRef = useRef(playing);
+  playingRef.current = playing;
+  const speedRef = useRef(speed);
+  speedRef.current = speed;
+  const lastLoadedAudioUrlRef = useRef('');
+  const lastAppliedSeekNonceRef = useRef(0);
+
+  // 显式跳转（拖进度条/跳句/外部切页）：positionUs 立即更新 + seekNonce 通知切源 effect。
+  const requestSeek = useCallback((targetUs: number) => {
+    if (hasAudio) seekingRef.current = true;
+    positionUsRef.current = targetUs;
+    setPositionUs(targetUs);
+    setSeekNonce((n) => n + 1);
+  }, [hasAudio]);
+
   useLayoutEffect(() => {
     // 只在父级"显式换了页"（activeSlideId 变化）时才回流 seek。
     // 播放/拖动进度导致的跨页由 onSlideChange 上报父级，位置是权威来源；
@@ -157,135 +174,132 @@ export function Player({ manifest, activeSlideId, activeSlideIndex = -1, activeI
     }
     if (!changedByParent) return;
     if (requestedTimelineSlide.slideId === activeSlide.slideId) return;
-    if (hasAudio) seekingRef.current = true;
     currentIndexRef.current = -1;
-    setPositionUs(requestedTimelineSlide.startUs);
-  }, [activeSlideId, activeSlide.slideId, requestedTimelineSlide, hasAudio]);
+    requestSeek(requestedTimelineSlide.startUs);
+  }, [activeSlideId, activeSlide.slideId, requestedTimelineSlide, requestSeek]);
 
   useEffect(() => {
     if (pauseSignal > 0) setPlaying(false);
   }, [pauseSignal]);
 
-  // 切换 manifest（新快照）时复位播放状态，避免串音。
+  // 切换 manifest（新快照）时复位播放状态，避免串音（同时 <audio key> 重建，强制下次加载）。
   useEffect(() => {
+    const startPos = timeline.slides.find((slide) => slide.slideId === activeSlideId)?.startUs ?? 0;
     setPlaying(false);
-    setPositionUs(timeline.slides.find((slide) => slide.slideId === activeSlideId)?.startUs ?? 0);
+    positionUsRef.current = startPos;
+    setPositionUs(startPos);
+    setSeekNonce((n) => n + 1);
     setBuffering(false);
     currentIndexRef.current = -1;
+    lastLoadedAudioUrlRef.current = '';
     seekingRef.current = false;
   }, [manifest.timelineKey, timeline.slides]);
 
-  // 段定位：返回最后一个 startUs <= positionUs 的段索引
-  const indexForPosition = (posUs: number): number => {
-    let idx = -1;
-    for (let i = 0; i < audioSegments.length; i++) {
-      if (audioSegments[i].startUs <= posUs) idx = i;
-      else break;
-    }
-    return idx;
-  };
+  const indexForPosition = useCallback((posUs: number): number => segmentIndexAt(audioSegments, posUs), [audioSegments]);
 
-  // 同步 <audio> 到当前位置 / 播放状态 / 倍速
+  const activeSegIdx = indexForPosition(positionUs);
+
+  // 切源与定位 effect：只在段索引变化或显式 seekNonce 变化时执行，绝不随播放时钟每帧运行。
   useEffect(() => {
     const audio = audioRef.current;
-    if (!hasAudio || !audio) return;
-    const idx = indexForPosition(positionUs);
-    if (idx < 0) {
-      audio.pause();
-      return;
-    }
-    const seg = audioSegments[idx];
-    const indexChanged = currentIndexRef.current !== idx;
-    let cleanupSeek: (() => void) | undefined;
-    if (indexChanged) {
-      // 切源前先暂停并等待 loadedmetadata 再落偏移：旧资源残留的 readyState 会导致 currentTime 被异步加载清零。
-      audio.pause();
-      audio.src = seg.url;
-      currentIndexRef.current = idx;
-      audio.playbackRate = speed;
-      seekingRef.current = true;
-      const offsetUs = Math.max(0, positionUs - seg.startUs);
-      let settled = false;
-      const timer = window.setTimeout(applyOffset, 1500);
-      const audioNode: HTMLAudioElement = audio;
-      function applyOffset() {
-        if (settled) return;
-        settled = true;
-        window.clearTimeout(timer);
-        audioNode.removeEventListener('loadedmetadata', applyOffset);
-        try {
-          audioNode.currentTime = offsetUs / 1e6;
-        } catch {
-          /* 元数据未就绪时忽略 */
-        }
-        seekingRef.current = false;
-      }
-      audioNode.addEventListener('loadedmetadata', applyOffset);
-      cleanupSeek = () => {
-        window.clearTimeout(timer);
-        audioNode.removeEventListener('loadedmetadata', applyOffset);
-      };
-    } else if (seekingRef.current) {
-      const offsetUs = Math.max(0, positionUs - seg.startUs);
+    if (!hasAudio || !audio || activeSegIdx < 0 || activeSegIdx >= audioSegments.length) return;
+    const seg = audioSegments[activeSegIdx];
+    const needsReload = currentIndexRef.current !== activeSegIdx || lastLoadedAudioUrlRef.current !== seg.url;
+    const isExplicitSeek = seekNonce !== lastAppliedSeekNonceRef.current;
+    lastAppliedSeekNonceRef.current = seekNonce;
+    if (!needsReload && !isExplicitSeek) return;
+
+    currentIndexRef.current = activeSegIdx;
+    const offsetUs = Math.max(0, positionUsRef.current - seg.startUs);
+    let settled = false;
+    let timer: number | undefined;
+    const audioNode: HTMLAudioElement = audio;
+    const onMeta = () => applyOffset();
+    function applyOffset() {
+      if (settled) return;
+      settled = true;
+      if (timer !== undefined) window.clearTimeout(timer);
+      audioNode.removeEventListener('loadedmetadata', onMeta);
+      audioNode.playbackRate = speedRef.current;
       try {
-        audio.currentTime = offsetUs / 1e6;
+        audioNode.currentTime = offsetUs / 1e6;
       } catch {
         /* 元数据未就绪时忽略 */
       }
       seekingRef.current = false;
+      // 切源/新跳转完成后恢复播放：整个 segment 播放期只在这里或播放按钮里调 play()。
+      if (playingRef.current) void audioNode.play().catch(() => {});
     }
-    if (playing) {
-      void audio.play().catch(() => {});
-    } else {
-      audio.pause();
-    }
-    return cleanupSeek;
-  }, [positionUs, playing, hasAudio, audioSegments, speed]);
 
-  // 主时钟：有音频时以 audio.currentTime 为准（替代原合成时钟）；无音频回退到 rAF 墙钟（原行为）。
+    if (needsReload) {
+      seekingRef.current = true;
+      audio.pause();
+      lastLoadedAudioUrlRef.current = seg.url;
+      audio.src = seg.url;
+    }
+    if (!needsReload && audio.readyState >= 1) {
+      applyOffset();
+    } else {
+      audio.addEventListener('loadedmetadata', onMeta);
+      timer = window.setTimeout(applyOffset, 1500);
+    }
+    return () => {
+      settled = true;
+      if (timer !== undefined) window.clearTimeout(timer);
+      audioNode.removeEventListener('loadedmetadata', onMeta);
+    };
+  }, [activeSegIdx, seekNonce, hasAudio, audioSegments]);
+
+  // 播放/暂停与倍速 effect：只在用户切换播放状态或倍速时执行，不在时钟帧里重复 audio.play()。
+  useEffect(() => {
+    const audio = audioRef.current;
+    if (!hasAudio || !audio) return;
+    audio.playbackRate = speed;
+    if (!playing) audio.pause();
+  }, [playing, speed, hasAudio]);
+
+  // 主时钟：rAF 读取音频真实位置，但 React state 按 100ms 量子节流（10Hz）+ 跨段立即提交。
+  // 中文字级高亮每字约 150–300ms，10Hz 采样足以逐字平滑高亮，避免 60fps 全组件重渲染。
   useEffect(() => {
     if (!playing) return;
     let raf = 0;
+    lastClockCommitRef.current = 0;
     const startWall = performance.now();
-    const startPosition = positionUs;
+    const startPosition = positionUsRef.current;
     const tick = () => {
-      // 跨段 seek 偏移尚未落定时保持目标位置，避免主时钟把界面位置回写到段首 0。
       if (seekingRef.current) {
         raf = requestAnimationFrame(tick);
         return;
       }
+      const now = performance.now();
       const audio = audioRef.current;
       const idx = currentIndexRef.current;
+      let next: number;
       if (hasAudio && idx >= 0 && idx < audioSegments.length && audio) {
         const seg = audioSegments[idx];
-        const localUs = audio.currentTime * 1e6;
-        const pos = seg.startUs + Math.min(localUs, seg.endUs - seg.startUs);
-        setPositionUs(pos);
-        if (pos >= timeline.durationUs) {
-          setPlaying(false);
-          return;
-        }
-      } else if (hasAudio && idx < 0 && audioSegments.length > 0 && positionUs < audioSegments[0].startUs) {
-        // 段前间隙：墙钟推进到第一段起点，之后由音频接管
-        const elapsedUs = (performance.now() - startWall) * 1000 * speed;
-        const nextPos = Math.min(audioSegments[0].startUs, startPosition + elapsedUs);
-        setPositionUs(nextPos);
+        next = seg.startUs + Math.min(audio.currentTime * 1e6, seg.endUs - seg.startUs);
+      } else if (hasAudio && idx < 0 && audioSegments.length > 0 && startPosition < audioSegments[0].startUs) {
+        next = Math.min(audioSegments[0].startUs, startPosition + (now - startWall) * 1000 * speed);
       } else {
-        const elapsedUs = (performance.now() - startWall) * 1000 * speed;
-        const next = Math.min(timeline.durationUs, startPosition + elapsedUs);
+        next = Math.min(timeline.durationUs, startPosition + (now - startWall) * 1000 * speed);
+      }
+      if (next >= timeline.durationUs) {
+        positionUsRef.current = timeline.durationUs;
+        setPositionUs(timeline.durationUs);
+        setPlaying(false);
+        return;
+      }
+      const crossedSegment = indexForPosition(next) !== indexForPosition(positionUsRef.current);
+      if (crossedSegment || now - lastClockCommitRef.current >= 100) {
+        lastClockCommitRef.current = now;
+        positionUsRef.current = next;
         setPositionUs(next);
-        if (next >= timeline.durationUs) {
-          setPlaying(false);
-          return;
-        }
       }
       raf = requestAnimationFrame(tick);
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
-    // 故意不含 positionUs：避免每帧重启导致墙钟分支失效
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [playing, hasAudio, audioSegments, timeline.durationUs, speed]);
+  }, [playing, hasAudio, audioSegments, timeline.durationUs, speed, indexForPosition]);
 
   // 段结束自动续播下一段；缓冲/播放状态用于指示
   useEffect(() => {
@@ -294,8 +308,11 @@ export function Player({ manifest, activeSlideId, activeSlideIndex = -1, activeI
     const onEnded = () => {
       const next = currentIndexRef.current + 1;
       if (next < audioSegments.length) {
-        currentIndexRef.current = -1; // 强制 sync effect 重新加载下一段
+        currentIndexRef.current = -1; // 强制切源 effect 重新加载下一段
+        seekingRef.current = true;
+        positionUsRef.current = audioSegments[next].startUs;
         setPositionUs(audioSegments[next].startUs);
+        setSeekNonce((n) => n + 1);
         setPlaying(true);
       } else {
         setPlaying(false);
@@ -347,13 +364,11 @@ export function Player({ manifest, activeSlideId, activeSlideIndex = -1, activeI
     };
   }, [fullscreen]);
 
-  const seek = (value: number) => {
+  const seek = useCallback((value: number) => {
     if (!selectedSlideHasAudio) return;
-    const target = Math.round(timeline.durationUs * value);
-    if (hasAudio) seekingRef.current = true;
-    setPositionUs(target);
+    requestSeek(Math.round(timeline.durationUs * value));
     setPlaying(false);
-  };
+  }, [selectedSlideHasAudio, timeline.durationUs, requestSeek]);
 
   // 翻页：跳到下一页/上一页的时间轴起点，并同步通知父级切换当前页。
   // 与 seek 不同，这里不依赖 selectedSlideHasAudio——只要时间轴里有该页就允许翻页。
@@ -361,9 +376,8 @@ export function Player({ manifest, activeSlideId, activeSlideIndex = -1, activeI
   const stepSlide = (delta: number) => {
     const next = timeline.slides[currentSlideIndex + delta];
     if (!next) return;
-    if (hasAudio) seekingRef.current = true;
     currentIndexRef.current = -1;
-    setPositionUs(next.startUs);
+    requestSeek(next.startUs);
     onSlideChangeRef.current?.(next.slideId);
   };
   const canPrevSlide = currentSlideIndex > 0;
@@ -461,21 +475,10 @@ export function Player({ manifest, activeSlideId, activeSlideIndex = -1, activeI
   }, []);
 
   // 从文稿侧栏点句跳转：不调用通用 seek 的 setPlaying(false)，保持「在播继续播、暂停仍暂停」。
-  const seekTranscriptCue = (startUs: number) => {
+  const seekTranscriptCue = useCallback((startUs: number) => {
     if (!selectedSlideHasAudio) return;
-    const target = Math.max(0, Math.min(timeline.durationUs, startUs));
-    if (hasAudio) seekingRef.current = true;
-    setPositionUs(target);
-  };
-
-  useEffect(() => {
-    if (!transcriptAutoScroll || !showTranscript || activeCueIndex < 0) return;
-    const list = transcriptListRef.current;
-    const item = list?.querySelectorAll<HTMLElement>('.proto-transcript-item')[activeCueIndex];
-    if (!list || !item) return;
-    const top = list.scrollTop + (item.getBoundingClientRect().top - list.getBoundingClientRect().top) - list.clientHeight / 2 + item.clientHeight / 2;
-    list.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
-  }, [activeCueIndex, transcriptAutoScroll, showTranscript]);
+    requestSeek(Math.max(0, Math.min(timeline.durationUs, startUs)));
+  }, [selectedSlideHasAudio, timeline.durationUs, requestSeek]);
 
   return (
     <section
@@ -606,62 +609,17 @@ export function Player({ manifest, activeSlideId, activeSlideIndex = -1, activeI
           </div>
         </div>
       {!embedded && (
-        <div className="slide-map">
-          {timeline.slides.map((slide, slideIdx) => (
-            <button
-              key={slide.slideId}
-              type="button"
-              className={slide.slideId === activeSlide.slideId ? 'active' : ''}
-              style={{ width: `${Math.max(8, progress(slide.endUs - slide.startUs, timeline.durationUs) * 100)}%` }}
-              onClick={() => seek(progress(slide.startUs, timeline.durationUs))}
-            >
-              {slideIdx + 1}
-            </button>
-          ))}
-        </div>
+        <SlideMap slides={timeline.slides} activeSlideId={activeSlide.slideId} durationUs={timeline.durationUs} onSeek={seek} />
       )}
       </div>
 
       {showTranscript && (
-        <aside className="proto-transcript" aria-label={t('player.transcriptTitle')}>
-          <div className="proto-transcript-head">
-            <h3>{t('player.transcriptTitle')}</h3>
-            <label className="proto-auto-scroll">
-              <span>{t('player.autoScroll')}</span>
-              <input type="checkbox" checked={transcriptAutoScroll} onChange={(e) => setTranscriptAutoScroll(e.target.checked)} />
-            </label>
-          </div>
-          <div
-          className="proto-transcript-list"
-          ref={transcriptListRef}
-          onKeyDown={(event) => {
-            if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
-            const items = Array.from(event.currentTarget.querySelectorAll<HTMLElement>('.proto-transcript-item'));
-            const idx = items.indexOf(document.activeElement as HTMLElement);
-            if (idx < 0) return;
-            event.preventDefault();
-            event.stopPropagation();
-            const next = Math.max(0, Math.min(items.length - 1, idx + (event.key === 'ArrowDown' ? 1 : -1)));
-            items[next]?.focus();
-          }}
-        >
-            {transcriptCues.map((cue, i) => (
-              <button
-                key={`${cue.segmentId}-${cue.startUs}`}
-                type="button"
-                className={`proto-transcript-item${i === activeCueIndex ? ' active' : ''}`}
-                aria-current={i === activeCueIndex ? 'true' : undefined}
-                onClick={() => seekTranscriptCue(cue.startUs)}
-              >
-                <span className="t-time">{formatShortClock(cue.startUs)}</span>
-                <span className="t-text">{cue.text}</span>
-              </button>
-            ))}
-          </div>
-          <div className="proto-transcript-foot">
-            <span>{currentSlideIndex + 1} / {timeline.slides.length}</span>
-          </div>
-        </aside>
+        <TranscriptPanel
+          cues={transcriptCues}
+          activeCueIndex={activeCueIndex}
+          pageLabel={`${currentSlideIndex + 1} / ${timeline.slides.length}`}
+          onSeekCue={seekTranscriptCue}
+        />
       )}
 
       {!embedded && <p className="player-shortcuts">{t('player.shortcutsHint')}</p>}
@@ -669,3 +627,99 @@ export function Player({ manifest, activeSlideId, activeSlideIndex = -1, activeI
     </section>
   );
 }
+
+// TranscriptPanel / SlideMap 用 memo 隔离高频时钟更新：文稿列表只在当前句索引变化时才重渲染。
+const TranscriptPanel = memo(function TranscriptPanel({
+  cues,
+  activeCueIndex,
+  pageLabel,
+  onSeekCue
+}: {
+  cues: Timeline['subtitles'];
+  activeCueIndex: number;
+  pageLabel: string;
+  onSeekCue: (startUs: number) => void;
+}) {
+  const { t } = useI18n();
+  const [autoScroll, setAutoScroll] = useState(true);
+  const listRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!autoScroll || activeCueIndex < 0) return;
+    const list = listRef.current;
+    const item = list?.querySelectorAll<HTMLElement>('.proto-transcript-item')[activeCueIndex];
+    if (!list || !item) return;
+    const top = list.scrollTop + (item.getBoundingClientRect().top - list.getBoundingClientRect().top) - list.clientHeight / 2 + item.clientHeight / 2;
+    list.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
+  }, [autoScroll, activeCueIndex]);
+
+  return (
+    <aside className="proto-transcript" aria-label={t('player.transcriptTitle')}>
+      <div className="proto-transcript-head">
+        <h3>{t('player.transcriptTitle')}</h3>
+        <label className="proto-auto-scroll">
+          <span>{t('player.autoScroll')}</span>
+          <input type="checkbox" checked={autoScroll} onChange={(e) => setAutoScroll(e.target.checked)} />
+        </label>
+      </div>
+      <div
+        className="proto-transcript-list"
+        ref={listRef}
+        onKeyDown={(event) => {
+          if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+          const items = Array.from(event.currentTarget.querySelectorAll<HTMLElement>('.proto-transcript-item'));
+          const idx = items.indexOf(document.activeElement as HTMLElement);
+          if (idx < 0) return;
+          event.preventDefault();
+          event.stopPropagation();
+          const next = Math.max(0, Math.min(items.length - 1, idx + (event.key === 'ArrowDown' ? 1 : -1)));
+          items[next]?.focus();
+        }}
+      >
+        {cues.map((cue, i) => (
+          <button
+            key={`${cue.segmentId}-${cue.startUs}`}
+            type="button"
+            className={`proto-transcript-item${i === activeCueIndex ? ' active' : ''}`}
+            aria-current={i === activeCueIndex ? 'true' : undefined}
+            onClick={() => onSeekCue(cue.startUs)}
+          >
+            <span className="t-time">{formatShortClock(cue.startUs)}</span>
+            <span className="t-text">{cue.text}</span>
+          </button>
+        ))}
+      </div>
+      <div className="proto-transcript-foot">
+        <span>{pageLabel}</span>
+      </div>
+    </aside>
+  );
+});
+
+const SlideMap = memo(function SlideMap({
+  slides,
+  activeSlideId,
+  durationUs,
+  onSeek
+}: {
+  slides: Timeline['slides'];
+  activeSlideId: string;
+  durationUs: number;
+  onSeek: (fraction: number) => void;
+}) {
+  return (
+    <div className="slide-map">
+      {slides.map((slide, slideIdx) => (
+        <button
+          key={slide.slideId}
+          type="button"
+          className={slide.slideId === activeSlideId ? 'active' : ''}
+          style={{ width: `${Math.max(8, progress(slide.endUs - slide.startUs, durationUs) * 100)}%` }}
+          onClick={() => onSeek(progress(slide.startUs, durationUs))}
+        >
+          {slideIdx + 1}
+        </button>
+      ))}
+    </div>
+  );
+});

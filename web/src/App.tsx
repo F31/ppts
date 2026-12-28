@@ -7,8 +7,6 @@ import { setSessionExpiredHandler } from './core';
 import { GlobalRuntimeNotices } from './components/GlobalRuntimeNotices';
 import { NavigationGuardDialog } from './components/NavigationGuardDialog';
 import { Home } from './pages/Home';
-import { Login } from './pages/Login';
-import { AccountRecovery } from './pages/AccountRecovery';
 import { SessionContext, useSession, type Session, type SessionLimits } from './session';
 import { useI18n } from './i18n';
 import type { Role } from './types';
@@ -18,7 +16,9 @@ import { PublicShell } from './PublicShell';
 import { describeApiError } from './apiError';
 import { localIdentityFromConfig, logoutOutcome, type LocalIdentity } from './localAuth';
 
-// 路由级分包：非首屏控制台页与公开页按需加载，首屏只拉外壳与首页/登录。
+// 路由级分包：登录/找回密码、非首屏控制台页与公开页按需加载，首屏只拉外壳与首页。
+const Login = lazy(() => import('./pages/Login').then((m) => ({ default: m.Login })));
+const AccountRecovery = lazy(() => import('./pages/AccountRecovery').then((m) => ({ default: m.AccountRecovery })));
 const Jobs = lazy(() => import('./pages/Jobs').then((m) => ({ default: m.Jobs })));
 const Admin = lazy(() => import('./pages/Admin').then((m) => ({ default: m.Admin })));
 const Library = lazy(() => import('./pages/Library').then((m) => ({ default: m.Library })));
@@ -280,14 +280,18 @@ function AppContent() {
   if (route.parts[0] === 'verify-email') {
     return (
       <SessionContext.Provider value={session}>
-        <AccountRecovery mode="verify" token={route.query.get('token') ?? ''} />
+        <Suspense fallback={<div className="splash-screen">{t('common.loading')}</div>}>
+          <AccountRecovery mode="verify" token={route.query.get('token') ?? ''} />
+        </Suspense>
       </SessionContext.Provider>
     );
   }
   if (route.parts[0] === 'reset-password') {
     return (
       <SessionContext.Provider value={session}>
-        <AccountRecovery mode="reset" token={route.query.get('token') ?? ''} />
+        <Suspense fallback={<div className="splash-screen">{t('common.loading')}</div>}>
+          <AccountRecovery mode="reset" token={route.query.get('token') ?? ''} />
+        </Suspense>
       </SessionContext.Provider>
     );
   }
@@ -319,7 +323,9 @@ function AppContent() {
             </button>
           </div>
         )}
-        <Login />
+        <Suspense fallback={<div className="splash-screen">{t('common.loading')}</div>}>
+          <Login />
+        </Suspense>
       </SessionContext.Provider>
     );
   }

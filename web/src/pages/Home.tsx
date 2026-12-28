@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   getQuota,
   getStorageUsage,
@@ -17,10 +17,11 @@ import { useSession } from '../session';
 import { jobKindKey, type Job, type Project, type Role } from '../types';
 import { LoadFailure } from '../components/LoadFailure';
 import { Icon } from '../components/Icon';
-import { ProjectCreateModal } from './projects/ProjectCreateModal';
 import { ProjectGalleryCard } from './projects/ProjectGalleryCard';
 import { ACTIVE_JOB_STATES, buildPipeline, describeProjectCard } from './projects/projectStatus';
 import { SUMMARY_WINDOW, useProjectSummaries } from './projects/useProjectSummaries';
+
+const ProjectCreateModal = lazy(() => import('./projects/ProjectCreateModal').then((m) => ({ default: m.ProjectCreateModal })));
 
 function formatBytes(n: number): string {
   const b = Number(n) || 0;
@@ -370,12 +371,14 @@ export function Home({ identity, role, roleReady }: { identity: ClientIdentity; 
       )}
 
       {createMode && (
-        <ProjectCreateModal
-          identity={identity}
-          mode={createMode}
-          onClose={() => setCreateMode(null)}
-          onChanged={() => { setReloadKey((k) => k + 1); reloadSummaries(); }}
-        />
+        <Suspense fallback={null}>
+          <ProjectCreateModal
+            identity={identity}
+            mode={createMode}
+            onClose={() => setCreateMode(null)}
+            onChanged={() => { setReloadKey((k) => k + 1); reloadSummaries(); }}
+          />
+        </Suspense>
       )}
     </div>
   );

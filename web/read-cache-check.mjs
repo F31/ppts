@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { sharedRead, identityScopeKey } from './src/api/readCache.ts';
+import { sharedRead, identityScopeKey, invalidateSharedRead } from './src/api/readCache.ts';
 
 test('concurrent callers share one in-flight loader and cache resolved value', async () => {
   let calls = 0;
@@ -41,6 +41,23 @@ test('expired entries refetch and distinct keys stay independent', async () => {
   await new Promise((r) => setTimeout(r, 25));
   await sharedRead(keyA, 10, async () => ++aCalls);
   assert.equal(aCalls, 2);
+});
+
+test('invalidateSharedRead clears matching keys, blocks stale in-flight writeback, keeps others', async () => {
+  let v = 'old';
+  await sharedRead('inv:a', 10000, async () => v);
+  await sharedRead('keep:b', 10000, async () => 'keep');
+  // 先发起一个在途旧请求，随后在请求完成前 invalidate
+  let resolveInflight;
+  const inflight = new Promise((r) => { resolveInflight = r; });
+  const p = sharedRead('inv:inflight', 10000, () => inflight);
+  v = 'new';
+  invalidateSharedRead('inv:');
+  resolveInflight('stale-value');
+  assert.equal(await p, 'stale-value'); // 原调用方拿到它自己那次的结果
+  assert.equal(await sharedRead('inv:a', 10000, async () => v), 'new');
+  assert.equal(await sharedRead('inv:inflight', 10000, async () => 'fresh'), 'fresh');
+  assert.equal(await sharedRead('keep:b', 10000, async () => 'refetched'), 'keep');
 });
 
 test('identityScopeKey separates credentials and sessions', () => {

@@ -1,9 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { usePolling } from '../hooks/usePolling';
 import { downloadArtifactById } from '../artifactDownload';
-import { ArtifactPreviewModal } from '../components/ArtifactPreviewModal';
-import { ProjectArtifactsDrawer } from './projectEditor/ProjectArtifactsDrawer';
-import { ProjectCollaborationPanel } from '../components/ProjectCollaborationPanel';
+
 import { useExportCompletion } from './projectEditor/useExportCompletion';
 import {
   ConnectError,
@@ -62,7 +60,7 @@ import {
   restorableSnapshots
 } from '../animationBatch';
 import { ScriptConflictError, ScriptEditor, type ScriptEditorHandle, type ScriptEditorStatus } from '../ScriptEditor';
-import { ExportDialog, type ExportFormat, type ExportOptions } from '../components/ExportDialog';
+import type { ExportFormat, ExportOptions } from '../components/ExportDialog';
 import { ScriptCompareDialog } from '../components/ScriptCompareDialog';
 import { useI18n } from '../i18n';
 import { useTheme } from '../ThemeContext';
@@ -101,6 +99,10 @@ import { useDialogA11y } from '../a11y';
 // 抽到 ./projectEditor/helpers，避免编辑器主文件膨胀、便于单测。
 
 const AnimationEditor = lazy(() => import('../AnimationEditor').then((m) => ({ default: m.AnimationEditor })));
+const ArtifactPreviewModal = lazy(() => import('../components/ArtifactPreviewModal').then((m) => ({ default: m.ArtifactPreviewModal })));
+const ProjectArtifactsDrawer = lazy(() => import('./projectEditor/ProjectArtifactsDrawer').then((m) => ({ default: m.ProjectArtifactsDrawer })));
+const ProjectCollaborationPanel = lazy(() => import('../components/ProjectCollaborationPanel').then((m) => ({ default: m.ProjectCollaborationPanel })));
+const ExportDialog = lazy(() => import('../components/ExportDialog').then((m) => ({ default: m.ExportDialog })));
 
 export function ProjectEditor({
   identity,
@@ -2174,43 +2176,55 @@ export function ProjectEditor({
         />
       )}
 
-      <ProjectArtifactsDrawer
-        open={projectArtifactsOpen}
-        onClose={() => setProjectArtifactsOpen(false)}
-        identity={requestIdentity}
-        projectId={projectId}
-      />
-      <ProjectCollaborationPanel
-        open={collabOpen}
-        onClose={() => setCollabOpen(false)}
-        identity={requestIdentity}
-        projectId={projectId}
-        canEdit={roleReady && can(role, 'project.share')}
-        isOrgAdmin={role === 'ROLE_ADMIN' || role === 'ROLE_OWNER'}
-        personalTenant={identity?.tenantType === 'personal'}
-      />
+      {projectArtifactsOpen && (
+        <Suspense fallback={null}>
+          <ProjectArtifactsDrawer
+            open={projectArtifactsOpen}
+            onClose={() => setProjectArtifactsOpen(false)}
+            identity={requestIdentity}
+            projectId={projectId}
+          />
+        </Suspense>
+      )}
+      {collabOpen && (
+        <Suspense fallback={null}>
+          <ProjectCollaborationPanel
+            open={collabOpen}
+            onClose={() => setCollabOpen(false)}
+            identity={requestIdentity}
+            projectId={projectId}
+            canEdit={roleReady && can(role, 'project.share')}
+            isOrgAdmin={role === 'ROLE_ADMIN' || role === 'ROLE_OWNER'}
+            personalTenant={identity?.tenantType === 'personal'}
+          />
+        </Suspense>
+      )}
       {exportPreview && (
-        <ArtifactPreviewModal
-          identity={requestIdentity}
-          artifactId={exportPreview.artifactId}
-          format={exportPreview.format}
-          onClose={() => setExportPreview(null)}
-        />
+        <Suspense fallback={null}>
+          <ArtifactPreviewModal
+            identity={requestIdentity}
+            artifactId={exportPreview.artifactId}
+            format={exportPreview.format}
+            onClose={() => setExportPreview(null)}
+          />
+        </Suspense>
       )}
       {exportOpen && realManifest && (
-        <ExportDialog
-          manifest={realManifest}
-          busy={exporting}
-          error={exportError}
-          dropped={exportDropped}
-          animation={exportAnimation}
-          animationLoading={exportAnimationLoading}
-          onClose={() => {
-            setExportOpen(false);
-            setExportDropped('');
-          }}
-          onSubmit={(format, options) => void runExport(format, options)}
-        />
+        <Suspense fallback={null}>
+          <ExportDialog
+            manifest={realManifest}
+            busy={exporting}
+            error={exportError}
+            dropped={exportDropped}
+            animation={exportAnimation}
+            animationLoading={exportAnimationLoading}
+            onClose={() => {
+              setExportOpen(false);
+              setExportDropped('');
+            }}
+            onSubmit={(format, options) => void runExport(format, options)}
+          />
+        </Suspense>
       )}
       {compareOpen && (
         <ScriptCompareDialog
@@ -2756,43 +2770,55 @@ export function ProjectEditor({
         />
       )}
 
-      <ProjectArtifactsDrawer
-        open={projectArtifactsOpen}
-        onClose={() => setProjectArtifactsOpen(false)}
-        identity={requestIdentity}
-        projectId={projectId}
-      />
-      <ProjectCollaborationPanel
-        open={collabOpen}
-        onClose={() => setCollabOpen(false)}
-        identity={requestIdentity}
-        projectId={projectId}
-        canEdit={roleReady && can(role, 'project.share')}
-        isOrgAdmin={role === 'ROLE_ADMIN' || role === 'ROLE_OWNER'}
-        personalTenant={identity?.tenantType === 'personal'}
-      />
+      {projectArtifactsOpen && (
+        <Suspense fallback={null}>
+          <ProjectArtifactsDrawer
+            open={projectArtifactsOpen}
+            onClose={() => setProjectArtifactsOpen(false)}
+            identity={requestIdentity}
+            projectId={projectId}
+          />
+        </Suspense>
+      )}
+      {collabOpen && (
+        <Suspense fallback={null}>
+          <ProjectCollaborationPanel
+            open={collabOpen}
+            onClose={() => setCollabOpen(false)}
+            identity={requestIdentity}
+            projectId={projectId}
+            canEdit={roleReady && can(role, 'project.share')}
+            isOrgAdmin={role === 'ROLE_ADMIN' || role === 'ROLE_OWNER'}
+            personalTenant={identity?.tenantType === 'personal'}
+          />
+        </Suspense>
+      )}
       {exportPreview && (
-        <ArtifactPreviewModal
-          identity={requestIdentity}
-          artifactId={exportPreview.artifactId}
-          format={exportPreview.format}
-          onClose={() => setExportPreview(null)}
-        />
+        <Suspense fallback={null}>
+          <ArtifactPreviewModal
+            identity={requestIdentity}
+            artifactId={exportPreview.artifactId}
+            format={exportPreview.format}
+            onClose={() => setExportPreview(null)}
+          />
+        </Suspense>
       )}
       {exportOpen && realManifest && (
-        <ExportDialog
-          manifest={realManifest}
-          busy={exporting}
-          error={exportError}
-          dropped={exportDropped}
-          animation={exportAnimation}
-          animationLoading={exportAnimationLoading}
-          onClose={() => {
-            setExportOpen(false);
-            setExportDropped('');
-          }}
-          onSubmit={(format, options) => void runExport(format, options)}
-        />
+        <Suspense fallback={null}>
+          <ExportDialog
+            manifest={realManifest}
+            busy={exporting}
+            error={exportError}
+            dropped={exportDropped}
+            animation={exportAnimation}
+            animationLoading={exportAnimationLoading}
+            onClose={() => {
+              setExportOpen(false);
+              setExportDropped('');
+            }}
+            onSubmit={(format, options) => void runExport(format, options)}
+          />
+        </Suspense>
       )}
       {compareOpen && (
         <ScriptCompareDialog

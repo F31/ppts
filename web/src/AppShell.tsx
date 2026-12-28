@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { Link, useRoute } from './router';
 import { useSession } from './session';
 import { useI18n } from './i18n';
@@ -6,12 +6,13 @@ import { useTheme } from './ThemeContext';
 import { roleKey, type Project, type Role } from './types';
 import { can } from './permissions';
 import { useDialogA11y } from './a11y';
-import { CommandPalette } from './components/CommandPalette';
 import { GlobalTaskIndicator } from './components/GlobalTaskIndicator';
 import { getMyProfile, getQuota, getUsage, listProjectsPage, saveMyProfile, changePassword, type MyProfile } from './api';
 import { describeApiError, settle } from './apiError';
 import { Icon } from './components/Icon';
 import { visibleSettingsMenus } from './navigation';
+
+const CommandPalette = lazy(() => import('./components/CommandPalette').then((m) => ({ default: m.CommandPalette })));
 
 function formatCompactDuration(seconds: number): string {
   const s = Math.max(0, Math.round(seconds));
@@ -365,7 +366,11 @@ export function AppShell({ children, role, roleReady = true }: { children: React
           </section>
         </div>
       )}
-      {paletteOpen && <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} role={role} roleReady={roleReady} />}
+      {paletteOpen && (
+        <Suspense fallback={null}>
+          <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} role={role} roleReady={roleReady} />
+        </Suspense>
+      )}
     </div>
   );
 }

@@ -134,3 +134,18 @@ function spokenCharFallback(cue: SubtitleCue, positionUs: number): number {
   }
   return cue.text.length;
 }
+
+// segmentIndexAt 在按 startUs 升序排列的数组上二分定位最后一个 startUs <= posUs 的项（无匹配返回 -1）。
+export function segmentIndexAt<T extends { startUs: number }>(items: readonly T[], posUs: number): number {
+  let lo = 0, hi = items.length - 1, idx = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >>> 1;
+    if (items[mid].startUs <= posUs) {
+      idx = mid;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  return idx;
+}

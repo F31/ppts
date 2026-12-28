@@ -4,6 +4,8 @@ type CacheEntry = { expiresAt: number; value?: unknown; promise?: Promise<unknow
 
 const entries = new Map<string, CacheEntry>();
 const MAX_ENTRIES = 200;
+// epoch 防止「invalidate 之后才完成的旧在途请求」把旧数据重新写回缓存。
+let epoch = 0;
 
 export function identityScopeKey(identity: ClientIdentity): string {
   const credential = identity.accessToken ?? (identity.cookieSession ? 'cookie' : 'headers');
@@ -21,12 +23,15 @@ export function sharedRead<T>(key: string, ttlMs: number, loader: () => Promise<
     entries.delete(key);
   }
 
+  const startEpoch = epoch;
   const promise = loader().then(
     (value) => {
-      entries.set(key, { expiresAt: Date.now() + ttlMs, value });
-      if (entries.size > MAX_ENTRIES) {
-        const oldest = entries.keys().next().value;
-        if (oldest !== undefined) entries.delete(oldest);
+      if (epoch === startEpoch) {
+        entries.set(key, { expiresAt: Date.now() + ttlMs, value });
+        if (entries.size > MAX_ENTRIES) {
+          const oldest = entries.keys().next().value;
+          if (oldest !== undefined) entries.delete(oldest);
+        }
       }
       return value;
     },
@@ -37,4 +42,12 @@ export function sharedRead<T>(key: string, ttlMs: number, loader: () => Promise<
   );
   entries.set(key, { expiresAt: 0, promise });
   return promise;
+}
+
+// invalidateSharedRead 按 key 前缀清除缓存（同时通过 epoch 作废当前尚未落盘的旧在途写入）。
+export function invalidateSharedRead(prefix: string): void {
+  epoch += 1;
+  for (const key of entries.keys()) {
+    if (key.startsWith(prefix)) entries.delete(key);
+  }
 }
