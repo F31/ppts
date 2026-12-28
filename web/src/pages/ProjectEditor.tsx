@@ -89,6 +89,7 @@ import { VoiceSettingsPanel } from './projectEditor/VoiceSettingsPanel';
 import { useOneDraftForm } from './projectEditor/useOneDraftForm';
 import { useSlideNotes } from './projectEditor/useSlideNotes';
 import { useSlideImagePreload } from './projectEditor/slidePreload';
+import { collectScriptSlides, buildScriptMarkdown, scriptExportFilename, downloadTextFile } from '../scriptExport';
 import { useVoiceDraft } from './projectEditor/useVoiceDraft';
 import { useVoicePreview } from './projectEditor/useVoicePreview';
 import { useEditorPronunciation } from './projectEditor/useEditorPronunciation';
@@ -2249,6 +2250,16 @@ export function ProjectEditor({
         onOpenCollab={() => setCollabOpen(true)}
         onOpenShortcuts={() => setShortcutsOpen(true)}
         canExport={canExport}
+        canExportScript={isReady && Object.keys(realScripts).length > 0}
+        onExportScript={() => {
+          if (slidesState.mode !== 'real') return;
+          const rows = collectScriptSlides(slidesState.slides, realScripts);
+          downloadTextFile(
+            scriptExportFilename(projectTitle, projectId),
+            buildScriptMarkdown(projectTitle, rows),
+            'text/markdown;charset=utf-8'
+          );
+        }}
         hasExportManifest={Boolean(realManifest)}
         exporting={exporting}
         onOpenExport={() => {

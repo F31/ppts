@@ -45,7 +45,8 @@
     "updater:check": "node updater-current-target-check.mjs",
     "typecheck:strict": "tsc -p tsconfig.json --noEmit --noUnusedLocals --noUnusedParameters --incremental false",
     "pronunciation:test": "node --experimental-strip-types --test pronunciation-rules-check.mjs",
-    "slidepreload:test": "node --experimental-strip-types --test slide-preload-check.mjs"
+    "slidepreload:test": "node --experimental-strip-types --test slide-preload-check.mjs",
+    "scriptexport:test": "node --experimental-strip-types --test script-export-check.mjs"
   },
   "dependencies": {
     "@vitejs/plugin-react": "6.1.1",

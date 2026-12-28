@@ -40,7 +40,8 @@ const gateNames = [
   'narration:test',
   'jobstep:test',
   'projectstatus:test',
-  'slidepreload:test'
+  'slidepreload:test',
+  'scriptexport:test'
 ];
 
 const pkg = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8'));

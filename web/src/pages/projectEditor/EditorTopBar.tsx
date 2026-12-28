@@ -21,6 +21,8 @@ type Props = {
   onOpenCollab: () => void;
   onOpenShortcuts: () => void;
   canExport: boolean;
+  canExportScript: boolean;
+  onExportScript: () => void;
   hasExportManifest: boolean;
   exporting: boolean;
   onOpenExport: () => void;
@@ -47,6 +49,8 @@ export function EditorTopBar({
   onOpenCollab,
   onOpenShortcuts,
   canExport,
+  canExportScript,
+  onExportScript,
   hasExportManifest,
   exporting,
   onOpenExport,
@@ -119,6 +123,9 @@ export function EditorTopBar({
           </button>
           <button type="button" className="icon-btn plain" onClick={onOpenCollab} title={t('collab.open')} aria-label={t('collab.open')} data-action="open-project-collaboration">
             <Icon name="users" size={16} />
+          </button>
+          <button type="button" className="icon-btn plain" onClick={onExportScript} disabled={!canExportScript} title={t('editor.exportScriptTitle')} aria-label={t('editor.exportScriptTitle')} data-action="export-script">
+            <Icon name="download" size={16} />
           </button>
           <button type="button" className="icon-btn plain" onClick={onOpenShortcuts} title={t('editor.shortcutsTitle')} aria-label={t('editor.shortcutsHelp')} data-action="open-shortcuts">
             ?
