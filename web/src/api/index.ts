@@ -9,7 +9,7 @@ export type { ClientIdentity } from './identity';
 export { getAuthSession, getAuthConfig, registerEmail, loginEmail, logoutSession, verifyEmail, forgotPassword, resetPassword, changePassword } from './auth';
 export type { AuthSessionInfo } from './auth';
 export type { EmailAuthResult, AuthConfig } from './auth';
-export { getPlaybackManifest } from './playback';
+export { getEditorBootstrap, getWebPlayback, type EditorBootstrapPayload } from './editorBootstrap';
 export { listProjects, listArchivedProjects, restoreProject, listProjectsPage, getProject, createProject, archiveProject, getProjectSlides, getSourceRevisions, deleteSourceRevision, updatePptDisplayName, downloadSourceRevision, getSlideNotes, setSlideNotes, getSlideRenderURLs, getProjectParseStatus } from './projects';
 export type { ArchivedProject, ProjectPage, SourceRevisionSummary, SlideRenderURL, ProjectParseStatus } from './projects';
 export { setSlideScriptSource, getSlideScriptSources, getScript, listProjectScripts, updateScript, rewriteScriptText, regenerateScriptDraft, getScriptCompare, getFocusTargets, getFocusSuggestions } from './scripts';

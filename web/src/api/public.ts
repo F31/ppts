@@ -56,7 +56,7 @@ export async function getShowcaseWork(publicId: string): Promise<PublicWork> {
 }
 
 // getShowcaseManifest 拉取已批准公开作品的匿名可播放讲解清单（B3 音频播放接入）。
-// 与控制台 getPlaybackManifest 同构，但走原生 HTTP 匿名端点、无需鉴权；narration 未就绪时返回 404。
+// 与控制台播放清单结构同构，但走原生 HTTP 匿名端点、无需鉴权；narration 未就绪时返回 404。
 export async function getShowcaseManifest(publicId: string): Promise<PlaybackManifest> {
   return publicGet<PlaybackManifest>(`/showcase/${encodeURIComponent(publicId)}/manifest`);
 }

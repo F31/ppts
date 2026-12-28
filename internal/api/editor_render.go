@@ -196,25 +196,32 @@ func projectParseStatus(w http.ResponseWriter, r *http.Request, jobs JobStore, o
 	if _, ok := requireProjectAccess(w, r, projects, members, recorder); !ok {
 		return
 	}
-	ctx := r.Context()
+	resp, err := computeProjectParseStatus(r.Context(), jobs, objects, projects, principal.TenantID, principal.UserID, projectID)
+	if err != nil {
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+// computeProjectParseStatus 是解析状态探测的纯计算实现（不写 HTTP 响应），供独立端点与编辑器聚合端点共用。
+func computeProjectParseStatus(ctx context.Context, jobs JobStore, objects objectstore.ObjectStore, projects project.ProjectStore, tenantID, userID, projectID string) (map[string]any, error) {
 	// 与 GetSlides 用同一个 docKey 判定产物是否就绪：就绪时前端才会去调 GetSlides，
 	// 因此不会出现「探测说 ready、实际却 404」的竞态。objects 为 nil 时（部分单测夹具）
 	// 跳过该判定，退回按任务状态推断的旧路径。
 	if objects != nil {
-		if projectRow, err := projects.GetProject(ctx, principal.TenantID, principal.UserID, projectID); err == nil && projectRow != nil {
-			docKey := objectstore.DocumentKey(principal.TenantID, projectID, srcRevString(projectRow.CurrentRevision))
+		if projectRow, err := projects.GetProject(ctx, tenantID, userID, projectID); err == nil && projectRow != nil {
+			docKey := objectstore.DocumentKey(tenantID, projectID, srcRevString(projectRow.CurrentRevision))
 			if rc, _, err := objects.Get(ctx, docKey); err == nil {
 				rc.Close()
-				writeJSON(w, http.StatusOK, map[string]any{"status": "ready", "message": "解析完成"})
-				return
+				return map[string]any{"status": "ready", "message": "解析完成"}, nil
 			}
 		}
 	}
 	// 取该项目最近的若干任务，筛选 parse 类，按创建时间取最新（List 返回已按 created_at DESC，这里再防御性排序）。
-	rows, _, err := jobs.List(ctx, principal.TenantID, projectID, "", "", 50)
+	rows, _, err := jobs.List(ctx, tenantID, projectID, "", "", 50)
 	if err != nil {
-		http.Error(w, "internal error", http.StatusInternalServerError)
-		return
+		return nil, err
 	}
 	var latest *pipeline.Job
 	for _, j := range rows {
@@ -226,17 +233,15 @@ func projectParseStatus(w http.ResponseWriter, r *http.Request, jobs JobStore, o
 		}
 	}
 	if latest == nil {
-		writeJSON(w, http.StatusOK, map[string]any{"status": "none", "message": "尚未导入文档或解析尚未开始"})
-		return
+		return map[string]any{"status": "none", "message": "尚未导入文档或解析尚未开始"}, nil
 	}
 	if latest.State == pipeline.StateQueued && latest.Attempt == 0 && latest.LeaseOwner == "" &&
 		time.Since(latest.CreatedAt) > parseQueueStallAfter {
-		writeJSON(w, http.StatusOK, map[string]any{
+		return map[string]any{
 			"status":        "stalled",
 			"message":       "解析任务长时间未被处理，请确认任务执行器（worker）已启动后重新导入",
 			"updatedAtUnix": latest.UpdatedAt.Unix(),
-		})
-		return
+		}, nil
 	}
 	resp := map[string]any{"updatedAtUnix": latest.UpdatedAt.Unix()}
 	switch latest.State {
@@ -256,7 +261,7 @@ func projectParseStatus(w http.ResponseWriter, r *http.Request, jobs JobStore, o
 			resp["message"] = "文档解析失败，请重新导入"
 		}
 	}
-	writeJSON(w, http.StatusOK, resp)
+	return resp, nil
 }
 
 func parseJobForRevision(ctx context.Context, jobs JobStore, tenantID, projectID string, revisionNo int) (*pipeline.Job, error) {

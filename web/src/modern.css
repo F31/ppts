@@ -755,7 +755,6 @@ button:focus-visible, a:focus-visible, select:focus-visible, input:focus-visible
 .invite-link-card { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; border-color: var(--accent); }
 .invite-link-main { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .invite-url-code { padding: 6px 10px; border-radius: 8px; background: var(--bg-surface-2); font-size: 12px; word-break: break-all; }
-.invite-status-pending { color: var(--accent); }
 .invite-status-expired, .invite-status-revoked { opacity: .65; }
 .runtime-notice-stack { position: fixed; right: 20px; bottom: 20px; display: flex; flex-direction: column; gap: 8px; z-index: 210; }
 .runtime-notice { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-radius: 12px; background: var(--bg-surface); color: var(--text-strong); border: 1px solid var(--border); box-shadow: var(--shadow-modal); font-size: 13px; }

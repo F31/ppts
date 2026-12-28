@@ -370,6 +370,22 @@ function AuthenticatedApp({ identity, parts, query }: { identity: ClientIdentity
 
   const section = parts[0] ?? 'home';
 
+  // 浏览器空闲时预取编辑器路由 chunk：点击项目卡打开编辑器时省去 178KB chunk 的现场下载等待。
+  useEffect(() => {
+    const prefetch = () => { void import('./pages/ProjectEditor'); };
+    const idleWin = window as unknown as {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (idleWin.requestIdleCallback && idleWin.cancelIdleCallback) {
+      const { cancelIdleCallback } = idleWin;
+      const id = idleWin.requestIdleCallback(prefetch, { timeout: 4000 });
+      return () => cancelIdleCallback(id);
+    }
+    const timer = window.setTimeout(prefetch, 2500);
+    return () => window.clearTimeout(timer);
+  }, []);
+
   // B4-M1 路由级权限边界（A22）：直接输入 URL 也不能进入越权界面。
   // 角色解析中渲染轻量占位（不闪"无权"），确认无权则渲染统一占位，绝不渲染可点击的越权入口。
   const guard = (need: Capability, node: React.ReactNode) => (

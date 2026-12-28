@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -160,14 +161,31 @@ func editorRevisionNarration(w http.ResponseWriter, r *http.Request, jobs JobSto
 		return
 	}
 	ctx := r.Context()
-	// 找该修订号匹配的成功配音任务（与 editorRevisionVoiceStatus 相同的按版本归集口径）。
-	// SQL 端按 kind 过滤一次取回，避免对全类型成功任务分页扫描后本地再过滤。
-	var timelineKey string
-	var jobID string
-	narrationJobs, lerr := jobs.ListSucceededByKind(ctx, principal.TenantID, projectID, pipeline.KindNarration)
-	if lerr != nil {
+	timelineKey, jobID, err := resolveRevisionNarrationTarget(ctx, jobs, principal.TenantID, projectID, revNo)
+	if err != nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
+	}
+	if timelineKey == "" {
+		writeJSON(w, http.StatusOK, map[string]any{"ready": false, "timelineKey": "", "pagePngKeys": []string{}, "revisionNo": revNo})
+		return
+	}
+	pagePngKeys, _ := resolvePagePngKeys(ctx, jobs, objects, principal.TenantID, projectID, timelineKey)
+	synthesis := readSynthesisStats(ctx, objects, principal.TenantID, projectID, jobID)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ready": true, "timelineKey": timelineKey, "pagePngKeys": pagePngKeys, "revisionNo": revNo, "jobId": jobID,
+		"synthesis": synthesis,
+	})
+}
+
+// resolveRevisionNarrationTarget 返回指定源版本最新匹配成功配音任务的 timeline 键与任务 ID（未就绪返回空串）。
+// 与 editorRevisionNarration 同一归集口径，供独立端点、web-playback 聚合端点与首屏 bootstrap 共用。
+func resolveRevisionNarrationTarget(ctx context.Context, jobs JobStore, tenantID, projectID string, revNo int) (string, string, error) {
+	// 找该修订号匹配的成功配音任务（与 editorRevisionVoiceStatus 相同的按版本归集口径）。
+	// SQL 端按 kind 过滤一次取回，避免对全类型成功任务分页扫描后本地再过滤。
+	narrationJobs, lerr := jobs.ListSucceededByKind(ctx, tenantID, projectID, pipeline.KindNarration)
+	if lerr != nil {
+		return "", "", lerr
 	}
 	for _, job := range narrationJobs {
 		var snap app.NarrationSnapshot
@@ -177,34 +195,30 @@ func editorRevisionNarration(w http.ResponseWriter, r *http.Request, jobs JobSto
 		if snap.RevisionNo != revNo {
 			continue
 		}
-		ref, rerr := jobs.StepResultRef(tenant.WithContext(ctx, principal.TenantID), job.ID, "timeline")
+		ref, rerr := jobs.StepResultRef(tenant.WithContext(ctx, tenantID), job.ID, "timeline")
 		if rerr != nil || ref == "" {
 			continue
 		}
-		timelineKey = ref
-		jobID = job.ID
-		break
+		return ref, job.ID, nil
 	}
-	if timelineKey == "" {
-		writeJSON(w, http.StatusOK, map[string]any{"ready": false, "timelineKey": "", "pagePngKeys": []string{}, "revisionNo": revNo})
-		return
+	return "", "", nil
+}
+
+// readSynthesisStats 读取本次任务的音频来源构成；未产出或旧任务返回 nil（与"统计为 0"区分，A26）。
+func readSynthesisStats(ctx context.Context, objects objectstore.ObjectStore, tenantID, projectID, jobID string) *app.SynthesisStats {
+	if objects == nil || jobID == "" {
+		return nil
 	}
-	pagePngKeys, _ := resolvePagePngKeys(ctx, jobs, objects, principal.TenantID, projectID, timelineKey)
-	// 本次任务的音频来源构成（真实合成 / 命中缓存）。按 job 独立存储；旧 job 或未产出时
-	// 保持 null，前端据此不谎报——"没有统计"与"统计为 0"必须是两个状态（A26）。
-	var synthesis *app.SynthesisStats
-	if rc, _, gerr := objects.Get(ctx, app.SynthesisStatsKey(principal.TenantID, projectID, jobID)); gerr == nil {
-		var s app.SynthesisStats
-		derr := json.NewDecoder(rc).Decode(&s)
-		_ = rc.Close()
-		if derr == nil {
-			synthesis = &s
-		}
+	rc, _, gerr := objects.Get(ctx, app.SynthesisStatsKey(tenantID, projectID, jobID))
+	if gerr != nil {
+		return nil
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ready": true, "timelineKey": timelineKey, "pagePngKeys": pagePngKeys, "revisionNo": revNo, "jobId": jobID,
-		"synthesis": synthesis,
-	})
+	defer rc.Close()
+	var s app.SynthesisStats
+	if err := json.NewDecoder(rc).Decode(&s); err != nil {
+		return nil
+	}
+	return &s
 }
 
 func inferNarrationRevision(snap app.NarrationSnapshot, revs []*project.SourceRevision, pagesByRev map[int]revisionPages) int {

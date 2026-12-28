@@ -192,6 +192,38 @@ type signedObjectHandler struct {
 	parser  signedURLParser
 }
 
+// serveObjectContent 统一输出私有对象读响应：Content-Type、10 分钟私有缓存、ETag 与 Range/304 协商。
+func serveObjectContent(w http.ResponseWriter, r *http.Request, rc io.ReadCloser, meta objectstore.ObjectMeta) {
+	if meta.ContentType != "" {
+		w.Header().Set("Content-Type", meta.ContentType)
+	}
+	// 私有缓存 10 分钟（小于读签名最短 15 分钟 TTL，缓存期内 URL 令牌必定仍有效）+ ETag 协商缓存。
+	w.Header().Set("Cache-Control", "private, max-age=600")
+	var modTime time.Time
+	if st, ok := rc.(interface{ Stat() (fs.FileInfo, error) }); ok {
+		if fi, serr := st.Stat(); serr == nil {
+			modTime = fi.ModTime()
+		}
+	}
+	etag := meta.ETag
+	if etag == "" {
+		etag = meta.ContentHash
+	}
+	if etag == "" && modTime != (time.Time{}) {
+		etag = strconv.FormatInt(meta.Size, 16) + "-" + strconv.FormatInt(modTime.UnixNano(), 16)
+	}
+	if etag == "" {
+		etag = "size-" + strconv.FormatInt(meta.Size, 16)
+	}
+	w.Header().Set("ETag", `"`+strings.Trim(etag, `"`)+`"`)
+	if rs, ok := rc.(io.ReadSeeker); ok {
+		http.ServeContent(w, r, "", modTime, rs)
+		return
+	}
+	w.Header().Set("Content-Length", strconv.FormatInt(meta.Size, 10))
+	_, _ = io.Copy(w, rc)
+}
+
 func (h *signedObjectHandler) serve(methodOp objectstore.Operation, w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
 	q := r.URL.Query()
@@ -223,37 +255,7 @@ func (h *signedObjectHandler) serve(methodOp objectstore.Operation, w http.Respo
 			return
 		}
 		defer rc.Close()
-		if meta.ContentType != "" {
-			w.Header().Set("Content-Type", meta.ContentType)
-		}
-		// 私有缓存 10 分钟（小于读签名最短 15 分钟 TTL，缓存期内 URL 令牌必定仍有效）+ ETag 协商缓存。
-		// 配合签名 exp 时间桶量化，重复打开页面可直接命中浏览器缓存或 304，不再重下 MB 级页图/音频。
-		w.Header().Set("Cache-Control", "private, max-age=600")
-		var modTime time.Time
-		if st, ok := rc.(interface{ Stat() (fs.FileInfo, error) }); ok {
-			if fi, serr := st.Stat(); serr == nil {
-				modTime = fi.ModTime()
-			}
-		}
-		etag := meta.ETag
-		if etag == "" {
-			etag = meta.ContentHash
-		}
-		if etag == "" && modTime != (time.Time{}) {
-			etag = strconv.FormatInt(meta.Size, 16) + "-" + strconv.FormatInt(modTime.UnixNano(), 16)
-		}
-		if etag == "" {
-			etag = "size-" + strconv.FormatInt(meta.Size, 16)
-		}
-		w.Header().Set("ETag", `"`+strings.Trim(etag, `"`)+`"`)
-		// 可 Seek 的后端（本地文件系统）走 ServeContent：处理 Range/If-Range/If-Modified-Since，
-		// 视频播放才能拖动进度条（否则 <video> 只能从头顺放，且无法跳过未下载部分）。
-		if rs, ok := rc.(io.ReadSeeker); ok {
-			http.ServeContent(w, r, "", modTime, rs)
-			return
-		}
-		w.Header().Set("Content-Length", strconv.FormatInt(meta.Size, 10))
-		_, _ = io.Copy(w, rc)
+		serveObjectContent(w, r, rc, meta)
 	case objectstore.OpDelete:
 		if err := h.objects.Delete(r.Context(), k); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)

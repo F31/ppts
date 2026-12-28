@@ -222,7 +222,9 @@ func NewHandler(projects project.ProjectStore, uploads upload.Store, scripts nar
 		DefaultPercent: rolloutPercentOrDefault(opt.AnimationRolloutPercent),
 		Salt:           opt.AnimationRolloutSalt,
 	})
-	path, handler := pptsv1connect.NewProjectServiceHandler(NewProjectService(projects, objects, opt.Members, opt.Audit, project.NewPgSlideNotesStore(objects)), handlerOpts...)
+	projectSvc := NewProjectService(projects, objects, opt.Members, opt.Audit, project.NewPgSlideNotesStore(objects))
+	playbackSvc := NewPlaybackService(jobs, objects).WithProjectACL(projects, opt.Members, opt.Audit)
+	path, handler := pptsv1connect.NewProjectServiceHandler(projectSvc, handlerOpts...)
 	mux.Handle(path, auth(handler))
 	path, handler = pptsv1connect.NewUploadServiceHandler(NewUploadService(app.NewUploadService(uploads, projects, jobs, objects), objects, opt.Members, opt.Audit).WithProjectACL(projects), handlerOpts...)
 	mux.Handle(path, auth(handler))
@@ -237,7 +239,7 @@ func NewHandler(projects project.ProjectStore, uploads upload.Store, scripts nar
 	mux.Handle(path, auth(handler))
 	path, handler = pptsv1connect.NewExportServiceHandler(NewExportService(jobs, artifacts, objects, opt.Members, opt.Audit, animationGate).WithProjectACL(projects), handlerOpts...)
 	mux.Handle(path, auth(handler))
-	path, handler = pptsv1connect.NewPlaybackServiceHandler(NewPlaybackService(jobs, objects).WithProjectACL(projects, opt.Members, opt.Audit), handlerOpts...)
+	path, handler = pptsv1connect.NewPlaybackServiceHandler(playbackSvc, handlerOpts...)
 	mux.Handle(path, auth(handler))
 	path, handler = pptsv1connect.NewJobServiceHandler(NewJobService(jobs, opt.Quota, opt.Audit, opt.Members).WithProjectACL(projects, opt.Members, opt.Audit), handlerOpts...)
 	mux.Handle(path, auth(handler))
@@ -378,6 +380,11 @@ func NewHandler(projects project.ProjectStore, uploads upload.Store, scripts nar
 		voiceSettings: opt.VoiceSettings, gateways: opt.Gateway,
 		projects: projects, members: opt.Members, recorder: opt.Audit, auth: auth,
 	})
+	// 编辑器首屏与配音清单聚合：一次请求拿齐页面、渲染图与（含 AAC Web 音频 URL 的）播放清单。
+	registerEditorBootstrapRoutes(mux, &editorBootstrapDeps{
+		projectSvc: projectSvc, playbackSvc: playbackSvc, jobs: jobs, objects: objects,
+		projects: projects, members: opt.Members, recorder: opt.Audit,
+	}, auth)
 	// 克隆音色解析器：项目级音色试听与「我的音色」试听共用同一套 clone: 前缀解析。
 	var cloneResolver func(ctx context.Context, tenantID, voiceID string) (*app.VoiceCloneTarget, error)
 	if opt.VoiceClones != nil && objects != nil {
@@ -431,6 +438,8 @@ func NewHandler(projects project.ProjectStore, uploads upload.Store, scripts nar
 		mux.HandleFunc("PUT /ppts/object/{key...}", func(w http.ResponseWriter, r *http.Request) {
 			objHandler.serve(objectstore.OpWrite, w, r)
 		})
+		// Web 播放压缩音频：与 /ppts/object 相同的 HMAC 能力令牌授权（令牌即授权），首次请求转码并缓存 .m4a。
+		mux.Handle("GET /ppts/audio-web/{key...}", newWebAudioHandler(objects, parser))
 		// DELETE 是「验签通过即可删除任意对象」的写面，而全仓没有任何签发方产出 OpDelete 令牌
 		// （S3 后端显式返回 ErrOperationNotSupported），即这条能力当前无人使用。
 		// 按 Phase 0 治理原则默认关闭：留一个没人走的攻击面没有收益，需要时显式开启。
@@ -506,7 +515,7 @@ func spaFallbackHandler(fsys fs.FS) http.HandlerFunc {
 		}
 		p := r.URL.Path
 		// /admin 是前端运营页路由；/admin/ 下的子路径是管理端 API，未命中已挂路由时返回 404 而非 HTML。
-		if strings.HasPrefix(p, "/ppts/object") || strings.HasPrefix(p, "/healthz") || strings.HasPrefix(p, "/debug") || strings.HasPrefix(p, "/admin/") {
+		if strings.HasPrefix(p, "/ppts/object") || strings.HasPrefix(p, "/ppts/audio-web") || strings.HasPrefix(p, "/healthz") || strings.HasPrefix(p, "/debug") || strings.HasPrefix(p, "/admin/") {
 			http.NotFound(w, r)
 			return
 		}

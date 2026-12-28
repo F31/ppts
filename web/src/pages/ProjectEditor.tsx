@@ -21,17 +21,14 @@ import {
   getRevisionNarration,
   getJob,
   getJobDetail,
-  getPlaybackManifest,
+  getEditorBootstrap,
+  getWebPlayback,
   getVoiceSettings,
   getProject,
-  getProjectSlides,
   getSourceRevisions,
   type SourceRevisionSummary,
   getScript,
   getScriptCompare,
-  getSlideRenderURLs,
-  getProjectParseStatus,
-  type ProjectParseStatus,
   getSlideScriptSources,
   listProjectScripts,
   listVoiceClones,
@@ -390,52 +387,72 @@ export function ProjectEditor({
   const [slideSources, setSlideSources] = useState<Record<string, SlideScriptSource>>({});
   const { pronunciationRules, dictNotice, ensurePronunciationRules, addToDictionary, editDictionaryEntry, removeDictionaryEntry } = useEditorPronunciation(requestIdentity, t);
 
-  // 页面列表
+  // 首屏页面 + 渲染图 + 配音播放清单一聚合请求加载（服务端内部并发构建，浏览器不再串 4 跳）。
   useEffect(() => {
     let cancelled = false;
+    const ctrl = new AbortController();
     setSlidesState({ mode: 'loading' });
     setRealScripts({});
     setScriptsLoaded(false);
     setDraftStatus({ phase: 'idle', message: '' });
     setNarrationStatus({ phase: 'idle', message: '' });
     setRealManifest(null);
-    (async () => {
-      // 先探测解析状态：只有 ready 才调用 GetSlides。后端用 CodeNotFound（HTTP 404）表达
-      // 「当前版本解析文档缺失」，这属于正常业务态，但未就绪时调用会在浏览器控制台刷出
-      // 并无实际故障的 404 记录。ready 的判定与 GetSlides 共用同一 docKey，故不会出现
-      // 「探测说就绪、实际却 404」的竞态。探测接口本身失败时降级走原路径，不阻塞页面。
-      let st: ProjectParseStatus | null = null;
+    setRenderUrls({});
+    setRenderUnavailable(false);
+    void (async () => {
       try {
-        st = await getProjectParseStatus(requestIdentity, projectId);
-      } catch {
-        // 降级：仍尝试 GetSlides，由下方 catch 正常报错。
-      }
-      if (cancelled) return;
-      if (st && (st.status === 'failed' || st.status === 'stalled')) {
-        setSlideEmptyFromNotFound(false);
-        setSlidesState({
-          mode: 'failed',
-          message: st.status === 'stalled' ? t('editor.parseStalled') : st.message || t('editor.parseFailed'),
-        });
-        return;
-      }
-      if (st && st.status !== 'ready') {
-        // none 是「从未导入」，没有可等待的解析任务，不启动轮询。
-        const isNone = st.status === 'none';
-        setSlideEmptyFromNotFound(!isNone);
-        setSlidesState({ mode: 'empty', message: isNone ? t('editor.noSlides') : t('editor.parseRunning') });
-        return;
-      }
-      try {
-        const res = await getProjectSlides(requestIdentity, projectId, initRevisionNo);
+        const res = await getEditorBootstrap(requestIdentity, projectId, initRevisionNo, ctrl.signal);
         if (cancelled) return;
-        setSlideEmptyFromNotFound(false);
-        setSlidesState(res.slides.length === 0 ? { mode: 'empty' } : { mode: 'real', slides: res.slides, revisionNo: res.revisionNo });
-        if (res.slides.length > 0) setActiveSlideID(res.slides[0].slideId);
+        const slidesArr = res.slides ?? [];
+        const revNo = Number(res.revisionNo) || initRevisionNo || 0;
+
+        if (res.slides) {
+          setSlideEmptyFromNotFound(false);
+          setSlidesState(slidesArr.length === 0 ? { mode: 'empty' } : { mode: 'real', slides: slidesArr, revisionNo: revNo });
+          if (slidesArr.length > 0) setActiveSlideID(slidesArr[0].slideId);
+        } else {
+          const st = res.parseStatus;
+          if (st && (st.status === 'failed' || st.status === 'stalled')) {
+            setSlideEmptyFromNotFound(false);
+            setSlidesState({
+              mode: 'failed',
+              message: st.status === 'stalled' ? t('editor.parseStalled') : st.message || t('editor.parseFailed'),
+            });
+          } else {
+            const isNone = st?.status === 'none';
+            setSlideEmptyFromNotFound(!isNone);
+            setSlidesState({ mode: 'empty', message: isNone ? t('editor.noSlides') : t('editor.parseRunning') });
+          }
+        }
+
+        if (res.slides && slidesArr.length > 0) {
+          const map: Record<string, string> = {};
+          for (const item of res.render?.slides ?? []) map[item.slideId] = item.url;
+          setRenderUrls(map);
+          // 服务端显式声明"渲染器缺失"时必须与"页面图还没出"区分，透传给界面提示。
+          setRenderUnavailable(res.render?.renderer === 'unavailable');
+          clearProbe('thumbnails');
+        }
+
+        setExportPagePngKeys(res.narration?.pagePngKeys ?? []);
+        if (res.narrationErr) {
+          reportProbe('narration', new Error(res.narrationErr), 'editor.narrationStatusFailed');
+        } else {
+          clearProbe('narration');
+          if (res.manifest && res.narration?.ready && slidesArr.length > 0) {
+            if (Number(res.narration.revisionNo) === revNo && manifestMatchesSlides(res.manifest, slidesArr)) {
+              setRealManifest(res.manifest);
+              setNarrationStatus({
+                phase: 'ready',
+                message: (res.narration.pagePngKeys?.length ?? 0) > 0 ? t('editor.narrationReadyImages') : t('editor.narrationReadyNoImages')
+              });
+            } else {
+              setRealManifest(null);
+            }
+          }
+        }
       } catch (error: unknown) {
         if (cancelled) return;
-        // 竞态兜底：探测说 ready 但产物恰在此刻消失，或探测不可用降级走到了这里。
-        // GetSlides 的 not_found 仍是良性「未解析」，按空态处理并继续轮询。
         if (isNotFound(error)) {
           setSlidesState({ mode: 'empty', message: t('editor.parseRunning') });
           setSlideEmptyFromNotFound(true);
@@ -447,14 +464,13 @@ export function ProjectEditor({
     })();
     return () => {
       cancelled = true;
+      ctrl.abort();
     };
-  }, [requestIdentity, projectId, initRevisionNo, slidesReloadKey, t]);
+  }, [requestIdentity, projectId, initRevisionNo, slidesReloadKey, probesReloadKey, t, reportProbe, clearProbe]);
 
   // 解析是异步的：导入后立刻打开编辑器时解析产物常未就绪。仅当空态源于"未就绪"时做有限
   // 自动轮询，解析完成后页面列表自动出现，无需用户手动刷新；上限 20 次（约 40s），避免对
-  // "确实无页面 / 解析失败"的项目持续空轮询。每轮只是重跑上面的加载 effect，而该 effect
-  // 先探测 parse-status（HTTP 200）、未就绪就不调 GetSlides，因此不会像旧实现那样每 2s
-  // 在控制台刷一条并无故障的 404。
+  // "确实无页面 / 解析失败"的项目持续空轮询。聚合端点直接返回解析状态（HTTP 200），浏览器不再刷良性 404。
   useEffect(() => {
     if (!slideEmptyFromNotFound || slidesState.mode !== 'empty') {
       setSlideEmptyFromNotFound(false);
@@ -473,95 +489,12 @@ export function ProjectEditor({
     return () => clearTimeout(timer);
   }, [slidesState.mode, slideEmptyFromNotFound, slideEmptyRetries]);
 
-  // 打开编辑页时加载已有配音：narration 就绪则构建播放清单，供中间预览区播放器直接播放。
-  useEffect(() => {
-    if (slidesState.mode !== 'real') {
-      setRealManifest(null);
-      return;
-    }
-    let cancelled = false;
-    (async () => {
-      try {
-        // 按**当前展示的源版本**取配音：项目级"最新配音"可能是另一个版本（例如后完成的旧版本
-        // 任务），会与本页 slides 的版本号不一致而被下面的守卫误判为不匹配、隐藏播放器。
-        const revNo = Number(slidesState.revisionNo) || 0;
-        if (!revNo) {
-          setRealManifest(null);
-          return;
-        }
-        const status = await getRevisionNarration(requestIdentity, projectId, revNo);
-        clearProbe('narration');
-        setExportPagePngKeys(status.pagePngKeys ?? []);
-        if (cancelled || !status.ready || !status.timelineKey) return;
-        if (Number(status.revisionNo) !== revNo) {
-          setRealManifest(null);
-          return;
-        }
-        const manifest = await getPlaybackManifest({
-          identity: requestIdentity,
-          projectId,
-          timelineKey: status.timelineKey,
-          pagePngKeys: status.pagePngKeys ?? [],
-          ttlSeconds: 900
-        });
-        if (cancelled) return;
-        if (!manifestMatchesSlides(manifest, slidesState.slides)) {
-          setRealManifest(null);
-          return;
-        }
-        setRealManifest(manifest);
-        setNarrationStatus({
-          phase: 'ready',
-          message: (status.pagePngKeys?.length ?? 0) > 0 ? t('editor.narrationReadyImages') : t('editor.narrationReadyNoImages')
-        });
-      } catch (err: unknown) {
-        // 「尚未生成配音」是 404（正常业务语义），reportProbe 会放行不报错；
-        // 其余失败必须说明——否则"已有配音却读不出来"会被读成"没生成过配音"。
-        if (!cancelled) reportProbe('narration', err, 'editor.narrationStatusFailed');
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [slidesState, requestIdentity, projectId, t, probesReloadKey, reportProbe, clearProbe]);
-
   // 当前页备注：幻灯片或修订号变化时自动加载（含首次进入）。
   useEffect(() => {
     if (slidesState.mode !== 'real' || !activeSlideID) return;
     const revNo = slidesState.revisionNo || initRevisionNo || currentRevision;
     void loadSlideNotes(activeSlideID, revNo);
   }, [activeSlideID, slidesState, initRevisionNo, currentRevision, loadSlideNotes]);
-
-  // 真实渲染缩略图 / 预览图：读取每页渲染 PNG 的短期签名 URL（按 slideId 对齐）；失败则降级为序号/标题缩略图。
-  useEffect(() => {
-    if (slidesState.mode !== 'real') {
-      setRenderUrls({});
-      setRenderUnavailable(false);
-      return;
-    }
-    let cancelled = false;
-    getSlideRenderURLs(requestIdentity, projectId, slidesState.revisionNo)
-      .then((res) => {
-        if (cancelled) return;
-        clearProbe('thumbnails');
-        const map: Record<string, string> = {};
-        for (const item of res.slides) map[item.slideId] = item.url;
-        setRenderUrls(map);
-        // 服务端显式声明"渲染器缺失"：这不是加载失败，而是能力缺失
-        // （LibreOffice/poppler 未安装）。必须单独告知，否则用户只能看到
-        // 一片占位缩略图，无从判断是环境没装还是后端坏了。
-        setRenderUnavailable(res.renderer === 'unavailable');
-      })
-      .catch((err: unknown) => {
-        // 失败后前端降级成"序号缩略图"，外观与"这页本来就没有渲染图"一样 → 需说明。
-        if (cancelled) return;
-        setRenderUnavailable(false);
-        reportProbe('thumbnails', err, 'editor.thumbnailsFailed');
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [slidesState, requestIdentity, projectId, probesReloadKey, reportProbe, clearProbe]);
 
   // M3 ⑥：加载项目内"无备注页讲稿来源"选择（持久化，供生成草稿时 Worker 尊重）。
   useEffect(() => {
@@ -587,28 +520,21 @@ export function ProjectEditor({
     };
   }, [slidesState, requestIdentity, projectId, probesReloadKey, reportProbe, clearProbe]);
 
-  // 重建当前配音的播放清单（getNarration → manifest → realManifest）。
+  // 重建当前配音的播放清单（web-playback 聚合接口一次返回状态与清单）。
   // 作为「生成完成后的兜底"刷新"」：同步轮询窗口（generateNarrationFor 的 120s）结束后，
   // 若配音任务仍在后台生成（超长 PPT/慢 TTS），本函数在任务结束被 5s 轮询发现时执行，
   // 让中间预览区的播放器自动出现，无需用户手工刷新浏览器。失败静默（不打扰编辑），
-  // 主路径（挂载 + 同步轮询成功）各有自己的错误处理，这里只在可得时更新。
+  // 主路径（挂载聚合 + 同步轮询成功）各有自己的错误处理，这里只在可得时更新。
   const refreshNarrationManifest = useCallback(async () => {
     if (slidesState.mode !== 'real') return;
     const revNo = Number(slidesState.revisionNo) || 0;
     if (!revNo) return;
     try {
-      const status = await getRevisionNarration(requestIdentity, projectId, revNo);
+      const { status, manifest } = await getWebPlayback(requestIdentity, projectId, revNo);
       clearProbe('narration');
       setExportPagePngKeys(status.pagePngKeys ?? []);
-      if (!status.ready || !status.timelineKey) return;
+      if (!status.ready || !status.timelineKey || !manifest) return;
       if (Number(status.revisionNo) !== revNo) return;
-      const manifest = await getPlaybackManifest({
-        identity: requestIdentity,
-        projectId,
-        timelineKey: status.timelineKey,
-        pagePngKeys: status.pagePngKeys ?? [],
-        ttlSeconds: 900
-      });
       if (!manifestMatchesSlides(manifest, slidesState.slides)) return;
       setRealManifest(manifest);
       setNarrationStatus({
@@ -1550,13 +1476,13 @@ export function ProjectEditor({
         setNarrationStatus({ phase: 'error', message });
         return message;
       }
-      const manifest = await getPlaybackManifest({
-        identity: requestIdentity,
-        projectId,
-        timelineKey: status.timelineKey,
-        pagePngKeys: status.pagePngKeys,
-        ttlSeconds: 900
-      });
+      const playback = await getWebPlayback(requestIdentity, projectId, Number(slidesState.revisionNo) || 0);
+      const manifest = playback.manifest;
+      if (!manifest) {
+        const message = t('editor.narrationBackground');
+        setNarrationStatus({ phase: 'error', message });
+        return message;
+      }
       if (slidesState.mode === 'real' && !manifestMatchesSlides(manifest, slidesState.slides)) {
         setRealManifest(null);
         const message = t('editor.narrationVersionMismatch');
