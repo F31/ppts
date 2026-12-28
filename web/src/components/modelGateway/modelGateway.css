@@ -1,38 +1,10 @@
-.mg-toolbar-card { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 14px; padding: 14px 16px; border: 1px solid var(--border); border-radius: 15px; background: var(--bg-surface); }
-.mg-summary strong { display: block; font-size: 14.5px; font-weight: 640; color: var(--text-strong); }
-.mg-summary span { display: block; margin-top: 3px; color: var(--text-muted); font-size: 11.5px; }
-.mg-toolbar-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .mg-scope { display: inline-flex; align-items: center; gap: 6px; color: var(--text-muted); font-size: 11.5px; }
 .mg-scope select { height: 36px; font-size: 12px; }
-.mg-toolbar-controls .button-primary { display: inline-flex; align-items: center; gap: 6px; min-height: 38px; font-size: 12.5px; }
 .mg-list { display: grid; gap: 12px; }
-.mg-card { display: grid; gap: 12px; padding: 18px; border: 1px solid var(--border); border-radius: 16px; background: var(--bg-surface); transition: border-color .16s ease; }
-.mg-card:hover { border-color: var(--border-strong); }
-.mg-card.shared { border-left: 3px solid var(--accent); }
-.mg-card-main { display: flex; align-items: center; justify-content: space-between; gap: 20px; }
-.mg-card-identity { display: flex; align-items: center; gap: 12px; min-width: 0; flex: 1 1 auto; }
-.mg-logo { width: 42px; height: 42px; display: grid; place-items: center; flex: none; border-radius: 12px; background: var(--accent-soft); color: var(--accent-text); font-size: 11px; font-weight: 700; }
-.mg-logo.llm { background: var(--link-info-bg); color: var(--link-info); }
-.mg-logo.asr { background: var(--warn-bg-soft); color: var(--warn); }
-.mg-title-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
-.mg-title-row > strong { font-size: 14.5px; font-weight: 640; color: var(--text-strong); margin-right: 2px; }
-.mg-subline { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 5px; color: var(--text-muted); font-size: 11px; }
-.mg-subline i { width: 3px; height: 3px; border-radius: 50%; background: var(--text-faint); }
-.mg-facts { display: grid; grid-template-columns: repeat(3, minmax(92px, 1fr)); gap: 14px; flex: 0 1 360px; }
-.mg-facts span { display: block; color: var(--text-muted); font-size: 10.5px; }
-.mg-facts strong { display: block; margin-top: 4px; color: var(--text-body); font-size: 12px; font-weight: 590; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.mg-card-foot { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; padding-top: 11px; border-top: 1px solid var(--border-subtle); }
-.mg-key-line { color: var(--text-muted); font-size: 11px; font-variant-numeric: tabular-nums; }
-.mg-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
-.mg-actions button { min-height: 32px; padding: 5px 11px; border-radius: 9px; font-size: 12px; background: var(--bg-surface-2); color: var(--text-body); border-color: var(--border); }
-.mg-actions .mg-test-link { color: var(--accent-text); background: var(--accent-tint); border-color: var(--accent-border); }
-.mg-actions .mg-danger-btn { color: var(--danger); background: transparent; border-color: transparent; }
-.mg-actions .mg-danger-btn:hover { background: var(--danger-bg-soft); border-color: var(--danger-border); }
 .mg-readonly-note { color: var(--text-muted); font-size: 11px; margin-right: 4px; }
 .mg-row-test { padding-top: 2px; }
 .mg-row-test .test-result { margin: 0; font-size: 12px; }
 .mg-untested-hint { margin: 0; color: var(--text-faint); font-size: 11px; }
-
 .mg-form-top { display: flex; align-items: flex-start; gap: 12px; padding-top: 2px; }
 .mg-form-top h2 { font-size: 23px; font-weight: 650; letter-spacing: -.03em; margin: 0; }
 .mg-form-top p { margin: 5px 0 0; color: var(--text-muted); font-size: 12.5px; }
@@ -59,9 +31,4 @@
 .mg-test-card-head span { color: var(--text-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 .mg-form-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 9px; padding-top: 2px; }
 .mg-test-btn { border-color: var(--accent-border); color: var(--accent-text); }
-
-@media (max-width: 900px) {
-  .mg-card-main { flex-direction: column; align-items: stretch; }
-  .mg-facts { flex: none; width: 100%; }
-  .mg-field-grid { grid-template-columns: 1fr; }
-}
+@media (max-width: 900px) { .mg-field-grid { grid-template-columns: 1fr; } }

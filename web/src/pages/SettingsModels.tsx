@@ -1,5 +1,5 @@
 import { Suspense, lazy, useCallback, useEffect, useState } from 'react';
-import { listVoiceClones, type ClientIdentity } from '../api';
+import { listGateways, listVoiceClones, type ClientIdentity } from '../api';
 import { ModelGatewayManager } from '../components/ModelGatewayManager';
 import { useI18n } from '../i18n';
 import { Icon } from '../components/Icon';
@@ -25,6 +25,13 @@ export function SettingsModels({ identity }: { identity: ClientIdentity }) {
 
   useEffect(() => {
     let cancelled = false;
+    listGateways(identity)
+      .then((list) => {
+        if (cancelled) return;
+        setLlmCount(list.filter((g) => g.kind === 'llm').length);
+        setTtsCount(list.filter((g) => g.kind === 'tts' || g.kind === 'asr').length);
+      })
+      .catch(() => undefined);
     listVoiceClones(identity)
       .then((res) => { if (!cancelled) setVoiceCount(res.clones?.length ?? 0); })
       .catch(() => { if (!cancelled) setVoiceCount(null); });
@@ -39,17 +46,17 @@ export function SettingsModels({ identity }: { identity: ClientIdentity }) {
       </div>
 
       <div className="model-tabs" role="tablist" aria-label={t('models.hubTitle')}>
-        <button type="button" role="tab" data-model-tab="text" aria-selected={tab === 'text'} className={tab === 'text' ? 'active' : ''} onClick={() => setTab('text')}>
+        <button type="button" role="tab" data-model-tab="text" aria-selected={tab === 'text'} className={`model-tab${tab === 'text' ? ' active' : ''}`} onClick={() => setTab('text')}>
           <Icon name="edit" size={15} />
           <span>{t('models.tabText')}</span>
           {llmCount !== null && <span className="model-tab-count">{llmCount}</span>}
         </button>
-        <button type="button" role="tab" data-model-tab="tts" aria-selected={tab === 'tts'} className={tab === 'tts' ? 'active' : ''} onClick={() => setTab('tts')}>
+        <button type="button" role="tab" data-model-tab="tts" aria-selected={tab === 'tts'} className={`model-tab${tab === 'tts' ? ' active' : ''}`} onClick={() => setTab('tts')}>
           <Icon name="mic" size={15} />
           <span>{t('models.tabTts')}</span>
           {ttsCount !== null && <span className="model-tab-count">{ttsCount}</span>}
         </button>
-        <button type="button" role="tab" data-model-tab="voice" aria-selected={tab === 'voice'} className={tab === 'voice' ? 'active' : ''} onClick={() => setTab('voice')}>
+        <button type="button" role="tab" data-model-tab="voice" aria-selected={tab === 'voice'} className={`model-tab${tab === 'voice' ? ' active' : ''}`} onClick={() => setTab('voice')}>
           <Icon name="sparkles" size={15} />
           <span>{t('models.tabVoice')}</span>
           {voiceCount !== null && <span className="model-tab-count">{voiceCount}</span>}

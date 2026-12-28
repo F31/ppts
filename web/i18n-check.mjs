@@ -116,9 +116,8 @@ const enKeys = Object.keys(en);
 const onlyZh = zhKeys.filter((k) => !(k in en));
 const onlyEn = enKeys.filter((k) => !(k in zh));
 
-// 观察项：源码里 t('x.y') 但 json 无此 key → 界面会原样显示 key。
-// 本轮只报不阻塞（待观察一轮确认无误报，再考虑升为 FAIL）。
-const missingKeys = [...callKeys].filter((k) => !(k in zh)).sort();
+// 硬门禁：源码里 t('x.y') 但 json 无此 key → 界面会原样显示裸 key（含中英文任一侧缺失）。
+const missingKeys = [...callKeys].filter((k) => !(k in zh) || !(k in en)).sort();
 
 /* ---------- --update-baseline ---------- */
 if (UPDATE) {
@@ -177,9 +176,9 @@ if (staleBaseline.length) {
 }
 
 if (missingKeys.length) {
-  console.log(`\nINFO 源码引用了 json 里不存在的 key ${missingKeys.length} 条（界面会原样显示 key）：`);
-  for (const k of missingKeys.slice(0, 20)) console.log(`  ${k}`);
-  console.log('  （本轮不阻塞，待观察一轮确认无误报）');
+  fails += missingKeys.length;
+  console.log(`\nFAIL 源码引用了 i18n JSON 里不存在的 key ${missingKeys.length} 条（界面会原样显示裸 key）：`);
+  for (const k of missingKeys) console.log(`  ${k}`);
 }
 
 console.log('');
@@ -189,6 +188,6 @@ if (fails === 0) {
       `中英键集合对等（${zhKeys.length} / ${enKeys.length}）。`
   );
 } else {
-  console.log(`失败项：${newOrphans.length} 条新增孤儿 + ${onlyZh.length || onlyEn.length ? 1 : 0} 项中英不对等。`);
+  console.log(`失败项：${newOrphans.length} 条新增孤儿 + ${onlyZh.length || onlyEn.length ? 1 : 0} 项中英不对等 + ${missingKeys.length} 条缺失引用词条。`);
 }
 process.exit(fails > 0 ? 1 : 0);

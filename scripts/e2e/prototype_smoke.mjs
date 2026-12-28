@@ -151,17 +151,17 @@ await check('React.lazy 客户端分包路由跳转（模型三 Tab + 独立表�
   await ev(`localStorage.setItem('ppts-theme', 'light')`);
   await setTheme('light');
   await spaNav('/settings/models');
-  await waitFor(() => ev(`!!document.querySelector('.model-hub-tabs')`), { label: '模型页懒加载完成' });
-  const tabCount = await ev(`document.querySelectorAll('.model-hub-tabs button').length`);
+  await waitFor(() => ev(`!!document.querySelector('.model-tabs')`), { label: '模型页懒加载完成' });
+  const tabCount = await ev(`document.querySelectorAll('.model-tabs button').length`);
   assert.equal(tabCount, 3);
   await ev(`document.querySelector('[data-action="add-gateway"]')?.click()`);
   await waitFor(() => ev(`!!document.querySelector('.mg-form-page')`), { label: '文本模型独立新增表单' });
   assert.ok(await ev(`!!document.querySelector('.mg-field-grid input[disabled]')`));
   await ev(`[...document.querySelectorAll('.mg-form-actions button')].find(b => !b.dataset.intent && !b.classList.contains('button-primary'))?.click()`);
   await waitFor(() => ev(`!!document.querySelector('.mg-list-page')`), { label: '取消回列表' });
-  await ev(`document.querySelectorAll('.model-hub-tabs button')[1].click()`);
+  await ev(`document.querySelectorAll('.model-tabs button')[1].click()`);
   await sleep(250);
-  const types = await ev(`[...document.querySelectorAll('.model-hub-tabs button')].map(b => b.textContent.trim())`);
+  const types = await ev(`[...document.querySelectorAll('.model-tabs button')].map(b => b.textContent.trim())`);
   // 浏览器后退：应回到 /home 且保持同一 JS 上下文（SPA 路由而非整页刷新）
   await ev(`window.__smokeNavMarker = 'alive'; history.back(); true`);
   await waitFor(() => ev(`location.pathname === '/home' || location.pathname === '/'`), { label: '浏览器 Back 回到首页' });
@@ -170,7 +170,7 @@ await check('React.lazy 客户端分包路由跳转（模型三 Tab + 独立表�
 });
 
 await check('模型普通保存后可立即修改与取消（无残留 saving 锁）', async () => {
-  await fresh('/settings/models', '.mg-toolbar-card');
+  await fresh('/settings/models', '.crud-toolbar');
   const modelName = '冒烟普通保存' + Date.now().toString().slice(-5);
   const nameExpr = JSON.stringify(modelName);
   await ev(`document.querySelector('[data-action="add-gateway"]').click()`);
@@ -184,18 +184,18 @@ await check('模型普通保存后可立即修改与取消（无残留 saving �
     setV(byL('模型'), 'mock-llm-pro');
   })()`);
   await ev(`document.querySelector('[data-action="save-gateway"]').click()`);
-  await waitFor(() => ev(`!!document.querySelector('.mg-list-page') && [...document.querySelectorAll('.mg-card')].some(c => c.textContent.includes(${nameExpr}))`), { timeoutMs: 15000, label: '普通保存回列表' });
-  const editBtnExpr = `(() => { const card = [...document.querySelectorAll('.mg-card')].find(c => c.textContent.includes(${nameExpr})); return card.querySelector('[data-action="edit-gateway"]'); })()`;
+  await waitFor(() => ev(`!!document.querySelector('.mg-list-page') && [...document.querySelectorAll('.model-card')].some(c => c.textContent.includes(${nameExpr}))`), { timeoutMs: 15000, label: '普通保存回列表' });
+  const editBtnExpr = `(() => { const card = [...document.querySelectorAll('.model-card')].find(c => c.textContent.includes(${nameExpr})); return card.querySelector('[data-action="edit-gateway"]'); })()`;
   await ev(`(${editBtnExpr}).click()`);
   await waitFor(() => ev(`!!document.querySelector('.mg-form-page')`), { label: '修改进入独立表单' });
   const cancelDisabled = await ev(`document.querySelector('[data-action="cancel-gateway-form"]').disabled`);
   assert.equal(cancelDisabled, false, '普通保存后进入修改，取消按钮不得被残留 saving 状态禁用');
   await ev(`document.querySelector('[data-action="cancel-gateway-form"]').click()`);
   await waitFor(() => ev(`!!document.querySelector('.mg-list-page')`), { label: '取消回列表' });
-  await ev(`[...document.querySelectorAll('.mg-card')].find(c => c.textContent.includes(${nameExpr})).querySelector('[data-action="delete-gateway"]').click()`);
+  await ev(`[...document.querySelectorAll('.model-card')].find(c => c.textContent.includes(${nameExpr})).querySelector('[data-action="delete-gateway"]').click()`);
   await waitFor(() => ev(`!!document.querySelector('[role="dialog"]')`), { label: '删除确认' });
   await ev(`(() => { const r = document.querySelector('.confirm-dialog') || document.querySelector('[role="dialog"]'); r.querySelector('[data-action="confirm-submit"]')?.click(); })()`);
-  await waitFor(() => ev(`![...document.querySelectorAll('.mg-card')].some(c => c.textContent.includes(${nameExpr}))`), { label: '删除完成' });
+  await waitFor(() => ev(`![...document.querySelectorAll('.model-card')].some(c => c.textContent.includes(${nameExpr}))`), { label: '删除完成' });
   return { saveEditCancelDelete: true };
 });
 
@@ -205,7 +205,7 @@ await check('编辑器段落时间戳、唯一滚动层、三 Tab 与主题语�
   const layout = await ev(`(() => {
     const col = document.querySelector('.script-column-body');
     const list = document.querySelector('.segment-list');
-    return { timeCols: [...document.querySelectorAll('.seg-time-col')].map(e => e.textContent.trim()), colOverflow: getComputedStyle(col).overflowY, listOverflow: getComputedStyle(list).overflowY, noSidebar: !document.querySelector('.app-sidebar, .console-sidebar') };
+    return { timeCols: [...document.querySelectorAll('.seg-time-col')].map(e => e.textContent.trim()), colOverflow: getComputedStyle(col).overflowY, listOverflow: getComputedStyle(list).overflowY, noSidebar: !document.querySelector('.app-sidebar, .console-sidebar, .p-sidebar') };
   })()`);
   assert.ok(layout.timeCols.every((t) => /^\d{2}:\d{2}(:\d{2})?$/.test(t) || /^\d{2}$/.test(t)), JSON.stringify(layout.timeCols));
   assert.equal(layout.colOverflow, 'auto');
@@ -221,11 +221,19 @@ await check('编辑器段落时间戳、唯一滚动层、三 Tab 与主题语�
 
   const t0 = await ev(`document.documentElement.dataset.theme`);
   await setTheme(t0 === 'dark' ? 'light' : 'dark');
-  const darkOrLightContrast = await contrast('.workspace-v2');
+  const darkOrLightContrast = await contrast('.ws-proto-root');
   assert.equal(darkOrLightContrast.count, 0, JSON.stringify(darkOrLightContrast.samples));
   await setTheme('light');
-  const lightContrast = await contrast('.workspace-v2');
+  const lightContrast = await contrast('.ws-proto-root');
   assert.equal(lightContrast.count, 0, JSON.stringify(lightContrast.samples));
+
+  // 预览模式切换：进入原型播放页布局并做对比度检查，再返回编辑。
+  await ev(`document.querySelector('[data-mode-switch="preview"]').click()`);
+  await waitFor(() => ev(`!!document.querySelector('.p-play-root .proto-player')`), { label: '独立预览页舞台出现' });
+  const previewContrast = await contrast('.p-play-root');
+  assert.equal(previewContrast.count, 0, JSON.stringify(previewContrast.samples));
+  await ev(`document.querySelector('[data-action="back-to-edit"]').click()`);
+  await waitFor(() => ev(`!!document.querySelector('.ws-proto-root')`), { label: '返回编辑工作台' });
 
   const langBefore = await ev(`document.querySelector('[data-action="toggle-lang"]').textContent.trim()`);
   await ev(`document.querySelector('[data-action="toggle-lang"]').click()`);
@@ -234,7 +242,7 @@ await check('编辑器段落时间戳、唯一滚动层、三 Tab 与主题语�
   await ev(`document.querySelector('[data-action="toggle-lang"]').click()`);
   await sleep(300);
   assert.notEqual(langBefore, langMid);
-  return { timeCols: layout.timeCols, contrastLight: lightContrast.count, contrastToggled: darkOrLightContrast.count };
+  return { timeCols: layout.timeCols, contrastLight: lightContrast.count, previewContrast: previewContrast.count, contrastToggled: darkOrLightContrast.count };
 });
 
 await check('独立播放器：文稿跳转保持播放态、键盘上下键、弹层外点/Esc、CC 与文稿开关', async () => {
@@ -383,7 +391,7 @@ await check('AppShell 个人资料弹窗四个输入可修改且不崩溃（Reac
 
 await check('390px 窄屏无横向溢出', async () => {
   await cdp.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
-  const routes = [['/', '.explore-modern, main'], ['/jobs', 'main'], ['/settings/models', '.model-hub-tabs'], [`/projects/${projectId}/editor`, '.script-editor'], ['/watch/proto-smoke', '.proto-player']];
+  const routes = [['/', '.explore-modern, main'], ['/jobs', 'main'], ['/settings/models', '.model-tabs'], [`/projects/${projectId}/editor`, '.script-editor'], ['/watch/proto-smoke', '.proto-player']];
   const out = {};
   for (const [route, sel] of routes) {
     await fresh(route, sel);
