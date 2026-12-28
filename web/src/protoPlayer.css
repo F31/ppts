@@ -168,24 +168,31 @@
 .player-card.proto-player.stage-layout > .viewport {
   grid-column: 1;
   grid-row: 2;
-  align-self: center;
-  justify-self: center;
-  width: min(100%, calc((100dvh - 270px) * 16 / 9));
-  height: auto;
+  width: 100%;
+  height: 100%;
   min-height: 0;
-  max-height: 100%;
-  aspect-ratio: 16 / 9;
+  max-height: none;
+  aspect-ratio: auto;
   display: flex;
   align-items: center;
   justify-content: center;
   margin: 0;
-  border-radius: 13px;
+  border-radius: 0;
   overflow: hidden;
+  background: transparent;
+  box-shadow: none;
+}
+.player-card.proto-player.stage-layout > .viewport img {
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  border-radius: 13px;
   background: #fffdf8;
   box-shadow: 0 24px 60px rgba(20, 28, 23, .16);
 }
-.player-card.proto-player.stage-layout > .viewport img { width: 100%; height: 100%; max-height: 100%; object-fit: contain; }
-.player-card.proto-player.stage-layout > .viewport .slide-fallback { width: 100%; height: 100%; min-height: 0; }
+.player-card.proto-player.stage-layout > .viewport .slide-fallback { width: 100%; max-width: 960px; height: auto; min-height: 0; aspect-ratio: 16 / 9; }
 .player-card.proto-player.stage-layout > .subtitle-strip { grid-column: 1; grid-row: 3; width: 100%; margin: 14px 0 0; }
 .player-card.proto-player.stage-layout > .player-dock {
   grid-column: 1;
@@ -241,6 +248,14 @@
   aspect-ratio: auto;
   margin: 0;
   border-radius: 0;
+  background: #000;
+  box-shadow: none;
+}
+.player-card.proto-player.stage-layout:fullscreen > .viewport img,
+.player-card.proto-player.stage-layout.is-fullscreen > .viewport img {
+  width: 100%;
+  height: 100%;
+  border-radius: 0;
   box-shadow: none;
 }
 .player-card.proto-player.stage-layout:fullscreen > .subtitle-strip,
@@ -249,6 +264,6 @@
 .player-card.proto-player.stage-layout.is-fullscreen > .player-dock { position: absolute; width: auto; margin: 0; }
 @media (max-width: 960px) {
   .player-card.proto-player.stage-layout { display: flex; flex-direction: column; overflow-y: auto; }
-  .player-card.proto-player.stage-layout > .viewport { width: 100%; flex: 0 0 auto; }
+  .player-card.proto-player.stage-layout > .viewport { flex: 0 0 auto; height: auto; aspect-ratio: 16 / 9; }
   .player-card.proto-player.stage-layout > .proto-transcript { max-height: 320px; margin-top: 12px; }
 }
