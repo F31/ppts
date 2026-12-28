@@ -3,6 +3,7 @@ import { getAuthConfig, getAuthSession, listMembers, logoutSession, type ClientI
 import { AppShell } from './AppShell';
 import { clearAllIdentity, completeOIDCCallback, storedAccessToken, storedDevIdentity, storedLocalIdentity, saveLocalIdentity, saveDevIdentity, storedIdentity, saveIdentity } from './auth';
 import { navigate, useRoute } from './router';
+import { preloadRouteChunk } from './pagePrefetch';
 import { setSessionExpiredHandler } from './core';
 import { GlobalRuntimeNotices } from './components/GlobalRuntimeNotices';
 import { NavigationGuardDialog } from './components/NavigationGuardDialog';
@@ -387,7 +388,7 @@ function AuthenticatedApp({ identity, parts, query }: { identity: ClientIdentity
 
   // 浏览器空闲时预取编辑器路由 chunk：点击项目卡打开编辑器时省去 178KB chunk 的现场下载等待。
   useEffect(() => {
-    const prefetch = () => { void import('./pages/ProjectEditor'); };
+    const prefetch = () => preloadRouteChunk('editor');
     const idleWin = window as unknown as {
       requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
       cancelIdleCallback?: (id: number) => void;

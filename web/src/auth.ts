@@ -1,4 +1,5 @@
 import type { ClientIdentity } from './api';
+import { clearSessionSnapshots } from './api/readCache';
 
 const tokenKey = 'pptsAccessToken';
 const verifierKey = 'pptsPKCEVerifier';
@@ -84,6 +85,7 @@ export function clearAllIdentity() {
   localStorage.removeItem(devIdentityKey);
   localStorage.removeItem(identityKey);
   localStorage.removeItem(localIdentityKey);
+  clearSessionSnapshots();
 }
 
 function base64URL(bytes: ArrayBuffer | Uint8Array) {

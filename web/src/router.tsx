@@ -88,12 +88,16 @@ export function Link({
   children,
   title,
   onClick,
+  onMouseEnter,
+  onFocus,
 }: {
   to: string;
   className?: string;
   children: ReactNode;
   title?: string;
   onClick?: () => void;
+  onMouseEnter?: () => void;
+  onFocus?: () => void;
 }) {
   const target = to.startsWith('/') ? to : `/${to}`;
   return (
@@ -101,6 +105,8 @@ export function Link({
       href={target}
       className={className}
       title={title}
+      onMouseEnter={onMouseEnter}
+      onFocus={onFocus}
       onClick={(e) => {
         if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
         e.preventDefault();

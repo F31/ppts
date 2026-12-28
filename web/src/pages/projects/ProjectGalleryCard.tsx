@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { Job, Project } from '../../types';
 import { Link } from '../../router';
 import { useI18n } from '../../i18n';
+import { preloadRouteChunk } from '../../pagePrefetch';
 import { describeProjectCard, type ProjectSummary } from './projectStatus';
 
 export type ProjectCardAction = {
@@ -48,7 +49,7 @@ export function ProjectGalleryCard({
   const pageCount = summary?.slideCount;
 
   return (
-    <article className="p-project-card" data-bucket={info.bucket}>
+    <article className="p-project-card" data-bucket={info.bucket} onMouseEnter={() => preloadRouteChunk('editor')} onFocus={() => preloadRouteChunk('editor')}>
       <div className="p-cover-wrap">
         <Link to={editorTo} className="p-cover-link" aria-label={`${t('projects.openProject')}: ${project.title}`}>
           {summary?.coverUrl ? (

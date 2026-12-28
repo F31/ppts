@@ -3,6 +3,7 @@ import { usePolling } from '../hooks/usePolling';
 import { downloadArtifactById } from '../artifactDownload';
 
 import { useExportCompletion } from './projectEditor/useExportCompletion';
+import { EditorThumbList } from './projectEditor/EditorThumbList';
 import {
   ConnectError,
   animationSpecsOf,
@@ -909,13 +910,13 @@ export function ProjectEditor({
   );
 
   // B2 M2 ⑧：切换页面前先刷新（提交）当前页待保存队列，避免丢失未保存编辑。
-  const handleSlideSelect = (slideId: string) => {
+  const handleSlideSelect = useCallback((slideId: string) => {
     if (slideId === activeSlideID) return;
     scriptEditorRef.current?.flush();
     // 单页动效视频只属于刚才那一页：切页后留着就是「拿上一页的画面判断这一页」。
     clearStagePreview();
     setActiveSlideID(slideId);
-  };
+  }, [activeSlideID, clearStagePreview]);
 
   // 批量套用：左侧页轨进入多选态后，点页 = 勾选/取消，不再切页。
   // 模板固定为进入多选时的当前页；切页需先退出多选，避免"模板悄悄换了"。
@@ -931,7 +932,7 @@ export function ProjectEditor({
       return !on;
     });
   };
-  const onBatchRowClick = (slideId: string) => {
+  const onBatchRowClick = useCallback((slideId: string) => {
     if (!batchMode) {
       handleSlideSelect(slideId);
       return;
@@ -939,7 +940,7 @@ export function ProjectEditor({
     setBatchSelected((prev) => prev.includes(slideId) ? prev.filter((id) => id !== slideId) : [...prev, slideId]);
     setBatchMessage('');
     setBatchError('');
-  };
+  }, [batchMode, handleSlideSelect]);
   const runBatchApply = async () => {
     if (!activeSlideID || batchBusy || slidesState.mode !== 'real') return;
     const targets = batchTargets(batchSelected, activeSlideID);
@@ -2377,36 +2378,16 @@ export function ProjectEditor({
               <p className="empty-state">{slidesState.mode === 'loading' ? t('editor.loading') : slidesState.mode === 'empty' && slidesState.message ? slidesState.message : t('editor.noSlides')}</p>
             )
           ) : (
-            <div className="thumb-list">
-              {renderUnavailable && <p className="form-hint ws-render-warn">{t('editor.rendererUnavailable')}</p>}
-              {slidesState.slides.map((slide, index) => {
-                const thumb = renderThumbUrls[slide.slideId] ?? renderUrls[slide.slideId];
-                return (
-                  <button
-                    key={slide.slideId}
-                    type="button"
-                    className={`thumb-btn${slide.slideId === activeSlideID ? ' selected' : ''}${batchMode && batchSelected.includes(slide.slideId) ? ' batch-selected' : ''}`}
-                    onClick={() => onBatchRowClick(slide.slideId)}
-                    aria-pressed={batchMode ? batchSelected.includes(slide.slideId) : undefined}
-                  >
-                    <span className="thumb-index">{String(index + 1).padStart(2, '0')}</span>
-                    <span className="thumb-main">
-                      <span className="thumb-visual">
-                        {thumb ? (
-                          <img src={thumb} alt="" loading="lazy" style={{ width: '100%', height: '100%', objectFit: 'contain' }} />
-                        ) : (
-                          <span className="thumb-num-fallback">{index + 1}</span>
-                        )}
-                      </span>
-                      <span className="thumb-title">
-                        {slide.title || slide.slideId}
-                        {isHiddenPage(slide) && <span className="hidden-badge">{t('editor.hiddenPageBadge')}</span>}
-                      </span>
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
+            <EditorThumbList
+              slides={slidesState.slides}
+              thumbUrls={renderThumbUrls}
+              fullUrls={renderUrls}
+              renderUnavailable={renderUnavailable}
+              activeSlideId={activeSlideID}
+              batchMode={batchMode}
+              batchSelected={batchSelected}
+              onRowClick={onBatchRowClick}
+            />
           )}
         </aside>
 

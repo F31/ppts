@@ -161,6 +161,13 @@ func (d *editorBootstrapDeps) handleBootstrap(w http.ResponseWriter, r *http.Req
 		resp["parseStatus"] = ps
 	}
 	resp["render"] = map[string]any{"slides": renderSlides, "thumbs": renderThumbs, "renderer": renderRenderer}
+	if slidesResp != nil && slidesErr == nil {
+		// 页面已就绪：允许浏览器私有缓存 20s（嵌入签名 URL 有效期 ≥15min，余量充足），重复进入免打后端。
+		w.Header().Set("Cache-Control", "private, max-age=20")
+	} else {
+		// 解析未就绪：前端 2s 自动轮询必须每次打到服务端看最新解析进度，绝不能走浏览器缓存。
+		w.Header().Set("Cache-Control", "no-store")
+	}
 	writeJSON(w, http.StatusOK, resp)
 }
 
@@ -192,6 +199,7 @@ func (d *editorBootstrapDeps) handleWebPlayback(w http.ResponseWriter, r *http.R
 	if len(manifestRaw) > 0 {
 		manifestVal = manifestRaw
 	}
+	w.Header().Set("Cache-Control", "private, max-age=10")
 	writeJSON(w, http.StatusOK, map[string]any{"status": statusMap, "manifest": manifestVal})
 }
 

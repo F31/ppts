@@ -9,6 +9,7 @@ import {
   type ClientIdentity
 } from '../api';
 import { describeApiError, settle } from '../apiError';
+import { identityScopeKey, readSessionSnapshot, writeSessionSnapshot } from '../api/readCache';
 import { downloadArtifactById } from '../artifactDownload';
 import { useI18n } from '../i18n';
 import { can } from '../permissions';
@@ -53,9 +54,14 @@ type PendingEntry = {
 export function Home({ identity, role, roleReady }: { identity: ClientIdentity; role?: Role; roleReady: boolean }) {
   const { t, lang } = useI18n();
   const { capabilities } = useSession();
-  const [projects, setProjects] = useState<Project[]>([]);
+  const [initialProjectsSnap] = useState(() =>
+    readSessionSnapshot<Project[]>(`home-projects:${identityScopeKey(identity)}`, 10 * 60 * 1000)
+  );
+  const [projects, setProjects] = useState<Project[]>(() => initialProjectsSnap?.data ?? []);
+  const projectsCountRef = useRef(projects.length);
+  projectsCountRef.current = projects.length;
   const [jobs, setJobs] = useState<Job[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => !initialProjectsSnap);
   const [error, setError] = useState('');
   const [statsError, setStatsError] = useState('');
   const [usageSeconds, setUsageSeconds] = useState<number | null>(null);
@@ -73,7 +79,8 @@ export function Home({ identity, role, roleReady }: { identity: ClientIdentity; 
 
   const load = useCallback(async () => {
     const seq = ++loadSeqRef.current;
-    setLoading(true);
+    // 已有 SWR 快照或卡片展示时后台静默刷新，不把指标数字闪成 '—'。
+    setLoading(projectsCountRef.current === 0);
     setError('');
     setStatsError('');
 
@@ -94,6 +101,7 @@ export function Home({ identity, role, roleReady }: { identity: ClientIdentity; 
       if (seq !== loadSeqRef.current) return;
       setProjects(projectPage.projects);
       setJobs(jobList);
+      writeSessionSnapshot(`home-projects:${identityScopeKey(identity)}`, projectPage.projects);
     } catch (err) {
       if (seq !== loadSeqRef.current) return;
       setError(describeApiError(err, t('home.loadFailed'), t));

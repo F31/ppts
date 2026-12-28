@@ -133,6 +133,9 @@ func TestEditorBootstrapAggregatesSlidesRenderAndAACManifest(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("bootstrap status=%d body=%s", rec.Code, rec.Body.String())
 	}
+	if cc := rec.Header().Get("Cache-Control"); cc != "private, max-age=20" {
+		t.Fatalf("ready bootstrap Cache-Control = %q, want private, max-age=20", cc)
+	}
 	var body struct {
 		Slides []struct {
 			SlideID string `json:"slideId"`
@@ -252,6 +255,9 @@ func TestEditorBootstrapUnparsedReturnsParseStatusWithout404(t *testing.T) {
 	mux.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("unparsed bootstrap must be 200 (no HTTP 404 noise), got %d body=%s", rec.Code, rec.Body.String())
+	}
+	if cc := rec.Header().Get("Cache-Control"); cc != "no-store" {
+		t.Fatalf("unparsed bootstrap Cache-Control = %q, want no-store (polling must not hit browser cache)", cc)
 	}
 	var body struct {
 		Slides      any            `json:"slides"`

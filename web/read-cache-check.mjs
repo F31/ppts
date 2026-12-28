@@ -65,3 +65,32 @@ test('identityScopeKey separates credentials and sessions', () => {
   assert.notEqual(identityScopeKey({ ...base, accessToken: 'a' }), identityScopeKey({ ...base, accessToken: 'b' }));
   assert.notEqual(identityScopeKey({ ...base, cookieSession: true }), identityScopeKey(base));
 });
+
+test('session SWR snapshots roundtrip, respect maxAge, survive bad JSON and clear only swr keys', async () => {
+  const store = new Map();
+  globalThis.sessionStorage = {
+    get length() { return store.size; },
+    key(i) { return [...store.keys()][i] ?? null; },
+    getItem(k) { return store.has(k) ? store.get(k) : null; },
+    setItem(k, v) { store.set(String(k), String(v)); },
+    removeItem(k) { store.delete(k); }
+  };
+  const mod = await import('./src/api/readCache.ts');
+  try {
+    sessionStorage.setItem('ppts.unrelated', 'keep');
+    mod.writeSessionSnapshot('s1', [{ id: 'p1' }]);
+    assert.deepEqual(mod.readSessionSnapshot('s1', 1000).data, [{ id: 'p1' }]);
+
+    sessionStorage.setItem('ppts:read-swr:bad', '{broken');
+    assert.equal(mod.readSessionSnapshot('bad', 1000), null);
+
+    sessionStorage.setItem('ppts:read-swr:expired', JSON.stringify({ at: Date.now() - 5000, data: [1] }));
+    assert.equal(mod.readSessionSnapshot('expired', 1000), null);
+
+    mod.clearSessionSnapshots();
+    assert.equal(store.get('ppts.unrelated'), 'keep');
+    assert.equal(mod.readSessionSnapshot('s1', 10000), null);
+  } finally {
+    delete globalThis.sessionStorage;
+  }
+});

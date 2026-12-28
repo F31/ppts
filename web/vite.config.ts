@@ -55,8 +55,16 @@ export default defineConfig({
   // 开发态（vite dev）由 auth.ts 的 import.meta.env.DEV 自动放行；确有联调需要时用
   // `VITE_ALLOW_DEV_IDENTITY=true npm run build` 显式构建。
   build: {
-    // 主包内置中英双语词典以消除语言包二次往返，brotli 后约 149KB，放宽默认 500KB 原文告警线。
-    chunkSizeWarningLimit: 600
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            // React 运行时独立分包：业务发版时 vendor 哈希不变，老用户跨版本命中 immutable 缓存。
+            { name: 'react-vendor', test: /node_modules[\\/](?:react|react-dom|scheduler)[\\/]/, priority: 20 }
+          ]
+        }
+      }
+    }
   },
   plugins: [
     react(),

@@ -11,6 +11,7 @@ import { getMyProfile, getQuota, getUsage, listProjectsPage, saveMyProfile, chan
 import { describeApiError, settle } from './apiError';
 import { Icon } from './components/Icon';
 import { visibleSettingsMenus } from './navigation';
+import { preloadRouteChunk } from './pagePrefetch';
 
 const CommandPalette = lazy(() => import('./components/CommandPalette').then((m) => ({ default: m.CommandPalette })));
 
@@ -178,7 +179,7 @@ export function AppShell({ children, role, roleReady = true }: { children: React
             { key: 'projects', to: '/projects', labelKey: 'nav.projectsShort', icon: 'folder' as const },
             { key: 'jobs', to: '/jobs', labelKey: 'nav.jobsShort', icon: 'tasks' as const }
           ]).map((item) => (
-            <Link key={item.key} to={item.to} className={`p-nav-item${activeKey === item.key ? ' active' : ''}`} aria-current={activeKey === item.key ? 'page' : undefined}>
+            <Link key={item.key} to={item.to} onMouseEnter={() => preloadRouteChunk(item.key)} onFocus={() => preloadRouteChunk(item.key)} className={`p-nav-item${activeKey === item.key ? ' active' : ''}`} aria-current={activeKey === item.key ? 'page' : undefined}>
               <Icon name={item.icon} size={18} />
               <span>{t(item.labelKey)}</span>
               {item.key === 'jobs' && activeJobCount > 0 && <span className="p-nav-count">{activeJobCount > 99 ? '99+' : activeJobCount}</span>}
