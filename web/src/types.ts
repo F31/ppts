@@ -325,15 +325,6 @@ export type TenantUsage = {
   currency: string;
 };
 
-export type ProjectUsage = {
-  projectId: string;
-  seconds: number;
-  jobCount: number;
-  userAmount: number;
-  supplierCost: number;
-  currency: string;
-};
-
 export type StorageUsage = {
   sourceBytes: number;
   artifactBytes: number;
@@ -363,27 +354,6 @@ export type ArtifactFormat =
   | 'ARTIFACT_FORMAT_SUBTITLE_SRT'
   | 'ARTIFACT_FORMAT_SUBTITLE_VTT'
   | 'ARTIFACT_FORMAT_AUDIO_PPTX';
-
-export const artifactFormatLabel: Record<ArtifactFormat, string> = {
-  ARTIFACT_FORMAT_WEB_PROJECT: 'Web 讲解工程',
-  ARTIFACT_FORMAT_MP4: 'MP4 视频',
-  ARTIFACT_FORMAT_AUDIO_PACK: '音频包',
-  ARTIFACT_FORMAT_SUBTITLE_SRT: 'SRT 字幕',
-  ARTIFACT_FORMAT_SUBTITLE_VTT: 'VTT 字幕',
-  ARTIFACT_FORMAT_AUDIO_PPTX: '配音 PPTX'
-};
-
-export type Artifact = {
-  artifactId: string;
-  projectId: string;
-  snapshotId: number;
-  format: ArtifactFormat;
-  objectKey: string;
-  contentHash: string;
-  sizeBytes: number;
-  createdAtUnix: number;
-  snapshotHash: string;
-};
 
 // ---- 发音词典 ----
 

@@ -156,7 +156,7 @@ export function ProjectEditor({
     new URLSearchParams(window.location.search).get('mode') === 'preview' ? 'preview' : 'edit'
   );
   const [stageZoom, setStageZoom] = useState(100);
-  const [notesOpen, setNotesOpen] = useState(true);
+  const [notesOpen, setNotesOpen] = useState(false);
   const [realScripts, setRealScripts] = useState<Record<string, ScriptRevision>>({});
   // scriptsLoaded：已有讲稿是否已加载完成。用于避免加载窗口内误判"该页没有讲稿"而自动补建。
   const [scriptsLoaded, setScriptsLoaded] = useState(false);

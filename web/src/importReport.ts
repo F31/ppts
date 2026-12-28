@@ -6,13 +6,6 @@
 
 export type ReportSeverity = 'warn' | 'info';
 
-export type ReportFinding = {
-  code: string;
-  severity: ReportSeverity;
-  count: number;
-  pages?: number[];
-};
-
 // 已知条目代码的展示顺序：与后端 BuildImportReport 的追加顺序一致。
 // 未知代码（后端先上线、前端还没跟）排在已知之后，仍要显示——宁可露出代码，也不能悄悄吞掉一条风险。
 const KNOWN_FINDINGS = [

@@ -4,15 +4,6 @@ import type { ScriptRevision, SlideSummary } from '../../types';
 // 只依赖"能按 key 取文案"这一个能力（便于单测直接传入假 t）。
 export type Translate = (key: string, vars?: Record<string, string | number>) => string;
 
-// 一键成片可选的动效风格。与后端 catalog.json 的预设 id 一一对应；
-// 文案写死成字面量是为了让 i18n 门禁能静态核对（动态拼 key 会漏检）。
-export const ONE_CLICK_PRESETS = [
-  { id: 'business-calm', label: 'editor.oneClickPresetCalm' },
-  { id: 'tech-dynamic', label: 'editor.oneClickPresetTech' },
-  { id: 'teaching-clear', label: 'editor.oneClickPresetTeaching' },
-  { id: 'launch-bold', label: 'editor.oneClickPresetLaunch' }
-] as const;
-
 export type SlidesState =
   | { mode: 'loading' }
   // A26：empty 是"这个版本确实没有页面"，failed 是"页面列表没读到"。

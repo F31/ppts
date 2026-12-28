@@ -108,10 +108,6 @@ export function storedAccessToken() {
   return localStorage.getItem(tokenKey) ?? '';
 }
 
-export function clearAccessToken() {
-  localStorage.removeItem(tokenKey);
-}
-
 export function oidcConfigured() {
   return Boolean(
     import.meta.env.VITE_OIDC_AUTHORIZATION_ENDPOINT &&

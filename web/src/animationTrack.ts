@@ -41,10 +41,6 @@ export function explicitStartOf(clip: AnimationClip): number | null {
   return Number.isFinite(ms) ? ms : null;
 }
 
-export function clipEnd(clip: AnimationClip): number {
-  return clip.startMs + clip.durationMs;
-}
-
 /**
  * clampClip 把一条 clip 夹进合法范围。
  *
