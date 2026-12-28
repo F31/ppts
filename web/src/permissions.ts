@@ -45,7 +45,7 @@ export const minRole: Record<Capability, Role> = {
   'script.review': 'ROLE_REVIEWER',
   'narration.read': 'ROLE_EDITOR',
   'narration.generate': 'ROLE_EDITOR',
-  'artifact.list': 'ROLE_EDITOR',
+  'artifact.list': 'ROLE_VIEWER',
   'export.create': 'ROLE_EDITOR',
   'artifact.download': 'ROLE_VIEWER',
   'job.control': 'ROLE_EDITOR',

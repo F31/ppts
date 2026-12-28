@@ -317,6 +317,7 @@ func NewHandler(projects project.ProjectStore, uploads upload.Store, scripts nar
 			},
 		}
 		registerAuthRoutes(mux, authDeps)
+		registerTenantInviteRoutes(mux, authDeps, opt.Members, auth)
 		// 修改密码需已认证，独立于公开注册/登录端点用 auth 中间件挂载。
 		mux.Handle("POST /auth/change-password", auth(http.HandlerFunc(authDeps.handleChangePassword)))
 	}

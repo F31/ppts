@@ -176,7 +176,9 @@ func publicProjectArtifacts(w http.ResponseWriter, r *http.Request, artifacts ar
 		writeConnectError(w, err)
 		return
 	}
-	if err := requireRole(r.Context(), members, membership.RoleEditor); err != nil {
+	// 列表只返回元数据，下载本身另有 CreateDownload + 项目 ACL；viewer 也应能查看并下载项目内成品，
+	// 否则非 owner 的导出成品没有固定取件入口（跨项目 /library 仅 owner 可见）。
+	if err := requireRole(r.Context(), members, membership.RoleViewer); err != nil {
 		writeConnectError(w, err)
 		return
 	}
@@ -186,7 +188,7 @@ func publicProjectArtifacts(w http.ResponseWriter, r *http.Request, artifacts ar
 	pid := r.PathValue("pid")
 	list, err := artifacts.ListByProject(r.Context(), principal.TenantID, pid)
 	if err != nil {
-		writeConnectError(w, connect.NewError(connect.CodeInternal, err))
+		writeConnectError(w, connect.NewError(connect.CodeInternal, errors.New("failed to list project artifacts")))
 		return
 	}
 	out := make([]map[string]any, 0, len(list))
@@ -200,6 +202,7 @@ func publicProjectArtifacts(w http.ResponseWriter, r *http.Request, artifacts ar
 			"durationMs":   a.DurationMS,
 			"createdAt":    a.CreatedAt.Format(time.RFC3339),
 			"downloadable": a.ObjectKey != "",
+			"previewable":  a.TimelineKey != "",
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"artifacts": out})

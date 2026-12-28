@@ -7,6 +7,7 @@ import { roleKey, type Role } from './types';
 import { can, type Capability } from './permissions';
 import { useDialogA11y } from './a11y';
 import { CommandPalette } from './components/CommandPalette';
+import { GlobalTaskIndicator } from './components/GlobalTaskIndicator';
 import { changePassword, getMyProfile, saveMyProfile, type MyProfile } from './api';
 import { describeApiError } from './apiError';
 import { Icon, type IconName } from './components/Icon';
@@ -34,7 +35,6 @@ export type SettingsNavItem = {
 
 export const settingsMenus: SettingsNavItem[] = [
   { key: 'models', to: '/settings/models', labelKey: 'nav.settingsModels', icon: 'sliders', need: 'gateway.manage' },
-  { key: 'voice-clones', to: '/settings/voice-clones', labelKey: 'nav.settingsVoiceClones', icon: 'mic', need: 'project.read' },
   { key: 'messages', to: '/settings/messages', labelKey: 'nav.settingsMessages', icon: 'mail', need: 'message.manage' },
   { key: 'members', to: '/settings/members', labelKey: 'nav.settingsMembers', icon: 'users', need: 'member.manage', hideForPersonal: true },
   { key: 'dictionary', to: '/settings/dictionary', labelKey: 'nav.settingsDictionary', icon: 'book', need: 'project.read' },
@@ -46,7 +46,7 @@ export const settingsMenus: SettingsNavItem[] = [
 ];
 
 const settingsGroups: { key: string; labelKey: string; keys: string[] }[] = [
-  { key: 'service', labelKey: 'nav.settingsGroupService', keys: ['models', 'voice-clones', 'messages'] },
+  { key: 'service', labelKey: 'nav.settingsGroupService', keys: ['models', 'messages'] },
   { key: 'workspace', labelKey: 'nav.settingsGroupWorkspace', keys: ['members', 'dictionary', 'context-rules', 'tags'] },
   { key: 'governance', labelKey: 'nav.settingsGroupGovernance', keys: ['usage', 'audit', 'public'] }
 ];
@@ -64,7 +64,7 @@ function activeKey(parts: string[]): string {
 
 export function AppShell({ children, role, roleReady = true }: { children: React.ReactNode; role?: Role; roleReady?: boolean }) {
   const route = useRoute();
-  const { identity, logout, local } = useSession();
+  const { identity, logout, local, features } = useSession();
   const { t, lang, toggle } = useI18n();
   const { theme, toggle: toggleTheme } = useTheme();
   const [userMenuOpen, setUserMenuOpen] = useState(false);
@@ -162,7 +162,7 @@ export function AppShell({ children, role, roleReady = true }: { children: React
   // B4-M1：只渲染当前角色确实可用的设置项（菜单与后端一致，A22）。
   // 角色解析中先按"零权限"处理，避免向 Viewer 闪现管理菜单。
   const visibleSettings = settingsMenus.filter(
-    (item) => roleReady && can(role, item.need) && !(item.hideForPersonal && personalTenant)
+    (item) => roleReady && can(role, item.need) && !(item.hideForPersonal && personalTenant) && !(item.key === 'public' && features?.public_area === false)
   );
   // B5-M2：侧栏主导航同样按 need 过滤（library 仅 owner 可见），保持「菜单与后端一致」（A22）。
   // 第二批：operatorOnly 项仅对 operator 渲染。
@@ -235,6 +235,7 @@ export function AppShell({ children, role, roleReady = true }: { children: React
                 <span>{t(primaryNav.find((item) => item.key === active)?.labelKey ?? 'shell.console')}</span>
               </div>
               <div className="topbar-actions">
+                <GlobalTaskIndicator />
                 <button
                   type="button"
                   className="palette-trigger"

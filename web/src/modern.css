@@ -150,7 +150,7 @@ select { padding: 8px 30px 8px 11px; }
 .nav-sub:hover { background: var(--bg-item); color: var(--text-strong); }
 .nav-sub.selected { background: var(--accent-soft); color: var(--accent-text); font-weight: 620; }
 
-.console-main { grid-template-rows: 58px minmax(0, 1fr); background: var(--bg-shell); min-width: 0; }
+.console-main { grid-template-rows: 58px minmax(0, 1fr); grid-template-columns: minmax(0, 1fr); background: var(--bg-shell); min-width: 0; }
 .console-topbar { padding: 0 28px; background: var(--bg-topbar); border-bottom: 1px solid var(--border); backdrop-filter: blur(12px); }
 .breadcrumb { gap: 8px; font-size: 12.5px; color: var(--text-muted); }
 .breadcrumb .eyebrow { margin: 0; font-size: 11px; letter-spacing: .08em; }
@@ -572,6 +572,8 @@ select { padding: 8px 30px 8px 11px; }
 }
 
 @media (max-width: 767px) {
+  .console-main { grid-template-rows: auto minmax(0, 1fr); }
+  .console-topbar { min-width: 0; }
   .stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .stat-card:nth-child(odd) { border-left: 0; padding-left: 2px; }
   .todo-item { grid-template-columns: 1fr; gap: 6px; }
@@ -959,3 +961,53 @@ button:focus-visible, a:focus-visible, select:focus-visible, input:focus-visible
 .clone-inline-top .mg-back-btn { margin-top: 4px; }
 .msg-test-box .mg-test-card { margin: 0; }
 .voice-manage-link { margin-top: 5px; padding: 0; border: 0; background: transparent; color: var(--accent-text); font-size: 11px; cursor: pointer; text-align: left; }
+
+
+/* 顶栏全局任务角标 */
+.task-indicator { position: relative; }
+.task-indicator-trigger { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; padding: 0 !important; border-radius: 10px !important; }
+.task-indicator-menu { max-width: calc(100vw - 24px); }
+.task-indicator-badge { position: absolute; top: -4px; right: -5px; min-width: 17px; height: 17px; padding: 0 4px; border-radius: 999px; background: var(--accent); color: #fff; font-size: 10px; font-weight: 700; line-height: 17px; text-align: center; box-shadow: 0 0 0 2px var(--bg-surface); }
+.task-indicator-menu { position: absolute; right: 0; top: calc(100% + 10px); width: 324px; padding: 12px; border-radius: 16px; background: var(--bg-surface); color: var(--text-body); border: 1px solid var(--border); box-shadow: var(--shadow-modal); z-index: 70; }
+.task-indicator-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; color: var(--text-strong); }
+.task-indicator-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.task-indicator-list a { display: block; padding: 8px 10px; border-radius: 10px; background: var(--bg-surface-2); text-decoration: none; color: inherit; }
+.task-indicator-list a:hover { border-color: var(--accent); }
+.task-indicator-row-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; }
+.task-indicator-progress { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
+.task-indicator-progress .one-draft-progress-bar { flex: 1; }
+.task-indicator-foot { margin-top: 10px; text-align: right; }
+.task-indicator-empty { padding: 12px 4px; }
+
+/* 项目协作抽屉 */
+.collab-drawer { width: min(580px, 96vw); overflow-y: auto; }
+.collab-section { margin-bottom: 22px; }
+.collab-section h3 { font-size: 15px; margin: 0 0 10px; color: var(--text-strong); }
+.collab-invite-box, .collab-share-form { padding: 12px; border-radius: 12px; background: var(--bg-surface-2); border: 1px solid var(--border); margin-bottom: 12px; }
+.collab-invite-row { display: flex; gap: 8px; align-items: stretch; }
+.collab-invite-row select { width: auto; flex: 0 0 auto; }
+.collab-autocomplete { position: relative; flex: 1; min-width: 0; }
+.collab-autocomplete input { width: 100%; }
+.collab-suggestions { position: absolute; left: 0; right: 0; top: calc(100% + 4px); margin: 0; padding: 4px; list-style: none; background: var(--bg-surface); border: 1px solid var(--border); border-radius: 10px; box-shadow: var(--shadow-modal); z-index: 30; max-height: 230px; overflow-y: auto; }
+.collab-suggestions button { width: 100%; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 7px 10px; border: 0; background: transparent; text-align: left; cursor: pointer; border-radius: 7px; }
+.collab-suggestions button:hover { background: var(--bg-surface-2); }
+.collab-suggestions small { color: var(--text-muted, var(--text-body)); }
+.collab-external-hint { margin-top: 10px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--text-body); }
+.collab-row, .collab-link-item { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.collab-share-create-row { display: flex; gap: 8px; margin-top: 8px; }
+.collab-share-create-row input { flex: 1; }
+.is-revoked { opacity: .65; }
+
+/* 邀请落地页与成员邀请 */
+.invite-title { margin: 6px 0 12px; font-size: 20px; color: var(--text-strong); }
+.invite-summary { display: grid; grid-template-columns: 1fr auto; gap: 12px; padding: 12px 14px; border-radius: 12px; background: var(--bg-surface-2); margin-bottom: 10px; }
+.invite-summary div { display: flex; flex-direction: column; gap: 3px; }
+.invite-link-card { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; border-color: var(--accent); }
+.invite-link-main { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.invite-url-code { padding: 6px 10px; border-radius: 8px; background: var(--bg-surface-2); font-size: 12px; word-break: break-all; }
+.invite-status-pending { color: var(--accent); }
+.invite-status-expired, .invite-status-revoked { opacity: .65; }
+
+/* 重试与权限刷新轻提示 */
+.runtime-notice-stack { position: fixed; right: 20px; bottom: 20px; display: flex; flex-direction: column; gap: 8px; z-index: 210; }
+.runtime-notice { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-radius: 12px; background: var(--bg-surface); color: var(--text-strong); border: 1px solid var(--border); box-shadow: var(--shadow-modal); font-size: 13px; }

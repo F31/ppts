@@ -11,4 +11,5 @@ export type GatewayFormState = {
   voice: string;
   options: GatewayOptions;
   isDefault: boolean;
+  enabled: boolean;
 };

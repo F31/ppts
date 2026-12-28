@@ -16,6 +16,7 @@ import {
 } from '../api';
 import { describeApiError, isUnimplemented, settle, type Translator } from '../apiError';
 import { useI18n } from '../i18n';
+import { useSession } from '../session';
 import { can } from '../permissions';
 import { Link } from '../router';
 import { LoadFailure } from '../components/LoadFailure';
@@ -103,6 +104,7 @@ function probeFailureMessages(failures: unknown[], t: Translator): string[] {
 
 export function Home({ identity, role, roleReady }: { identity: ClientIdentity; role?: Role; roleReady: boolean }) {
   const { t } = useI18n();
+  const { features } = useSession();
   const [projects, setProjects] = useState<Project[]>([]);
   // projectsTruncated：项目列表还有下一页 → 本页长度不是总数（D0-3 / A04）。
   const [projectsTruncated, setProjectsTruncated] = useState(false);
@@ -137,7 +139,7 @@ export function Home({ identity, role, roleReady }: { identity: ClientIdentity; 
   // 正是 A22/A26 要消除的假能力闪现。基础数据（项目/任务）只要求已认证，不等角色。
   const canNarration = roleReady && can(role, 'narration.read');
   const canArtifacts = roleReady && can(role, 'artifact.list');
-  const canQueue = roleReady && can(role, 'public.manage');
+  const canQueue = roleReady && can(role, 'public.manage') && features?.public_area !== false;
   const canJobControl = roleReady && can(role, 'job.control');
   const canCreateProject = roleReady && can(role, 'project.create');
 

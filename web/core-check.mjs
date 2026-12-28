@@ -142,6 +142,63 @@ test('POST 遇 503 不重试（含副作用的方法重试会重复写）', asyn
   }
 });
 
+test('503 feature_disabled 属于稳定能力声明，不做无意义重试', async () => {
+  const rec = installFetch([() => new Response(JSON.stringify({ code: 'feature_disabled', message: 'disabled' }), { status: 503, headers: { 'Content-Type': 'application/json' } })]);
+  try {
+    await assert.rejects(requestJSON({ method: 'GET', url: '/disabled-feature', maxAttempts: 3 }), (err) => err.code === 'feature_disabled');
+    assert.equal(rec.calls.length, 1);
+  } finally { rec.restore(); }
+});
+
+test('带 Idempotency-Key 的 POST 在 503 后可安全重试，且每次携带同一 key 与 body', async () => {
+  const rec = installFetch([statusResp(503), statusResp(503), okJSON({ created: true })]);
+  try {
+    const data = await requestJSON({
+      method: 'POST',
+      url: '/create-idem',
+      headers: { 'Idempotency-Key': 'idem-fixed-123' },
+      body: { a: 1 }
+    });
+    assert.deepEqual(data, { created: true });
+    assert.equal(rec.calls.length, 3, '首次 + 两次重试共 3 次');
+    for (const c of rec.calls) {
+      assert.equal(c.init.headers['Idempotency-Key'], 'idem-fixed-123');
+      assert.deepEqual(JSON.parse(c.init.body), { a: 1 });
+    }
+  } finally {
+    rec.restore();
+  }
+});
+
+test('shouldRetryNext 仅在显式 allowPostRetry 时放行 POST', () => {
+  assert.equal(shouldRetryNext({ method: 'POST', attempt: 1, allowPostRetry: true }), true);
+  assert.equal(shouldRetryNext({ method: 'POST', attempt: 1, allowPostRetry: false }), false);
+});
+
+test('Retry-After 响应头优先于本地退避，并触发重试等待通知', async () => {
+  const delays = [];
+  core.setRetryStatusListener((info) => { delays.push(info); });
+  const rec = installFetch([
+    (init) => new Response(JSON.stringify({ code: 'rate_limited', message: 'busy' }), {
+      status: 429,
+      headers: { 'Content-Type': 'application/json', 'Retry-After': '1' }
+    }),
+    okJSON({ ok: true })
+  ]);
+  try {
+    const data = await requestJSON({ method: 'GET', url: '/limited', maxAttempts: 2 });
+    assert.deepEqual(data, { ok: true });
+    assert.equal(rec.calls.length, 2);
+    const notices = delays.filter(Boolean);
+    assert.ok(notices.length >= 1, '重试等待前应发出通知');
+    assert.equal(notices[0].delayMs, 1000, 'Retry-After: 1 应对应 1000ms 等待');
+    assert.equal(delays[delays.length - 1], null, '等待结束后必须清除通知');
+  } finally {
+    core.setRetryStatusListener(null);
+    rec.restore();
+  }
+});
+
 test('网络层失败（Failed to fetch）对 GET 重试', async () => {
   const calls = [];
   const prev = globalThis.fetch;

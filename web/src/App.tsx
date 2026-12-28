@@ -4,6 +4,8 @@ import { AppShell } from './AppShell';
 import { clearAllIdentity, completeOIDCCallback, storedAccessToken, storedDevIdentity, storedLocalIdentity, saveLocalIdentity, saveDevIdentity, storedIdentity, saveIdentity } from './auth';
 import { navigate, useRoute } from './router';
 import { setSessionExpiredHandler } from './core';
+import { GlobalRuntimeNotices } from './components/GlobalRuntimeNotices';
+import { NavigationGuardDialog } from './components/NavigationGuardDialog';
 import { Home } from './pages/Home';
 import { Login } from './pages/Login';
 import { AccountRecovery } from './pages/AccountRecovery';
@@ -29,13 +31,13 @@ const SettingsContextRules = lazy(() => import('./pages/SettingsContextRules').t
 const SettingsMembers = lazy(() => import('./pages/SettingsMembers').then((m) => ({ default: m.SettingsMembers })));
 const SettingsTags = lazy(() => import('./pages/SettingsTags').then((m) => ({ default: m.SettingsTags })));
 const SettingsModels = lazy(() => import('./pages/SettingsModels').then((m) => ({ default: m.SettingsModels })));
-const SettingsVoiceClones = lazy(() => import('./pages/SettingsVoiceClones').then((m) => ({ default: m.SettingsVoiceClones })));
 const SettingsMessages = lazy(() => import('./pages/SettingsMessages').then((m) => ({ default: m.SettingsMessages })));
 const SettingsUsage = lazy(() => import('./pages/SettingsUsage').then((m) => ({ default: m.SettingsUsage })));
 const Explore = lazy(() => import('./pages/Explore').then((m) => ({ default: m.Explore })));
 const Watch = lazy(() => import('./pages/Watch').then((m) => ({ default: m.Watch })));
 const SharedWatch = lazy(() => import('./pages/SharedWatch').then((m) => ({ default: m.SharedWatch })));
 const PublicAdmin = lazy(() => import('./pages/PublicAdmin').then((m) => ({ default: m.PublicAdmin })));
+const AcceptInvite = lazy(() => import('./pages/AcceptInvite').then((m) => ({ default: m.AcceptInvite })));
 
 function AppContent() {
   const route = useRoute();
@@ -147,46 +149,40 @@ function AppContent() {
   }, []);
 
   // 会话恢复后从服务端核实权威角色、operator、能力与 limits（而非只信 localStorage 自报字段）。
-  // 同时拉取一次 maxUploadBytes 等限制供导入/导出组件使用。
+  const refreshSessionProfile = useCallback(async () => {
+    const info = await getAuthSession();
+    setSessionProfile({
+      role: info.role,
+      capabilities: info.capabilities,
+      limits: {
+        maxUploadBytes: info.limits?.max_upload_bytes || 100 * 1024 * 1024,
+        maxParsePages: info.limits?.max_parse_pages || 100,
+        supportedFormats: info.limits?.supported_formats || []
+      },
+      features: info.features
+    });
+    setIdentity((prev) => prev ? {
+      ...prev,
+      tenantId: info.tenant_id || prev.tenantId,
+      userId: info.user_id || prev.userId,
+      tenantName: info.tenant_name || prev.tenantName,
+      tenantType: info.tenant_type || prev.tenantType,
+      account: info.account || prev.account,
+      emailVerified: info.email_verified,
+      operator: info.operator
+    } : prev);
+  }, []);
+
   useEffect(() => {
     if (!identity) {
       setSessionProfile(null);
       return;
     }
-    let cancelled = false;
-    getAuthSession()
-      .then((info) => {
-        if (cancelled) return;
-        setSessionProfile({
-          role: info.role,
-          capabilities: info.capabilities,
-          limits: {
-            maxUploadBytes: info.limits?.max_upload_bytes || 100 * 1024 * 1024,
-            maxParsePages: info.limits?.max_parse_pages || 100,
-            supportedFormats: info.limits?.supported_formats || []
-          },
-          features: info.features
-        });
-        setIdentity((prev) => prev ? {
-          ...prev,
-          tenantId: info.tenant_id || prev.tenantId,
-          userId: info.user_id || prev.userId,
-          tenantName: info.tenant_name || prev.tenantName,
-          tenantType: info.tenant_type || prev.tenantType,
-          account: info.account || prev.account,
-          emailVerified: info.email_verified,
-          operator: info.operator
-        } : prev);
-      })
-      .catch(() => {
-        // /auth/session 未提供或网络失败：保留原有 listMembers 角色回退链路。
-      });
-    return () => {
-      cancelled = true;
-    };
+    // /auth/session 未提供或网络失败：保留原有 listMembers 角色回退链路。
+    refreshSessionProfile().catch(() => undefined);
     // 只随身份主键变化拉取，避免因 operator 等字段回填导致 identity 引用变化而循环。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [identity?.tenantId, identity?.userId, identity?.accessToken, Boolean(localIdentity)]);
+  }, [identity?.tenantId, identity?.userId, identity?.accessToken, Boolean(localIdentity), refreshSessionProfile]);
 
   const loginDev = useCallback((next: ClientIdentity) => {
     saveDevIdentity({ tenantId: next.tenantId, userId: next.userId });
@@ -239,9 +235,10 @@ function AppContent() {
     () => ({
       identity, local: Boolean(localIdentity), loginDev, loginLocal, loginOIDC, loginEmail, logout,
       serverRole: sessionProfile?.role, capabilities: sessionProfile?.capabilities,
-      limits: sessionProfile?.limits, features: sessionProfile?.features
+      limits: sessionProfile?.limits, features: sessionProfile?.features,
+      refreshSession: refreshSessionProfile
     }),
-    [identity, localIdentity, loginDev, loginLocal, loginOIDC, loginEmail, logout, sessionProfile]
+    [identity, localIdentity, loginDev, loginLocal, loginOIDC, loginEmail, logout, sessionProfile, refreshSessionProfile]
   );
 
   // 未完成 OIDC 回调 / 本地模式探测判定前不闪登录页（深链接登录 A05）。
@@ -271,6 +268,15 @@ function AppContent() {
     return (
       <SessionContext.Provider value={session}>
         <AccountRecovery mode="reset" token={route.query.get('token') ?? ''} />
+      </SessionContext.Provider>
+    );
+  }
+  if (route.parts[0] === 'invite' && route.parts[1]) {
+    return (
+      <SessionContext.Provider value={session}>
+        <Suspense fallback={<div className="splash-screen">{t('common.loading')}</div>}>
+          <AcceptInvite token={route.parts[1]} />
+        </Suspense>
       </SessionContext.Provider>
     );
   }
@@ -381,8 +387,7 @@ function AuthenticatedApp({ identity, parts, query }: { identity: ClientIdentity
             />
           );
         }
-        // 成品列表端点要求 EDITOR（artifact.go:27），整页按 artifact.list 门控。
-        // 项目级成品详情页（ProjectArtifacts）已移除，统一收敛到跨项目成品库（/library）。
+        // 项目级成品抽屉供项目成员在编辑器内取件；跨项目成品库（/library）仍为 owner 专属。
         if (projectId && parts[2] === 'editor' || (projectId && !parts[2])) {
           return <ProjectEditor identity={identity} projectId={projectId} draftRequested={query.get('draft') === '1'} openExport={query.get('export') === '1'} revisionNo={query.get('rev') ? Number(query.get('rev')) : undefined} role={role} roleReady={roleReady} />;
         }
@@ -405,7 +410,7 @@ function AuthenticatedApp({ identity, parts, query }: { identity: ClientIdentity
           // 词典：仅要求已认证（pronunciation.go:23-26），不做角色门控。
           // 我的音色（声音克隆）：任何可编辑成员均可使用，不做额外角色门控（与后端 requireRole Editor 对齐）。
           case 'voice-clones':
-            return <SettingsVoiceClones identity={identity} />;
+            return <RedirectTo to="/settings/models?tab=voice" />;
           case 'dictionary':
             return <SettingsDictionary identity={identity} />;
           // 上下文替换规则（M5 数据驱动）：仅要求已认证（contextrule.go），不做角色门控。
@@ -427,14 +432,15 @@ function AuthenticatedApp({ identity, parts, query }: { identity: ClientIdentity
           case 'messages':
             return guard('message.manage', <SettingsMessages identity={identity} />);
           // 模型服务：读写与测试均要求 ADMIN（gateway.go:85）。
+          case 'models':
+            return guard('gateway.manage', <SettingsModels identity={identity} />);
           default:
-            return guard('gateway.manage', <SettingsModels identity={identity} />);        }
+            return <RedirectTo to="/settings/models" />;
+        }
       case 'home':
+        return <Home identity={identity} role={role} roleReady={roleReady} />;
       default:
-        if (section === 'home') return <Home identity={identity} role={role} roleReady={roleReady} />;
-        // 未知路由回首页。
-        navigate('/home');
-        return null;
+        return <RedirectTo to="/home" />;
     }
   })();
 
@@ -443,6 +449,7 @@ function AuthenticatedApp({ identity, parts, query }: { identity: ClientIdentity
   }
   return (
     <AppShell role={role} roleReady={roleReady}>
+      <GlobalRuntimeNotices />
       {/* A26：角色未解析成功时明确告知，并提供重试；不静默放宽权限判定。 */}
       {roleError && (
         <div className="load-failure" role="alert">
@@ -490,5 +497,17 @@ function PublicApp({ parts }: { parts: string[] }) {
 }
 
 export function App() {
-  return <AppContent />;
+  return (
+    <>
+      <NavigationGuardDialog />
+      <AppContent />
+    </>
+  );
+}
+
+function RedirectTo({ to }: { to: string }) {
+  useEffect(() => {
+    navigate(to);
+  }, [to]);
+  return null;
 }

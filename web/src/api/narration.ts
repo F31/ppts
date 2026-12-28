@@ -85,6 +85,8 @@ export type ProjectArtifact = {
   durationMs: number;
   createdAt: string;
   downloadable: boolean;
+  // previewable：是否绑定可播放时间轴清单（历史行可能为 false，MP4 仍可直接播放）。
+  previewable?: boolean;
 };
 
 // getProjectArtifacts 读取项目下全部产物（B3-M1 原生端点，前端按 snapshotHash 分组展示与下载）。

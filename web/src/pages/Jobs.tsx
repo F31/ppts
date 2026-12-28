@@ -21,6 +21,8 @@ import { describeApiError, settle } from '../apiError';
 import { useI18n } from '../i18n';
 import { Link, navigate, useRoute } from '../router';
 import { LoadFailure } from '../components/LoadFailure';
+import { ArtifactPreviewModal } from '../components/ArtifactPreviewModal';
+import { downloadArtifactById } from '../artifactDownload';
 import { jobKindKey, jobScopeKindKey, jobStateKey, jobStepStateKey, jobStepTypeKey, type Job, type JobState, type Project } from '../types';
 import { formatNarrationPageFailure } from '../narrationFailure';
 import { affectedPageText, stepSubjectHeading } from '../jobStepLabel';
@@ -430,6 +432,8 @@ export function Jobs({ identity }: { identity: ClientIdentity }) {
 
       {selectedJob ? (
         <JobDetailPanel
+          key={selectedJob.jobId}
+          identity={identity}
           job={selectedJob}
           detail={detail}
           loading={detailLoading}
@@ -618,6 +622,7 @@ function jobsEmptyText(t: (key: string) => string, phaseFilter: string): string 
 
 // JobDetailPanel 渲染单个任务详情（B4-M6a 扩充：范围/受影响页/输入版本/traceId/执行步骤）。
 function JobDetailPanel({
+  identity,
   job,
   detail,
   loading,
@@ -634,6 +639,7 @@ function JobDetailPanel({
   projectRevision,
   projectIsCurrent
 }: {
+  identity: ClientIdentity;
   job: Job;
   detail: JobDetail | null;
   loading: boolean;
@@ -651,7 +657,18 @@ function JobDetailPanel({
   projectIsCurrent: boolean;
 }) {
   const { t } = useI18n();
+  const [downloadingArtifact, setDownloadingArtifact] = useState(false);
+  const [artifactPreviewOpen, setArtifactPreviewOpen] = useState(false);
+  const [artifactActionError, setArtifactActionError] = useState('');
   const pages = scope?.affectedPages ?? [];
+  const exportFormat = (() => {
+    try {
+      const parsed = JSON.parse(job.inputSnapshot || '{}') as { format?: string };
+      return parsed.format || 'mp4';
+    } catch {
+      return 'mp4';
+    }
+  })();
   const truncated = !!scope && scope.pageCount > pages.length;
   return (
     <section className="panel job-detail">
@@ -661,6 +678,28 @@ function JobDetailPanel({
           <h2>{(jobKindKey[job.kind] ? t(jobKindKey[job.kind]) : job.kind) + ' · ' + job.jobId}</h2>
         </div>
         <div className="row-actions">
+          {detail?.artifactId && (
+            <>
+              <button
+                type="button"
+                className="button-primary"
+                data-action="job-download-artifact"
+                disabled={downloadingArtifact}
+                onClick={() => {
+                  setDownloadingArtifact(true);
+                  setArtifactActionError('');
+                  void downloadArtifactById(identity, detail.artifactId!, exportFormat)
+                    .catch((err) => setArtifactActionError(describeApiError(err, t('library.downloadFailed'), t)))
+                    .finally(() => setDownloadingArtifact(false));
+                }}
+              >
+                {downloadingArtifact ? t('common.loading') : t('artifacts.download')}
+              </button>
+              <button type="button" className="button-ghost" data-action="job-preview-artifact" onClick={() => setArtifactPreviewOpen(true)}>
+                {t('library.preview')}
+              </button>
+            </>
+          )}
           <Link to={`/projects/${job.projectId}/editor`} className="button-ghost">
             {t('jobs.backToProject')}
           </Link>
@@ -680,6 +719,7 @@ function JobDetailPanel({
       {loadError && (
         <LoadFailure error={loadError} onRetry={onRetryLoad} retryLabel={t('common.retry')} />
       )}
+      {artifactActionError && <p className="form-error" role="alert">{artifactActionError}</p>}
 
       <dl className="detail-grid">
         <div>
@@ -818,6 +858,14 @@ function JobDetailPanel({
           </div>
         )}
       </section>
+      {artifactPreviewOpen && detail?.artifactId && (
+        <ArtifactPreviewModal
+          identity={identity}
+          artifactId={detail.artifactId}
+          format={exportFormat}
+          onClose={() => setArtifactPreviewOpen(false)}
+        />
+      )}
     </section>
   );
 }

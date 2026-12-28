@@ -1,5 +1,10 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { usePolling } from '../hooks/usePolling';
+import { downloadArtifactById } from '../artifactDownload';
+import { ArtifactPreviewModal } from '../components/ArtifactPreviewModal';
+import { ProjectArtifactsDrawer } from './projectEditor/ProjectArtifactsDrawer';
+import { ProjectCollaborationPanel } from '../components/ProjectCollaborationPanel';
+import { useExportCompletion } from './projectEditor/useExportCompletion';
 import {
   ConnectError,
   animationSpecsOf,
@@ -66,7 +71,7 @@ import { useI18n } from '../i18n';
 import { useTheme } from '../ThemeContext';
 import { Icon } from '../components/Icon';
 import { readDraftOffset } from '../syncOffset';
-import { Link, navigate } from '../router';
+import { Link, navigate, setNavigationGuard } from '../router';
 import type { PlaybackManifest, Role, ScriptMode, ScriptRevision, ScriptSegment } from '../types';
 import { hiddenCount, isHiddenPage, scopeSlideIds } from '../slideVisibility';
 import { formatNarrationPageFailure, narrationPageNumber, parseNarrationPageFailure } from '../narrationFailure';
@@ -270,6 +275,7 @@ export function ProjectEditor({
   const oneClickLockRef = useRef(false);
   const [oneClickPhase, setOneClickPhase] = useState('');
   const [oneClickError, setOneClickError] = useState('');
+  const [oneClickRetrySteps, setOneClickRetrySteps] = useState<{ script: boolean; voice: boolean; animation: boolean; export: boolean } | null>(null);
   const [oneClickDone, setOneClickDone] = useState<{
     script: number;
     applied: number;
@@ -614,6 +620,10 @@ export function ProjectEditor({
 
   // 活跃生成任务轮询与配音结束回调收敛到领域 hook。
   const { activeGenJobs, refreshNow: refreshActiveGenJobs } = useEditorGenerationJobs(requestIdentity, projectId, refreshNarrationManifest);
+  const { exportJobs, trackExport, dismissExport } = useExportCompletion(requestIdentity);
+  const [projectArtifactsOpen, setProjectArtifactsOpen] = useState(false);
+  const [collabOpen, setCollabOpen] = useState(false);
+  const [exportPreview, setExportPreview] = useState<{ artifactId: string; format: string } | null>(null);
 
   // 语言与源版本请求头由下方 requestIdentity 显式携带（卸载编辑器即失效，不污染其他页面）。
 
@@ -739,6 +749,7 @@ export function ProjectEditor({
 
   // B2 M2 ⑧：存在未保存稿时，离开页面前提示。
   useEffect(() => {
+    setNavigationGuard(() => (unsaved || scriptEditorRef.current?.isDirty()) ? t('editor.unsavedLeaveConfirm') : null);
     const onBeforeUnload = (event: BeforeUnloadEvent) => {
       // isDirty() 还覆盖"已切走的页仍有未落库草案"（R-13）：父级的 unsaved 只反映当前显示页的状态。
       if (unsaved || scriptEditorRef.current?.isDirty()) {
@@ -747,8 +758,11 @@ export function ProjectEditor({
       }
     };
     window.addEventListener('beforeunload', onBeforeUnload);
-    return () => window.removeEventListener('beforeunload', onBeforeUnload);
-  }, [unsaved]);
+    return () => {
+      setNavigationGuard(null);
+      window.removeEventListener('beforeunload', onBeforeUnload);
+    };
+  }, [unsaved, t]);
 
   const isReady = slidesState.mode === 'real';
   const activeSlide = isReady ? slidesState.slides.find((slide) => slide.slideId === activeSlideID) : undefined;
@@ -1643,14 +1657,15 @@ export function ProjectEditor({
     throw new Error(t('editor.oneClickTimeout'));
   };
 
-  const runOneClick = async () => {
+  const runOneClick = async (retrySteps?: { script: boolean; voice: boolean; animation: boolean; export: boolean }) => {
     if (oneClickLockRef.current || !isReady || slidesState.mode !== 'real') return;
-    if (!(oneClickSteps.script || oneClickSteps.voice || oneClickSteps.animation || oneClickSteps.export)) return;
+    // 补跑模式只跑上次未完成的步骤，且强制只补空讲稿（不覆盖已写好的页）。
+    const steps = retrySteps ? { ...retrySteps } : { ...oneClickSteps };
+    if (!(steps.script || steps.voice || steps.animation || steps.export)) return;
     oneClickLockRef.current = true;
     setOneClickError('');
     setOneClickDone(null);
-    // 关窗之后用户还能改表单，所以这一轮用点击当时的值，不读之后的 state。
-    const steps = { ...oneClickSteps };
+    setOneClickRetrySteps(null);
     const preset = oneClickPreset;
     const filmForm = oneClickFilmForm;
     const directBeats = oneClickDirectBeats;
@@ -1660,7 +1675,8 @@ export function ProjectEditor({
     const style = oneDraftStyle;
     const audience = oneDraftAudience;
     const length = oneDraftLength;
-    const overwrite = oneDraftOverwrite === 'overwrite_all';
+    const overwrite = retrySteps ? false : oneDraftOverwrite === 'overwrite_all';
+    const completed = { script: !steps.script, voice: !steps.voice, animation: !steps.animation };
     const voice = voiceId;
     const rate = ratePercent;
     const model = voiceModelName;
@@ -1750,6 +1766,7 @@ export function ProjectEditor({
         } else {
           scriptCount = reusePlan.reuse.length;
         }
+        completed.script = true;
       }
       if (steps.voice) {
         setOneClickPhase('voice');
@@ -1761,6 +1778,7 @@ export function ProjectEditor({
         if (voiceError) throw new Error(formatNarrationPageFailure(voiceError, slides, t));
         const status = await getRevisionNarration(requestIdentity, projectId, revisionNo);
         if (!status.ready) throw new Error(t('editor.narrationFailed'));
+        completed.voice = true;
       }
       if (steps.animation) {
         setOneClickPhase('animation');
@@ -1772,6 +1790,7 @@ export function ProjectEditor({
         applied = result.applied;
         skipped = result.skipped;
         reasons = summarizeApplyAllReasons(result, t);
+        completed.animation = true;
       }
       if (steps.export) {
         setOneClickPhase('export');
@@ -1803,6 +1822,7 @@ export function ProjectEditor({
             idempotencyKey: `oneclick-export-${projectId}-${Date.now()}`
           });
           exportJobId = result.jobId;
+          trackExport(result.jobId, 'mp4');
           if (result.animationDropped) {
             exportDropped = animationDroppedText(result.animationDropped, result.jobId, t);
           }
@@ -1821,6 +1841,12 @@ export function ProjectEditor({
         exportDropped: exportDropped || undefined
       });
     } catch (err) {
+      setOneClickRetrySteps({
+        script: steps.script && !completed.script,
+        voice: steps.voice && !completed.voice,
+        animation: steps.animation && !completed.animation,
+        export: steps.export
+      });
       setOneClickError(err instanceof Error ? err.message : String(err));
     } finally {
       oneClickLockRef.current = false;
@@ -1873,6 +1899,7 @@ export function ProjectEditor({
         idempotencyKey
       });
       setNarrationStatus({ phase: 'ready', message: t('editor.exportQueuedId', { jobId: result.jobId }) });
+      trackExport(result.jobId, format);
       if (result.animationDropped) {
         // 任务已入队，但动画被摘掉了。此时关掉对话框，用户看到的就是一句
         // 3 秒后消失的「已入队」，然后去任务中心等一个并不存在的动效视频。
@@ -1979,6 +2006,12 @@ export function ProjectEditor({
               {t('editor.export')}
             </button>
           )}
+          <button type="button" className="button-ghost" data-action="open-project-artifacts" onClick={() => setProjectArtifactsOpen(true)}>
+            {t('projectArtifacts.open')}
+          </button>
+          <button type="button" className="button-ghost" data-action="open-project-collaboration" onClick={() => setCollabOpen(true)}>
+            {t('collab.open')}
+          </button>
           <div className="editor-utility-actions">
             <button type="button" className="editor-icon-btn" data-action="toggle-theme" onClick={toggleTheme} title={t('shell.themeToggle')} aria-label={t('shell.themeToggle')}>
               <Icon name={theme === 'dark' ? 'sun' : 'moon'} size={15} />
@@ -2021,6 +2054,16 @@ export function ProjectEditor({
             <strong>{t('editor.oneClick')}</strong>
             <span>{oneClickError}</span>
           </div>
+          {oneClickRetrySteps && (oneClickRetrySteps.script || oneClickRetrySteps.voice || oneClickRetrySteps.animation || oneClickRetrySteps.export) && (
+            <button
+              type="button"
+              className="button-primary"
+              data-action="retry-one-click-incomplete"
+              onClick={() => void runOneClick(oneClickRetrySteps)}
+            >
+              {t('editor.oneClickRetryIncomplete')}
+            </button>
+          )}
           <button type="button" className="button-ghost" onClick={() => setOneClickError('')}>
             {t('common.close')}
           </button>
@@ -2060,6 +2103,36 @@ export function ProjectEditor({
           )}
         </div>
       )}
+      {exportJobs.map((job) => (
+        <div key={job.jobId} className="snapshot-banner" role="status" data-testid={`export-track-${job.state}`}>
+          <span className="snapshot-dot" aria-hidden="true" />
+          <div className="snapshot-text">
+            <strong>{job.state === 'succeeded' ? t('projectExport.succeeded') : job.state === 'failed' ? t('projectExport.failed') : t('projectExport.running')}</strong>
+            {job.state !== 'succeeded' && <span>{job.jobId}</span>}
+          </div>
+          {job.state === 'succeeded' && job.artifactId && (
+            <>
+              <button
+                type="button"
+                className="button-primary"
+                data-action="export-inline-download"
+                onClick={() => {
+                  void downloadArtifactById(requestIdentity, job.artifactId!, job.format).catch((err) => {
+                    setNarrationStatus({ phase: 'error', message: err instanceof Error ? err.message : t('library.downloadFailed') });
+                  });
+                }}
+              >
+                {t('artifacts.download')}
+              </button>
+              <button type="button" className="button-ghost" data-action="export-inline-preview" onClick={() => setExportPreview({ artifactId: job.artifactId!, format: job.format })}>
+                {t('library.preview')}
+              </button>
+            </>
+          )}
+          <Link to={`/jobs?job=${encodeURIComponent(job.jobId)}`} className="button-ghost">{t('editor.genViewJobs')}</Link>
+          <button type="button" className="button-ghost" onClick={() => dismissExport(job.jobId)}>{t('common.close')}</button>
+        </div>
+      ))}
       {activeGenJobs.length > 0 && !oneClickRunning && (
         <div className="snapshot-banner" role="status" aria-live="polite">
           <span className="snapshot-dot" aria-hidden="true" />
@@ -2372,7 +2445,7 @@ export function ProjectEditor({
                 t={t}
                 models={voiceModels}
                 clones={voiceClones}
-                onManageClones={() => navigate('/settings/voice-clones')}
+                onManageClones={() => navigate('/settings/models?tab=voice')}
                 draftModel={voiceDraft.draft.model}
                 draftVoice={voiceDraft.draft.voice}
                 draftRate={voiceDraft.draft.ratePercent}
@@ -2624,6 +2697,29 @@ export function ProjectEditor({
         />
       )}
 
+      <ProjectArtifactsDrawer
+        open={projectArtifactsOpen}
+        onClose={() => setProjectArtifactsOpen(false)}
+        identity={requestIdentity}
+        projectId={projectId}
+      />
+      <ProjectCollaborationPanel
+        open={collabOpen}
+        onClose={() => setCollabOpen(false)}
+        identity={requestIdentity}
+        projectId={projectId}
+        canEdit={roleReady && can(role, 'project.share')}
+        isOrgAdmin={role === 'ROLE_ADMIN' || role === 'ROLE_OWNER'}
+        personalTenant={identity?.tenantType === 'personal'}
+      />
+      {exportPreview && (
+        <ArtifactPreviewModal
+          identity={requestIdentity}
+          artifactId={exportPreview.artifactId}
+          format={exportPreview.format}
+          onClose={() => setExportPreview(null)}
+        />
+      )}
       {exportOpen && realManifest && (
         <ExportDialog
           manifest={realManifest}

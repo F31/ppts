@@ -7,8 +7,9 @@
  *    界面卡在 loading 而没有失败态——这既是"假状态"，也让用户没有任何修复入口（A26）。
  *    这里统一注入 15s 超时；流式/长连接必须显式传 `timeoutMs: 0` 声明"无超时"，
  *    宁要一个显式的 0，也不要一个被漏掉的默认值。
- * 2) **瞬时抖动 = 直接失败**。一次 502/网络闪断就让用户看到报警面板。这里只对**幂等方法**
- *    （GET/HEAD）做退避重试：POST 重试会重复创建资源，是比抖�动更严重的问题。
+ * 2) **瞬时抖动 = 直接失败**。一次 502/网络闪断就让用户看到报警面板。幂等方法（GET/HEAD）
+ *    与显式带 `Idempotency-Key` 的 POST 做退避重试；若服务端返回 `Retry-After` 则优先按其秒数等待
+ *    （上限 30s），避免过早重试放大限流压力。
  * 3) **错误处理有多份实现**。此前每个 helper 都在重复同一套 `fetch → !ok → httpConnectError → 解析`，
  *    任何一份漏掉 `httpConnectError` 就会让 apiError.ts 的 `isNotFound/isUnimplemented`
  *    静默失效（它们判据是 `instanceof ConnectError`）。
@@ -59,6 +60,24 @@ export function setSessionExpiredHandler(handler: SessionExpiredHandler | null):
   sessionExpiredHandler = handler;
 }
 
+// 重试等待提示：退避或 Retry-After 睡眠前通知非空，结束/取消时通知 null。
+export type RetryStatus = { url: string; delayMs: number; attempt: number } | null;
+type RetryStatusListener = (info: RetryStatus) => void;
+let retryStatusListener: RetryStatusListener | null = null;
+
+export function setRetryStatusListener(listener: RetryStatusListener | null): void {
+  retryStatusListener = listener;
+}
+
+// 403 权限拒绝通知：管理员刚改完角色时本地缓存的 role/capabilities 还是旧的，
+// App 收到通知后节流刷新 /auth/session 同步最新权限。与 401 不同：不登出、不清身份。
+type PermissionDeniedHandler = () => void;
+let permissionDeniedHandler: PermissionDeniedHandler | null = null;
+
+export function setPermissionDeniedHandler(handler: PermissionDeniedHandler | null): void {
+  permissionDeniedHandler = handler;
+}
+
 function notifySessionExpired(): void {
   sessionExpiredHandler?.();
 }
@@ -98,6 +117,9 @@ export async function connectErrorFrom(response: Response, label: string): Promi
   if (response.status === 401 && isSessionExpiredCode(code)) {
     notifySessionExpired();
   }
+  if (response.status === 403 && (code === 'permission_denied' || code === 'http_403')) {
+    permissionDeniedHandler?.();
+  }
   const retryHeader = response.headers.get('Retry-After');
   const retrySeconds = retryHeader === null ? NaN : Number(retryHeader);
   return new ConnectError(code, message,
@@ -128,6 +150,11 @@ export function retryableStatus(status: number): boolean {
   return status === 408 || status === 429 || status === 502 || status === 503 || status === 504;
 }
 
+// 503 feature_disabled / unimplemented 是稳定的能力声明而非瞬时故障，重试必然再失败。
+export function retryableError(err: unknown): boolean {
+  return !(err instanceof ConnectError && (err.code === 'feature_disabled' || err.code === 'unimplemented' || err.code === 'http_501'));
+}
+
 // backoffMs 退避时长：1s → 2s → 4s，带 ±20% 抖动。
 //
 // 抖动不是可有可无：整页刷新时所有并发请求会同时失败，若无抖动它们会在完全相同的时刻重试，
@@ -143,9 +170,11 @@ export function shouldRetryNext(args: {
   method: string;
   attempt: number; // 已完成次数（首次成功后为 1）
   maxAttempts?: number;
+  // allowPostRetry：仅当请求显式携带 Idempotency-Key 时为 true。
+  allowPostRetry?: boolean;
 }): boolean {
   const max = args.maxAttempts ?? MAX_ATTEMPTS;
-  if (!retryableMethod(args.method)) return false;
+  if (!retryableMethod(args.method) && !(args.allowPostRetry && args.method.toUpperCase() === 'POST')) return false;
   return args.attempt < max;
 }
 
@@ -219,10 +248,30 @@ function serialiseBody(body: unknown): BodyInit | undefined {
 // 慢响应体永远挂着」的假超时；流式请求（timeoutMs=0）没有定时器。
 const bodyCleanupMap = new WeakMap<Response, () => void>();
 
+function retryDelayMs(err: unknown, attemptIndex: number): number {
+  const retryAfter = (err as { retryAfterSeconds?: number } | null)?.retryAfterSeconds;
+  if (typeof retryAfter === 'number' && Number.isFinite(retryAfter) && retryAfter > 0) {
+    return Math.min(Math.ceil(retryAfter * 1000), 30_000);
+  }
+  return backoffMs(attemptIndex);
+}
+
+async function waitBeforeRetry(url: string, ms: number, nextAttempt: number): Promise<void> {
+  retryStatusListener?.({ url, delayMs: ms, attempt: nextAttempt });
+  try {
+    await sleep(ms);
+  } finally {
+    retryStatusListener?.(null);
+  }
+}
+
 export async function requestRaw(opts: RequestOptions): Promise<Response> {
   const { method, url, headers, body, signal, maxAttempts } = opts;
   const timeoutMs = opts.timeoutMs === undefined ? DEFAULT_TIMEOUT_MS : opts.timeoutMs;
-  const attemptCap = maxAttempts ?? (retryableMethod(method) ? MAX_ATTEMPTS : 1);
+  const hasIdempotencyKey = Boolean(headers && (headers['Idempotency-Key'] || headers['idempotency-key']));
+  const allowPostRetry = method.toUpperCase() === 'POST' && hasIdempotencyKey;
+  const canRetryMethod = retryableMethod(method) || allowPostRetry;
+  const attemptCap = maxAttempts ?? (canRetryMethod ? MAX_ATTEMPTS : 1);
   let lastError: unknown;
   let httpError: ConnectError | undefined;
 
@@ -242,9 +291,9 @@ export async function requestRaw(opts: RequestOptions): Promise<Response> {
         // 非 2xx 也要先读完错误体，bodyCleanup 在读完（或解析失败）时清理。
         const err = await connectErrorFrom(response, opts.label ?? `${method} ${url}`);
         combo.done();
-        if (shouldRetryNext({ method, attempt, maxAttempts: attemptCap }) && retryableStatus(response.status)) {
+        if (shouldRetryNext({ method, attempt, maxAttempts: attemptCap, allowPostRetry }) && retryableStatus(response.status) && retryableError(err)) {
           lastError = err;
-          await sleep(backoffMs(attempt - 1));
+          await waitBeforeRetry(url, retryDelayMs(err, attempt - 1), attempt + 1);
           continue;
         }
         httpError = err;
@@ -256,11 +305,15 @@ export async function requestRaw(opts: RequestOptions): Promise<Response> {
     } catch (error) {
       combo.done();
       lastError = error;
-      if (abortLike(error)) throw error;
-      if (shouldRetryNext({ method, attempt, maxAttempts: attemptCap })) {
-        await sleep(backoffMs(attempt - 1));
+      if (abortLike(error)) {
+        retryStatusListener?.(null);
+        throw error;
+      }
+      if (shouldRetryNext({ method, attempt, maxAttempts: attemptCap, allowPostRetry }) && retryableError(error)) {
+        await waitBeforeRetry(url, retryDelayMs(error, attempt - 1), attempt + 1);
         continue;
       }
+      retryStatusListener?.(null);
       throw error;
     }
   }

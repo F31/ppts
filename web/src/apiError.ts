@@ -39,6 +39,16 @@ export function describeApiError(error: unknown, fallback: string, t?: Translato
           return t('err.forbidden');
         case 'quota_exceeded':
           return t('err.quotaExceeded');
+        case 'default_gateway_disabled':
+          return t('err.defaultGatewayDisabled');
+        case 'invitation_not_found':
+          return t('invite.invalidLink');
+        case 'email_bound_to_other_space':
+          return t('invite.emailBoundOtherSpace');
+        case 'invalid_role':
+          return t('invite.invalidRole');
+        case 'personal_tenant_no_members':
+          return t('invite.personalSpaceNotice');
         case 'http_429':
         case 'resource_exhausted':
           return t('err.rateLimited');

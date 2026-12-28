@@ -1,16 +1,22 @@
-import { useState } from 'react';
+import { Suspense, lazy } from 'react';
 import type { ClientIdentity } from '../api';
 import { ModelGatewayManager } from '../components/ModelGatewayManager';
 import { useI18n } from '../i18n';
 import { Icon } from '../components/Icon';
-import { SettingsVoiceClones } from './SettingsVoiceClones';
+import { navigate, useRoute } from '../router';
 import './settingsModels.css';
+
+const SettingsVoiceClones = lazy(() => import('./SettingsVoiceClones').then((m) => ({ default: m.SettingsVoiceClones })));
 
 type ModelHubTab = 'text' | 'tts' | 'voice';
 
 export function SettingsModels({ identity }: { identity: ClientIdentity }) {
   const { t } = useI18n();
-  const [tab, setTab] = useState<ModelHubTab>('text');
+  const route = useRoute();
+  const rawTab = route.query.get('tab');
+  const tab: ModelHubTab = rawTab === 'tts' || rawTab === 'voice' ? rawTab : 'text';
+  // 横向 Tab 切换用 replace：URL 可深链分享，且浏览器后退直接回到进入设置前的页面而不是逐个退 Tab。
+  const setTab = (next: ModelHubTab) => navigate(`/settings/models?tab=${next}`, { replace: true });
   return (
     <div className="page-stack settings-models-page">
       <section className="page-header-row">
@@ -44,7 +50,9 @@ export function SettingsModels({ identity }: { identity: ClientIdentity }) {
       ) : tab === 'tts' ? (
         <ModelGatewayManager identity={identity} kindFilter="voice" />
       ) : (
-        <SettingsVoiceClones identity={identity} embedded />
+        <Suspense fallback={<p className="empty-state">{t('common.loading')}</p>}>
+          <SettingsVoiceClones identity={identity} embedded />
+        </Suspense>
       )}
     </div>
   );

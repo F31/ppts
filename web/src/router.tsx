@@ -26,11 +26,46 @@ export function migrateLegacyHash() {
   }
 }
 
+// SPA 导航守卫（防丢稿）：返回非空字符串表示阻止本次跳转，并把原因文案抛出给全局确认弹窗。
+// 覆盖 navigate / <Link> / 命令面板等全部走 navigate() 的入口；浏览器前进后退在 popstate 里单独拦截。
+export type NavigationGuard = (to: string) => string | null;
+let navigationGuard: NavigationGuard | null = null;
+let lastKnownHref = window.location.pathname + window.location.search;
+
+export function setNavigationGuard(guard: NavigationGuard | null) {
+  navigationGuard = guard;
+}
+
+// 本监听器在模块加载时注册，先于 React useRoute 的 popstate 监听执行：
+// 拦截时用 pushState 压回当前地址（不篡改被退回的那一条历史项），后续 useRoute 监听器在同一事件内自然读到原路径，
+// 不嵌套派发 popstate、不弹原生 confirm（避免与产品 Modal 风格割裂或阻塞渲染器）。
+window.addEventListener('popstate', () => {
+  const target = window.location.pathname + window.location.search;
+  if (navigationGuard && target !== lastKnownHref) {
+    const message = navigationGuard(target);
+    if (message) {
+      window.history.pushState({}, '', lastKnownHref);
+      window.dispatchEvent(new CustomEvent('ppts:navigation-blocked', { detail: { to: target, message } }));
+      return;
+    }
+  }
+  lastKnownHref = target;
+});
+
 // 编程式跳转：使用 History API 推入新路径，并派发 popstate 让 useRoute 重新解析。
-export function navigate(to: string) {
+export function navigate(to: string, opts?: { bypassGuard?: boolean; replace?: boolean }) {
   const target = to.startsWith('/') ? to : `/${to}`;
+  if (!opts?.bypassGuard && navigationGuard) {
+    const message = navigationGuard(target);
+    if (message) {
+      window.dispatchEvent(new CustomEvent('ppts:navigation-blocked', { detail: { to: target, message } }));
+      return;
+    }
+  }
   if (window.location.pathname + window.location.search === target) return;
-  window.history.pushState({}, '', target);
+  lastKnownHref = target;
+  if (opts?.replace) window.history.replaceState({}, '', target);
+  else window.history.pushState({}, '', target);
   // pushState 不会触发 popstate，手动派发以确保路由状态同步。
   window.dispatchEvent(new PopStateEvent('popstate'));
 }

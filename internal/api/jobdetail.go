@@ -121,6 +121,7 @@ func publicJobDetail(w http.ResponseWriter, r *http.Request, jobs JobStore, slid
 	body := map[string]any{
 		"jobId":       job.ID,
 		"kind":        string(job.Kind),
+		"state":       jobStateProto(job.State).String(),
 		"traceId":     job.TraceParent,
 		"scope":       scopeFor(string(job.Kind), job.InputSnapshot),
 		"slideLabels": slideLabelPayload(fullScope.AffectedPages, labels, order),
@@ -165,6 +166,16 @@ func publicJobDetail(w http.ResponseWriter, r *http.Request, jobs JobStore, slid
 		// 保留最近的步骤：时间序里最新的才反映任务当前进展（计数仍为全量）。
 		items = items[len(items)-maxJobSteps:]
 		truncated = true
+	}
+	// 导出成功步骤的 result_ref 即成品 ID（app/export.go 写入 step.ResultRef = a.ID），
+	// 暴露给前端任务详情，让普通协作者也能在任务中心直接下载/预览自己的导出产物。
+	if job.Kind == pipeline.KindExport && job.State == pipeline.StateSucceeded {
+		for i := len(steps) - 1; i >= 0; i-- {
+			if steps[i].StepType == "export" && steps[i].State == pipeline.StepSuccess && strings.TrimSpace(steps[i].ResultRef) != "" {
+				body["artifactId"] = strings.TrimSpace(steps[i].ResultRef)
+				break
+			}
+		}
 	}
 	body["steps"] = items
 	body["stepCounts"] = counts

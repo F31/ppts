@@ -1,184 +1,281 @@
 {
- "_comment": "后端原生 HTTP 路由的回收清单（架构审视 Phase 1.5）。逐条清单由 route-inventory-check.mjs 从 internal/api/*.go 现场提取，本文件只登记「机器判不了、必须人工定」的两件事：路由分组的处置、双写的分诊。新增路由若不属于任何已登记分组，门禁会失败并要求登记。更新：node route-inventory-check.mjs --report 查看当前全量清单。",
-
- "groups": {
-  "health": {
-   "name": "健康检查",
-   "prefixes": ["/healthz"],
-   "disposition": "keep",
-   "reason": "唯一探活端点。已知遗留：不探活 DB/对象存储（架构审视 R4），故『200 ok』不代表后端可用——迁移前先补依赖探活，否则收敛后仍会假活。"
+  "_comment": "后端原生 HTTP 路由的回收清单（架构审视 Phase 1.5）。逐条清单由 route-inventory-check.mjs 从 internal/api/*.go 现场提取，本文件只登记「机器判不了、必须人工定」的两件事：路由分组的处置、双写的分诊。新增路由若不属于任何已登记分组，门禁会失败并要求登记。更新：node route-inventory-check.mjs --report 查看当前全量清单。",
+  "groups": {
+    "health": {
+      "name": "健康检查",
+      "prefixes": [
+        "/healthz"
+      ],
+      "disposition": "keep",
+      "reason": "唯一探活端点。已知遗留：不探活 DB/对象存储（架构审视 R4），故『200 ok』不代表后端可用——迁移前先补依赖探活，否则收敛后仍会假活。"
+    },
+    "observability": {
+      "name": "可观测性",
+      "prefixes": [
+        "/metrics",
+        "/debug/vars",
+        "/debug/pprof/"
+      ],
+      "disposition": "keep",
+      "reason": "非业务面，无 Connect 等价物（Prometheus 文本协议、expvar、Go 性能诊断）。/metrics 要求 PPTS_METRICS_TOKEN；/debug/vars 默认使用同一鉴权，仅显式开启 PPTS_DEBUG_VARS_PUBLIC 时允许匿名。pprof 仅在 PPTS_PPROF 开启时注册，且所有诊断路径均要求 metrics token；未配 token 时拒绝。"
+    },
+    "spa": {
+      "name": "前端静态回退",
+      "prefixes": [
+        "/"
+      ],
+      "exact": true,
+      "disposition": "keep",
+      "reason": "SPA 兜底（WebRoot/WebFS 二选一注册）。永远不能走 RPC。必须 exact：\"/\" 按前缀匹配会命中一切路径，使所有未登记路由被它吸收、门禁失效。"
+    },
+    "auth": {
+      "name": "认证与账号",
+      "prefixes": [
+        "/auth/"
+      ],
+      "disposition": "keep",
+      "reason": "登录/注册/重置走表单语义与限流（fixedWindowLimiter），Connect 无对应契约；pool 为 nil 时不挂载。/auth/config 在本地单租户模式下由 server.go 另注册一份，属互斥分支。"
+    },
+    "admin": {
+      "name": "平台管理",
+      "prefixes": [
+        "/admin/"
+      ],
+      "disposition": "keep",
+      "reason": "跨租户运营面，仅 owner 可用；Connect 侧无 TenantService 的租户管理能力（TenantService 只覆盖本租户用量/策略）。"
+    },
+    "members": {
+      "name": "成员管理",
+      "prefixes": [
+        "/members",
+        "/me/profile"
+      ],
+      "disposition": "keep-both",
+      "reason": "与 TenantService.Members 构成双写，但**前端零调用 RPC 侧**（仅用 GET /members）：RPC 侧属已实现未接线，按『未接线能力保留不删』处置，HTTP 侧是当前唯一在用的通道。/me/profile 是当前用户自助维护 user_profiles 的最小 HTTP 端点，Connect 侧无等价自助接口。收敛方向是前端改用 RPC 后下线 HTTP。"
+    },
+    "gateways": {
+      "name": "模型网关配置",
+      "prefixes": [
+        "/api/model-gateways"
+      ],
+      "disposition": "keep",
+      "reason": "管理类 CRUD，无 Connect 契约。注意：6 条路径各注册两次是**互斥分支**——未配置 AES 密钥时挂 503 feature_disabled stub，配了才挂真实实现，不是双写。POST /{name}/test 支持 source=platform：租户作用域可测试列表中可见的平台共享只读行（后端校验可见性后按平台租户解析凭据），不开放任何写入权限。"
+    },
+    "channels": {
+      "name": "消息通道配置",
+      "prefixes": [
+        "/api/message-channels"
+      ],
+      "disposition": "keep",
+      "reason": "同 gateways：4 条路径各注册两次是配置缺失时的 503 降级分支，不是双写。无 Connect 契约。"
+    },
+    "pronunciation": {
+      "name": "发音词典",
+      "prefixes": [
+        "/api/pronunciation"
+      ],
+      "disposition": "keep",
+      "reason": "TenantService 未覆盖发音词典；opt.Pronunciation 非 nil 时才注册，属可选能力。"
+    },
+    "context-rules": {
+      "name": "上下文替换规则（M5 数据驱动）",
+      "prefixes": [
+        "/api/context-rules"
+      ],
+      "disposition": "keep",
+      "reason": "文本规范化引擎的上下文替换规则 CRUD；opt.ContextRule 非 nil 时才注册，属可选能力。与发音词典互补（正则+捕获组 vs 整段字面替换）。"
+    },
+    "animation-spec": {
+      "name": "动画规格（M1）",
+      "prefixes": [
+        "/api/projects/{projectId}/slides/{slideId}/animation",
+        "/api/projects/{projectId}/animation/apply-all",
+        "/api/projects/{projectId}/animation/apply-batch",
+        "/api/projects/{projectId}/animation/apply-batch/restore",
+        "/api/projects/{projectId}/animation/stale-anchors"
+      ],
+      "disposition": "keep",
+      "reason": "动画规格的读写（GET/PUT）走 REST：新增 proto 契约需要 buf/protoc 与重新生成 pb.go，当前构建环境不具备；与 ContextRuleHandler 同一先例。store 为 nil 或开关关闭时规格端点不注册。单页预览 POST 与 GET .../preview/capability 始终注册：依赖不齐全时 POST 返回 503 preview_unavailable、GET 说明原因，避免静默 404 被前端翻成「预览失败」。POST /animation/apply-all 是整份 deck 一次套用同一预设（一键成片第三步）：一次请求逐页落库并跳过人手改动页，避免前端循环 2N 次请求留下半成品。POST /animation/apply-batch 与 /animation/apply-batch/restore 是「把当前页的动效风格（presetId + intensity）套用到选中页」的原子写入/撤销端点：源页只贡献风格，目标页按自身元素与讲稿走 animdefault 生成链重算轨道（Track.ElementID 是页内形状 ID，跨页复制无定义，V2 会全数拒绝）；与 apply-all 的逐页尽力而为不同，apply-batch 先预检全部目标页（locked、未配音、页面不可用、规格不适配等一律整单 422 batch_ineligible 且零写入），再由 animstore.ApplyBatch 单事务提交并返回 previous 快照供前端一次撤销；restore 对套用前无规格的页以 Rev=nil 删除行。契约上不存在部分成功，因此不引入批量 RPC 契约。收敛方向：工具链恢复后并入 Connect，或作为独立 AnimationService 立项。"
+    },
+    "exports-rest": {
+      "name": "扩展产物格式导出",
+      "prefixes": [
+        "/api/projects/{projectId}/exports"
+      ],
+      "disposition": "keep-both",
+      "reason": "与 ExportService.CreateExport（RPC）语义重叠，但新增格式（html_bundle）需在 proto enum 加值并重新生成，当前环境无 buf/protoc。两条入口产出**同一结构**的 ExportSnapshot，由同一个导出处理器消费，不构成两套导出逻辑。收敛方向：工具链恢复后在 enum 中加 ARTIFACT_FORMAT_HTML_BUNDLE，前端切回 RPC 后下线本端点。"
+    },
+    "artifacts": {
+      "name": "成品库",
+      "prefixes": [
+        "/artifacts",
+        "/projects/{pid}/artifacts"
+      ],
+      "disposition": "keep-both",
+      "reason": "与 ExportService.GetArtifact 构成双写，但**前端零调用 RPC 侧**（用 GET /artifacts 与 /artifacts/{id}/manifest）。RPC 侧保留不删；DELETE /artifacts/{id} 是 owner 级且前端在用，迁移前不可下线。/projects/{pid}/artifacts/{aid}/shares 是成品级链接管理（M6-3），2026-11-08 新增 GET .../shares/{linkId}/stats 为作者侧观看统计：只读、editor 鉴权、链接必须属于该成品与租户、结果只覆盖留存窗口；前端 Library 页接线后本组路由才第一次被作者侧调用。"
+    },
+    "share-serve": {
+      "name": "成品分享页匿名访问（M6-3）",
+      "prefixes": [
+        "/s/"
+      ],
+      "disposition": "keep",
+      "reason": "**匿名**读：GET /s/{token} 302 到 /s/{token}/，GET /s/{token}/{path...} 出静态包，POST /s/{token}/unlock 校验口令；V20 新增 POST /s/{token}/events 为在线观看埋点（首帧曝光/25-50-75-100% 进度/来源），与静态条目按方法分开注册，避免被 GET 通配吃掉。Connect 所有方法都要求鉴权主体，没有匿名入口可收敛；且必须原生写响应头才能给每个响应打 CSP/nosniff/Referrer-Policy（design ADR-7）。仅在 artifacts 实现 ShareLinkStore 时整段挂载。M6-3 第 2 段新增时漏登记，本次补登。"
+    },
+    "jobs": {
+      "name": "任务查询",
+      "prefixes": [
+        "/jobs/"
+      ],
+      "disposition": "migrate",
+      "reason": "**真双写**：JobService.Get/List（RPC）与 GET /jobs/{jid}/detail、/jobs/summary、/jobs/page（HTTP）前端**两侧都在用**。detail 返回的是控制台聚合视图（phase/steps），与 RPC 的 Job 形状不同，前端需先补齐字段才能合并。"
+    },
+    "scripts": {
+      "name": "讲稿读写",
+      "prefixes": [
+        "/projects/{pid}/scripts",
+        "/projects/{pid}/script-draft"
+      ],
+      "disposition": "migrate",
+      "reason": "**真双写**：ScriptService.Get/Update（RPC）与 GET /projects/{pid}/scripts、POST .../rewrite、POST /script-draft（HTTP）前端**两侧都在用**。批量端点（/scripts 一次取全项目）是 M7 为消除 O(N) 串行请求专门加的，RPC 侧无等价物，迁移前必须先补批量 RPC。"
+    },
+    "narration": {
+      "name": "配音与音色",
+      "prefixes": [
+        "/projects/{pid}/narration",
+        "/projects/{pid}/revisions/{rev}/narration",
+        "/projects/{pid}/voice-settings",
+        "/projects/{pid}/voice-models",
+        "/projects/{pid}/voice-preview",
+        "/api/voice-clones"
+      ],
+      "disposition": "keep",
+      "reason": "draft-count / stale 是编辑器加载态探测（N/M 进度与过期检测），与 NarrationService.Estimate（费用估算）**不是同一能力**——架构审视原列为双写属误判，实测确认两者前端各自在用且语义无关。voice-preview 是一次性样音合成（返回音频字节，不落对象存储），RPC 无等价契约。/api/voice-clones 是「我的音色」（声音克隆）用户级资产 CRUD + 样本上传 + 克隆试听：multipart 样本落对象存储、合成走 CosyVoice zero-shot 注入参考音频，语义与项目级 voice-preview 不同（用户资产 vs 一次性样音），RPC 无等价契约。"
+    },
+    "editor": {
+      "name": "编辑器（页面/版本）",
+      "prefixes": [
+        "/projects/{pid}/slides",
+        "/projects/{pid}/revisions",
+        "/projects/archived",
+        "/projects/{pid}/restore",
+        "/projects/{pid}/parse-status"
+      ],
+      "disposition": "keep",
+      "reason": "体量最大的一组（条数以 route-inventory-check.mjs --report 为准，不写死以免滞后），含渲染图直出（/slides/render 返二进制 PNG）、版本 diff/下载/删除、按版本读导入报告，以及解析状态探测（/parse-status：编辑器先探测当前版本解析产物是否就绪，未就绪时避免调用 GetSlides 产生 404 噪音，并区分『解析中 / 解析失败 / 任务卡住』）——Connect 侧无等价契约且不便承载文件流；本环境 buf/protoc 不可用，故解析状态沿用同组 REST 形态而非新增 RPC。"
+    },
+    "collab": {
+      "name": "协作与分享",
+      "prefixes": [
+        "/projects/{pid}/collaborators",
+        "/projects/{pid}/shares",
+        "/shared/"
+      ],
+      "disposition": "keep",
+      "reason": "/shared/{token} 是**免登录凭链接访问**，签名令牌即授权，不能套会话认证，故无法走 Connect（Connect 路由统一套 auth）。另两组（/projects/{pid}/collaborators 与 /projects/{pid}/shares）是项目级私密分享的管理端：前端入口已收敛到编辑器内「协作」抽屉（ProjectCollaborationPanel，接 /collaborators 与 /shares 及自动补全/转组织邀请）。"
+    },
+    "organize": {
+      "name": "标签与文件夹",
+      "prefixes": [
+        "/tags",
+        "/folders",
+        "/projects/organization",
+        "/projects/{pid}/tags",
+        "/projects/{pid}/folder"
+      ],
+      "disposition": "keep",
+      "reason": "组织维度 CRUD，Connect 侧无契约。"
+    },
+    "public": {
+      "name": "公开区与展示",
+      "prefixes": [
+        "/public/",
+        "/public/works",
+        "/public/featured",
+        "/showcase/"
+      ],
+      "disposition": "keep",
+      "reason": "/showcase/{publicId} 是**匿名只读**发布页，与需认证的 PlaybackService.GetManifest 语义不同（后者前端也在用）——架构审视原列为双写属误判。SQLite profile 下整体降级为 503，避免落到 SPA 兜底返回 HTML。"
+    },
+    "object": {
+      "name": "对象存储预签名",
+      "prefixes": [
+        "/ppts/object"
+      ],
+      "disposition": "keep",
+      "reason": "浏览器直传，令牌即授权（HMAC 绑定 tenant/key/op/expiry），不能套会话认证。DELETE 默认不挂载，需 PPTS_OBJECT_ALLOW_DELETE=true（Phase 0.4）。"
+    },
+    "tenant-invites": {
+      "name": "组织成员邮箱邀请",
+      "prefixes": [
+        "/tenant-invitations",
+        "/public-invitations/"
+      ],
+      "disposition": "keep",
+      "reason": "组织邀请成员与凭随机 token 注册入组：受保护管理端走 auth + ADMIN 角色门禁，/public-invitations/{token} 为受邀人未登录凭不可猜链接访问（与私密分享同范式），不能套会话认证，故保留原生 REST。"
+    }
   },
-  "observability": {
-   "name": "可观测性",
-   "prefixes": ["/metrics", "/debug/vars", "/debug/pprof/"],
-   "disposition": "keep",
-   "reason": "非业务面，无 Connect 等价物（Prometheus 文本协议、expvar、Go 性能诊断）。/metrics 要求 PPTS_METRICS_TOKEN；/debug/vars 默认使用同一鉴权，仅显式开启 PPTS_DEBUG_VARS_PUBLIC 时允许匿名。pprof 仅在 PPTS_PPROF 开启时注册，且所有诊断路径均要求 metrics token；未配 token 时拒绝。"
-  },
-  "spa": {
-   "name": "前端静态回退",
-   "prefixes": ["/"],
-   "exact": true,
-   "disposition": "keep",
-   "reason": "SPA 兜底（WebRoot/WebFS 二选一注册）。永远不能走 RPC。必须 exact：\"/\" 按前缀匹配会命中一切路径，使所有未登记路由被它吸收、门禁失效。"
-  },
-  "auth": {
-   "name": "认证与账号",
-   "prefixes": ["/auth/"],
-   "disposition": "keep",
-   "reason": "登录/注册/重置走表单语义与限流（fixedWindowLimiter），Connect 无对应契约；pool 为 nil 时不挂载。/auth/config 在本地单租户模式下由 server.go 另注册一份，属互斥分支。"
-  },
-  "admin": {
-   "name": "平台管理",
-   "prefixes": ["/admin/"],
-   "disposition": "keep",
-   "reason": "跨租户运营面，仅 owner 可用；Connect 侧无 TenantService 的租户管理能力（TenantService 只覆盖本租户用量/策略）。"
-  },
-  "members": {
-   "name": "成员管理",
-   "prefixes": ["/members", "/me/profile"],
-   "disposition": "keep-both",
-   "reason": "与 TenantService.Members 构成双写，但**前端零调用 RPC 侧**（仅用 GET /members）：RPC 侧属已实现未接线，按『未接线能力保留不删』处置，HTTP 侧是当前唯一在用的通道。/me/profile 是当前用户自助维护 user_profiles 的最小 HTTP 端点，Connect 侧无等价自助接口。收敛方向是前端改用 RPC 后下线 HTTP。"
-  },
-  "gateways": {
-   "name": "模型网关配置",
-   "prefixes": ["/api/model-gateways"],
-   "disposition": "keep",
-   "reason": "管理类 CRUD，无 Connect 契约。注意：6 条路径各注册两次是**互斥分支**——未配置 AES 密钥时挂 503 feature_disabled stub，配了才挂真实实现，不是双写。POST /{name}/test 支持 source=platform：租户作用域可测试列表中可见的平台共享只读行（后端校验可见性后按平台租户解析凭据），不开放任何写入权限。"
-  },
-  "channels": {
-   "name": "消息通道配置",
-   "prefixes": ["/api/message-channels"],
-   "disposition": "keep",
-   "reason": "同 gateways：4 条路径各注册两次是配置缺失时的 503 降级分支，不是双写。无 Connect 契约。"
-  },
-  "pronunciation": {
-   "name": "发音词典",
-   "prefixes": ["/api/pronunciation"],
-   "disposition": "keep",
-   "reason": "TenantService 未覆盖发音词典；opt.Pronunciation 非 nil 时才注册，属可选能力。"
-  },
-  "context-rules": {
-   "name": "上下文替换规则（M5 数据驱动）",
-   "prefixes": ["/api/context-rules"],
-   "disposition": "keep",
-   "reason": "文本规范化引擎的上下文替换规则 CRUD；opt.ContextRule 非 nil 时才注册，属可选能力。与发音词典互补（正则+捕获组 vs 整段字面替换）。"
-  },
-  "animation-spec": {
-   "name": "动画规格（M1）",
-   "prefixes": ["/api/projects/{projectId}/slides/{slideId}/animation", "/api/projects/{projectId}/animation/apply-all", "/api/projects/{projectId}/animation/apply-batch", "/api/projects/{projectId}/animation/apply-batch/restore", "/api/projects/{projectId}/animation/stale-anchors"],
-   "disposition": "keep",
-   "reason": "动画规格的读写（GET/PUT）走 REST：新增 proto 契约需要 buf/protoc 与重新生成 pb.go，当前构建环境不具备；与 ContextRuleHandler 同一先例。store 为 nil 或开关关闭时规格端点不注册。单页预览 POST 与 GET .../preview/capability 始终注册：依赖不齐全时 POST 返回 503 preview_unavailable、GET 说明原因，避免静默 404 被前端翻成「预览失败」。POST /animation/apply-all 是整份 deck 一次套用同一预设（一键成片第三步）：一次请求逐页落库并跳过人手改动页，避免前端循环 2N 次请求留下半成品。POST /animation/apply-batch 与 /animation/apply-batch/restore 是「把当前页的动效风格（presetId + intensity）套用到选中页」的原子写入/撤销端点：源页只贡献风格，目标页按自身元素与讲稿走 animdefault 生成链重算轨道（Track.ElementID 是页内形状 ID，跨页复制无定义，V2 会全数拒绝）；与 apply-all 的逐页尽力而为不同，apply-batch 先预检全部目标页（locked、未配音、页面不可用、规格不适配等一律整单 422 batch_ineligible 且零写入），再由 animstore.ApplyBatch 单事务提交并返回 previous 快照供前端一次撤销；restore 对套用前无规格的页以 Rev=nil 删除行。契约上不存在部分成功，因此不引入批量 RPC 契约。收敛方向：工具链恢复后并入 Connect，或作为独立 AnimationService 立项。"
-  },
-  "exports-rest": {
-   "name": "扩展产物格式导出",
-   "prefixes": ["/api/projects/{projectId}/exports"],
-   "disposition": "keep-both",
-   "reason": "与 ExportService.CreateExport（RPC）语义重叠，但新增格式（html_bundle）需在 proto enum 加值并重新生成，当前环境无 buf/protoc。两条入口产出**同一结构**的 ExportSnapshot，由同一个导出处理器消费，不构成两套导出逻辑。收敛方向：工具链恢复后在 enum 中加 ARTIFACT_FORMAT_HTML_BUNDLE，前端切回 RPC 后下线本端点。"
-  },
-  "artifacts": {
-   "name": "成品库",
-   "prefixes": ["/artifacts", "/projects/{pid}/artifacts"],
-   "disposition": "keep-both",
-   "reason": "与 ExportService.GetArtifact 构成双写，但**前端零调用 RPC 侧**（用 GET /artifacts 与 /artifacts/{id}/manifest）。RPC 侧保留不删；DELETE /artifacts/{id} 是 owner 级且前端在用，迁移前不可下线。/projects/{pid}/artifacts/{aid}/shares 是成品级链接管理（M6-3），2026-11-08 新增 GET .../shares/{linkId}/stats 为作者侧观看统计：只读、editor 鉴权、链接必须属于该成品与租户、结果只覆盖留存窗口；前端 Library 页接线后本组路由才第一次被作者侧调用。"
-  },
-  "share-serve": {
-   "name": "成品分享页匿名访问（M6-3）",
-   "prefixes": ["/s/"],
-   "disposition": "keep",
-   "reason": "**匿名**读：GET /s/{token} 302 到 /s/{token}/，GET /s/{token}/{path...} 出静态包，POST /s/{token}/unlock 校验口令；V20 新增 POST /s/{token}/events 为在线观看埋点（首帧曝光/25-50-75-100% 进度/来源），与静态条目按方法分开注册，避免被 GET 通配吃掉。Connect 所有方法都要求鉴权主体，没有匿名入口可收敛；且必须原生写响应头才能给每个响应打 CSP/nosniff/Referrer-Policy（design ADR-7）。仅在 artifacts 实现 ShareLinkStore 时整段挂载。M6-3 第 2 段新增时漏登记，本次补登。"
-  },
-  "jobs": {
-   "name": "任务查询",
-   "prefixes": ["/jobs/"],
-   "disposition": "migrate",
-   "reason": "**真双写**：JobService.Get/List（RPC）与 GET /jobs/{jid}/detail、/jobs/summary、/jobs/page（HTTP）前端**两侧都在用**。detail 返回的是控制台聚合视图（phase/steps），与 RPC 的 Job 形状不同，前端需先补齐字段才能合并。"
-  },
-  "scripts": {
-   "name": "讲稿读写",
-   "prefixes": ["/projects/{pid}/scripts", "/projects/{pid}/script-draft"],
-   "disposition": "migrate",
-   "reason": "**真双写**：ScriptService.Get/Update（RPC）与 GET /projects/{pid}/scripts、POST .../rewrite、POST /script-draft（HTTP）前端**两侧都在用**。批量端点（/scripts 一次取全项目）是 M7 为消除 O(N) 串行请求专门加的，RPC 侧无等价物，迁移前必须先补批量 RPC。"
-  },
-  "narration": {
-   "name": "配音与音色",
-   "prefixes": ["/projects/{pid}/narration", "/projects/{pid}/revisions/{rev}/narration", "/projects/{pid}/voice-settings", "/projects/{pid}/voice-models", "/projects/{pid}/voice-preview", "/api/voice-clones"],
-   "disposition": "keep",
-   "reason": "draft-count / stale 是编辑器加载态探测（N/M 进度与过期检测），与 NarrationService.Estimate（费用估算）**不是同一能力**——架构审视原列为双写属误判，实测确认两者前端各自在用且语义无关。voice-preview 是一次性样音合成（返回音频字节，不落对象存储），RPC 无等价契约。/api/voice-clones 是「我的音色」（声音克隆）用户级资产 CRUD + 样本上传 + 克隆试听：multipart 样本落对象存储、合成走 CosyVoice zero-shot 注入参考音频，语义与项目级 voice-preview 不同（用户资产 vs 一次性样音），RPC 无等价契约。"
-  },
-  "editor": {
-   "name": "编辑器（页面/版本）",
-   "prefixes": ["/projects/{pid}/slides", "/projects/{pid}/revisions", "/projects/archived", "/projects/{pid}/restore", "/projects/{pid}/parse-status"],
-   "disposition": "keep",
-   "reason": "体量最大的一组（条数以 route-inventory-check.mjs --report 为准，不写死以免滞后），含渲染图直出（/slides/render 返二进制 PNG）、版本 diff/下载/删除、按版本读导入报告，以及解析状态探测（/parse-status：编辑器先探测当前版本解析产物是否就绪，未就绪时避免调用 GetSlides 产生 404 噪音，并区分『解析中 / 解析失败 / 任务卡住』）——Connect 侧无等价契约且不便承载文件流；本环境 buf/protoc 不可用，故解析状态沿用同组 REST 形态而非新增 RPC。"
-  },
-  "collab": {
-   "name": "协作与分享",
-   "prefixes": ["/projects/{pid}/collaborators", "/projects/{pid}/shares", "/shared/"],
-   "disposition": "keep",
-   "reason": "/shared/{token} 是**免登录凭链接访问**，签名令牌即授权，不能套会话认证，故无法走 Connect（Connect 路由统一套 auth）。另两组（/projects/{pid}/collaborators 与 /projects/{pid}/shares）是项目级私密分享的管理端：后端仍在、既有链接继续可播，但**前端入口已随账号分叉（c460bf2）下线**——这里登记的是「服务端保留、前端零调用」的现存路由，不是漏记；恢复入口需重建 ShareDialog 并接回路由树。"
-  },
-  "organize": {
-   "name": "标签与文件夹",
-   "prefixes": ["/tags", "/folders", "/projects/organization", "/projects/{pid}/tags", "/projects/{pid}/folder"],
-   "disposition": "keep",
-   "reason": "组织维度 CRUD，Connect 侧无契约。"
-  },
-  "public": {
-   "name": "公开区与展示",
-   "prefixes": ["/public/", "/public/works", "/public/featured", "/showcase/"],
-   "disposition": "keep",
-   "reason": "/showcase/{publicId} 是**匿名只读**发布页，与需认证的 PlaybackService.GetManifest 语义不同（后者前端也在用）——架构审视原列为双写属误判。SQLite profile 下整体降级为 503，避免落到 SPA 兜底返回 HTML。"
-  },
-  "object": {
-   "name": "对象存储预签名",
-   "prefixes": ["/ppts/object"],
-   "disposition": "keep",
-   "reason": "浏览器直传，令牌即授权（HMAC 绑定 tenant/key/op/expiry），不能套会话认证。DELETE 默认不挂载，需 PPTS_OBJECT_ALLOW_DELETE=true（Phase 0.4）。"
-  }
- },
-
- "duplicates": [
-  {
-   "capability": "成员列表",
-   "rpc": "/ppts.v1.TenantService/Members",
-   "http": ["GET /members", "PUT /members/{userId}"],
-   "verdict": "rpc-unwired",
-   "reason": "实测：前端只用 HTTP（4 处引用），RPC 侧零调用。属后端已实现、前端未接线，按『未接线能力保留不删』处置，不计为缺陷。"
-  },
-  {
-   "capability": "成品读取",
-   "rpc": "/ppts.v1.ExportService/GetArtifact",
-   "http": ["GET /artifacts", "GET /artifacts/{id}/manifest", "DELETE /artifacts/{id}"],
-   "verdict": "rpc-unwired",
-   "reason": "实测：前端只用 HTTP（9 处引用），RPC 侧零调用。同上保留不删。"
-  },
-  {
-   "capability": "任务详情",
-   "rpc": "/ppts.v1.JobService/Get",
-   "http": ["GET /jobs/{jid}/detail", "GET /jobs/summary", "GET /jobs/page"],
-   "verdict": "true-duplicate",
-   "reason": "实测：两侧前端都在用。HTTP 的 detail 是控制台聚合视图（含 phase/步骤），RPC 的 Job 无这些字段，合并前须先扩 proto。"
-  },
-  {
-   "capability": "讲稿读写",
-   "rpc": "/ppts.v1.ScriptService/Get",
-   "http": ["GET /projects/{pid}/scripts", "POST /projects/{pid}/scripts/rewrite"],
-   "verdict": "true-duplicate",
-   "reason": "实测：两侧前端都在用。HTTP 的 /scripts 是按项目批量取（M7 为消除 O(N) 串行请求所加），RPC 侧无批量等价物。"
-  },
-  {
-   "capability": "配音估算 vs 草稿计数/过期",
-   "rpc": "/ppts.v1.NarrationService/Estimate",
-   "http": ["GET /projects/{pid}/narration/draft-count", "GET /projects/{pid}/narration/stale"],
-   "verdict": "not-a-duplicate",
-   "reason": "误判更正：Estimate 是费用估算，draft-count/stale 是编辑器加载态探测（已生成页数、讲稿是否过期），能力不同。前端对 narration/estimate 的 HTTP 调用数为 0，两者各自在用。"
-  },
-  {
-   "capability": "播放清单",
-   "rpc": "/ppts.v1.PlaybackService/GetManifest",
-   "http": ["GET /showcase/{publicId}/manifest"],
-   "verdict": "different-semantics",
-   "reason": "误判更正：RPC 侧需会话认证（登录用户播自己的作品），/showcase 侧匿名只读（凭不可反推 public_id 的公开分享）。两种授权语义无法互相替代，必须并存。"
-  }
- ]
+  "duplicates": [
+    {
+      "capability": "成员列表",
+      "rpc": "/ppts.v1.TenantService/Members",
+      "http": [
+        "GET /members",
+        "PUT /members/{userId}"
+      ],
+      "verdict": "rpc-unwired",
+      "reason": "实测：前端只用 HTTP（4 处引用），RPC 侧零调用。属后端已实现、前端未接线，按『未接线能力保留不删』处置，不计为缺陷。"
+    },
+    {
+      "capability": "成品读取",
+      "rpc": "/ppts.v1.ExportService/GetArtifact",
+      "http": [
+        "GET /artifacts",
+        "GET /artifacts/{id}/manifest",
+        "DELETE /artifacts/{id}"
+      ],
+      "verdict": "rpc-unwired",
+      "reason": "实测：前端只用 HTTP（9 处引用），RPC 侧零调用。同上保留不删。"
+    },
+    {
+      "capability": "任务详情",
+      "rpc": "/ppts.v1.JobService/Get",
+      "http": [
+        "GET /jobs/{jid}/detail",
+        "GET /jobs/summary",
+        "GET /jobs/page"
+      ],
+      "verdict": "true-duplicate",
+      "reason": "实测：两侧前端都在用。HTTP 的 detail 是控制台聚合视图（含 phase/步骤），RPC 的 Job 无这些字段，合并前须先扩 proto。"
+    },
+    {
+      "capability": "讲稿读写",
+      "rpc": "/ppts.v1.ScriptService/Get",
+      "http": [
+        "GET /projects/{pid}/scripts",
+        "POST /projects/{pid}/scripts/rewrite"
+      ],
+      "verdict": "true-duplicate",
+      "reason": "实测：两侧前端都在用。HTTP 的 /scripts 是按项目批量取（M7 为消除 O(N) 串行请求所加），RPC 侧无批量等价物。"
+    },
+    {
+      "capability": "配音估算 vs 草稿计数/过期",
+      "rpc": "/ppts.v1.NarrationService/Estimate",
+      "http": [
+        "GET /projects/{pid}/narration/draft-count",
+        "GET /projects/{pid}/narration/stale"
+      ],
+      "verdict": "not-a-duplicate",
+      "reason": "误判更正：Estimate 是费用估算，draft-count/stale 是编辑器加载态探测（已生成页数、讲稿是否过期），能力不同。前端对 narration/estimate 的 HTTP 调用数为 0，两者各自在用。"
+    },
+    {
+      "capability": "播放清单",
+      "rpc": "/ppts.v1.PlaybackService/GetManifest",
+      "http": [
+        "GET /showcase/{publicId}/manifest"
+      ],
+      "verdict": "different-semantics",
+      "reason": "误判更正：RPC 侧需会话认证（登录用户播自己的作品），/showcase 侧匿名只读（凭不可反推 public_id 的公开分享）。两种授权语义无法互相替代，必须并存。"
+    }
+  ]
 }

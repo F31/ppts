@@ -3,7 +3,7 @@ import {
   createGateway,
   deleteGateway,
   listGatewayCatalog,
-  listGateways,
+  listGatewaysDetailed,
   setDefaultGateway,
   testGateway,
   updateGateway,
@@ -69,7 +69,8 @@ function emptyFormFor(kind: GatewayKind, protocols: GatewayProtocol[]): FormStat
     visionModel: '',
     voice: '',
     options: { ...(defaults.options ?? {}) },
-    isDefault: true
+    isDefault: true,
+    enabled: true
   };
 }
 
@@ -79,6 +80,7 @@ export function ModelGatewayManager({ identity, kindFilter }: Props) {
   const effectiveScope: GatewayScope = identity.operator ? scope : 'tenant';
 
   const [gateways, setGateways] = useState<ModelGateway[]>([]);
+  const [effectiveDefaults, setEffectiveDefaults] = useState<Record<string, { name: string; source: 'tenant' | 'platform' } | null>>({});
   const [protocols, setProtocols] = useState<GatewayProtocol[]>(fallbackProtocols);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -107,11 +109,12 @@ export function ModelGatewayManager({ identity, kindFilter }: Props) {
     if (!silent) setLoading(true);
     setError('');
     try {
-      const [gws, catalog] = await Promise.all([
-        listGateways(identity, undefined, effectiveScope),
+      const [overview, catalog] = await Promise.all([
+        listGatewaysDetailed(identity, undefined, effectiveScope),
         listGatewayCatalog(identity).catch(() => [] as GatewayProtocol[])
       ]);
-      setGateways(gws);
+      setGateways(overview.gateways);
+      setEffectiveDefaults(overview.effectiveDefaults ?? {});
       if (catalog.length > 0) setProtocols(catalog);
     } catch (err) {
       const msg = err instanceof Error ? err.message : '';
@@ -188,7 +191,8 @@ export function ModelGatewayManager({ identity, kindFilter }: Props) {
       visionModel: gw.visionModel,
       voice: gw.voice,
       options: { ...defaultOptions, ...(gw.options ?? {}) },
-      isDefault: gw.isDefault
+      isDefault: gw.isDefault,
+      enabled: gw.enabled
     });
     setMode('edit');
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -197,6 +201,10 @@ export function ModelGatewayManager({ identity, kindFilter }: Props) {
   const submitForm = async (testAfter: boolean) => {
     if (!form) return;
     setFormError('');
+    if (form.isDefault && !form.enabled) {
+      setFormError(t('gateway.enableBeforeDefault'));
+      return;
+    }
     const options = form.provider === 'custom_http' ? form.options : undefined;
     setSaving(true);
     let saved: ModelGateway | null = null;
@@ -213,7 +221,8 @@ export function ModelGatewayManager({ identity, kindFilter }: Props) {
           visionModel: form.kind === 'llm' ? form.visionModel || undefined : undefined,
           voice: form.kind === 'tts' ? form.voice || undefined : undefined,
           options,
-          isDefault: form.isDefault
+          isDefault: form.isDefault,
+          enabled: form.enabled
         }, effectiveScope);
       } else {
         saved = await createGateway(identity, {
@@ -226,7 +235,8 @@ export function ModelGatewayManager({ identity, kindFilter }: Props) {
           visionModel: form.kind === 'llm' ? form.visionModel || undefined : undefined,
           voice: form.kind === 'tts' ? form.voice || undefined : undefined,
           options,
-          isDefault: form.isDefault
+          isDefault: form.isDefault,
+          enabled: form.enabled
         }, effectiveScope);
       }
       await load(true);
@@ -283,14 +293,26 @@ export function ModelGatewayManager({ identity, kindFilter }: Props) {
     }
   };
 
+  const toggleEnabled = async (gw: ModelGateway) => {
+    setError('');
+    try {
+      await updateGateway(identity, gw.name, { kind: gw.kind, version: gw.version, enabled: !gw.enabled }, effectiveScope);
+      await load(true);
+    } catch (err) {
+      setError(describeApiError(err, t('gateway.errSave'), t));
+    }
+  };
+
   const remove = async (gw: ModelGateway) => {
-    const ok = await confirmAsk({ kind: 'confirm', titleKey: 'gateway.deleteTitle', messageKey: 'gateway.deleteConfirm', messageValues: { name: gw.name, kind: gw.kind }, confirmKey: 'common.delete', danger: true });
+    const ok = await confirmAsk({ kind: 'confirm', titleKey: 'gateway.deleteTitle', messageKey: gw.isDefault ? 'gateway.deleteDefaultConfirm' : 'gateway.deleteConfirm', messageValues: { name: gw.name, kind: gw.kind }, confirmKey: 'common.delete', danger: true });
     if (!ok) return;
     setError('');
     try {
-      await deleteGateway(identity, gw.name, gw.kind, effectiveScope);
+      const res = await deleteGateway(identity, gw.name, gw.kind, effectiveScope);
       await load(true);
-      setNotice(t('models.deleteSuccess'));
+      setNotice(res.replacementDefault
+        ? t('gateway.deletedWithReplacement', { name: res.replacementDefault })
+        : res.fallbackToPlatform ? t('gateway.deletedFallbackPlatform') : t('models.deleteSuccess'));
     } catch (err) {
       setError(describeApiError(err, t('gateway.errDelete'), t));
     }
@@ -406,6 +428,13 @@ export function ModelGatewayManager({ identity, kindFilter }: Props) {
               <header className="mg-section-head"><h3>{t('models.defaultState')}</h3></header>
               <label className="mg-switch-row">
                 <div>
+                  <strong>{t('gateway.enabledLabel')}</strong>
+                  <span>{t('gateway.enableBeforeDefault')}</span>
+                </div>
+                <input type="checkbox" data-field="gateway-enabled" checked={form.enabled} onChange={(e) => setForm((c) => c ? { ...c, enabled: e.target.checked } : c)} />
+              </label>
+              <label className="mg-switch-row">
+                <div>
                   <strong>{t('gateway.setAsDefault')}</strong>
                   <span>{t('models.defaultSwitchHint')}</span>
                 </div>
@@ -463,6 +492,21 @@ export function ModelGatewayManager({ identity, kindFilter }: Props) {
         </div>
       )}
 
+      {!loading && !error && (
+        <p className="cell-sub gateway-effective-line" data-testid="gateway-effective-default">
+          {t('gateway.effectiveLabel')}：
+          {kindFilter === 'llm' ? (
+            effectiveDefaults.llm ? `${effectiveDefaults.llm.name}（${effectiveDefaults.llm.source === 'platform' ? t('gateway.effectiveSourcePlatform') : t('gateway.effectiveSourceTenant')}）` : t('gateway.noEffectiveDefault')
+          ) : (
+            <>
+              {t('gateway.kindTts')}：{effectiveDefaults.tts ? `${effectiveDefaults.tts.name}（${effectiveDefaults.tts.source === 'platform' ? t('gateway.effectiveSourcePlatform') : t('gateway.effectiveSourceTenant')}）` : t('gateway.noEffectiveDefault')}
+              {' · '}
+              {t('gateway.kindAsr')}：{effectiveDefaults.asr ? `${effectiveDefaults.asr.name}（${effectiveDefaults.asr.source === 'platform' ? t('gateway.effectiveSourcePlatform') : t('gateway.effectiveSourceTenant')}）` : t('gateway.noEffectiveDefault')}
+            </>
+          )}
+        </p>
+      )}
+
       <section className="mg-toolbar-card">
         <div className="mg-summary">
           <strong>{kindFilter === 'llm' ? t('models.tabText') : t('models.tabTts')}</strong>
@@ -507,6 +551,7 @@ export function ModelGatewayManager({ identity, kindFilter }: Props) {
               runTest={runTest}
               startEdit={startEdit}
               makeDefault={makeDefault}
+              toggleEnabled={toggleEnabled}
               remove={remove}
             />
           ))}

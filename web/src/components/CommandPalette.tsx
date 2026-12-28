@@ -5,6 +5,7 @@ import { useDialogA11y } from '../a11y';
 import { can } from '../permissions';
 import { Icon, type IconName } from './Icon';
 import { primaryNav, settingsMenus } from '../AppShell';
+import { useSession } from '../session';
 import type { Role } from '../types';
 
 type Command = {
@@ -15,7 +16,7 @@ type Command = {
   icon: IconName;
 };
 
-function buildCommands(role: Role | undefined, roleReady: boolean, t: (key: string) => string): Command[] {
+function buildCommands(role: Role | undefined, roleReady: boolean, t: (key: string) => string, features?: Record<string, boolean>, personalTenant = false): Command[] {
   const cmds: Command[] = [];
   const settingsHome = settingsMenus.find((m) => can(role, m.need))?.to ?? '/settings/usage';
   for (const item of primaryNav) {
@@ -25,12 +26,16 @@ function buildCommands(role: Role | undefined, roleReady: boolean, t: (key: stri
     cmds.push({ id: `nav:${item.key}`, label: t(item.labelKey), to, section: 'nav', icon: item.icon });
   }
   for (const item of settingsMenus) {
+    if (item.hideForPersonal && personalTenant) continue;
+    if (item.key === 'public' && features?.public_area === false) continue;
     if (roleReady && can(role, item.need)) {
       cmds.push({ id: `settings:${item.key}`, label: t(item.labelKey), to: item.to, section: 'nav', icon: item.icon });
     }
   }
   cmds.push({ id: 'action:newProject', label: t('palette.newProject'), to: '/projects', section: 'actions', icon: 'plus' });
-  cmds.push({ id: 'action:explore', label: t('palette.explore'), to: '/explore', section: 'actions', icon: 'globe' });
+  if (features?.public_area !== false) {
+    cmds.push({ id: 'action:explore', label: t('palette.explore'), to: '/explore', section: 'actions', icon: 'globe' });
+  }
   return cmds;
 }
 
@@ -46,6 +51,7 @@ export function CommandPalette({
   roleReady?: boolean;
 }) {
   const { t } = useI18n();
+  const { features, identity: sessionIdentity } = useSession();
   const dialogRef = useDialogA11y<HTMLDivElement>(onClose, open);
   const [query, setQuery] = useState('');
   const [sel, setSel] = useState(0);
@@ -59,7 +65,10 @@ export function CommandPalette({
     }
   }, [open]);
 
-  const commands = useMemo(() => buildCommands(role, roleReady, t), [role, roleReady, t]);
+  const commands = useMemo(
+    () => buildCommands(role, roleReady, t, features, sessionIdentity?.tenantType === 'personal'),
+    [role, roleReady, t, features, sessionIdentity?.tenantType]
+  );
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q) return commands;

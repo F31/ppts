@@ -22,10 +22,11 @@ type GatewayCardProps = {
   runTest: (gw: ModelGateway) => unknown;
   startEdit: (gw: ModelGateway) => void;
   makeDefault: (gw: ModelGateway) => unknown;
+  toggleEnabled: (gw: ModelGateway) => unknown;
   remove: (gw: ModelGateway) => unknown;
 };
 
-export function GatewayCard({ gw, result, testing, protocolLabel, t, runTest, startEdit, makeDefault, remove }: GatewayCardProps) {
+export function GatewayCard({ gw, result, testing, protocolLabel, t, runTest, startEdit, makeDefault, toggleEnabled, remove }: GatewayCardProps) {
   const health = gatewayHealth(gw, result);
   const cloneCapable = gw.kind === 'tts' && gatewaySupportsVoiceClone(gw);
   const shared = isPlatformShared(gw);
@@ -80,8 +81,9 @@ export function GatewayCard({ gw, result, testing, protocolLabel, t, runTest, st
                         {t('models.editWord')}
                       </button>
                       {!gw.isDefault && (
-                        <button type="button" onClick={() => makeDefault(gw)}>{t('gateway.setDefault')}</button>
+                        <button type="button" disabled={!gw.enabled} title={!gw.enabled ? t('gateway.enableBeforeDefault') : undefined} onClick={() => makeDefault(gw)}>{t('gateway.setDefault')}</button>
                       )}
+                      <button type="button" data-action="toggle-gateway-enabled" onClick={() => toggleEnabled(gw)}>{gw.enabled ? t('gateway.disableAction') : t('gateway.enableAction')}</button>
                       <button type="button" className="mg-danger-btn" data-action="delete-gateway" onClick={() => remove(gw)}>{t('common.delete')}</button>
                     </div>
                   )}

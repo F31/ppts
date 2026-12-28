@@ -22,6 +22,8 @@ export type Session = {
   capabilities?: readonly string[];
   limits?: SessionLimits;
   features?: Record<string, boolean>;
+  /** 重新从 /auth/session 拉取角色、能力与 features（403 权限变更同步时调用）。 */
+  refreshSession?: () => Promise<void>;
 };
 
 export const SessionContext = createContext<Session | null>(null);

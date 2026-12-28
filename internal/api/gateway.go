@@ -172,6 +172,7 @@ func (h *GatewayHandler) list(w http.ResponseWriter, r *http.Request) {
 	}
 	// 空列表编码成 [] 而不是 null：前端拿到 null 时会分成"没配"和"请求失败"两种分支。
 	out := make([]gatewayView, 0, 4)
+	effective := map[string]any{}
 	for _, k := range kinds {
 		own, err := h.store.List(r.Context(), p.TenantID, k)
 		if err != nil {
@@ -188,6 +189,7 @@ func (h *GatewayHandler) list(w http.ResponseWriter, r *http.Request) {
 		// 同 (kind,name) 已被租户行占用时跳过：运行时 Resolve/ResolveModel 都是租户行优先，
 		// 列表若把两行同名都列出来，用户会以为平台那行也在生效，排查时反而被误导。
 		if p.TenantID == gateway.PlatformTenantID {
+			effective[string(k)] = effectiveDefaultFor(own, nil, gatewaySourcePlatform)
 			continue
 		}
 		shared, err := h.store.List(r.Context(), gateway.PlatformTenantID, k)
@@ -201,8 +203,9 @@ func (h *GatewayHandler) list(w http.ResponseWriter, r *http.Request) {
 			}
 			out = append(out, *newGatewayView(gw, gatewaySourcePlatform))
 		}
+		effective[string(k)] = effectiveDefaultFor(own, shared, gatewaySourceTenant)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"gateways": out})
+	writeJSON(w, http.StatusOK, map[string]any{"gateways": out, "effectiveDefaults": effective})
 }
 
 func (h *GatewayHandler) create(w http.ResponseWriter, r *http.Request) {
@@ -221,6 +224,10 @@ func (h *GatewayHandler) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	wasDefault := req.IsDefault != nil && *req.IsDefault
+	if wasDefault && !gw.Enabled {
+		writeDefaultGatewayError(w, "禁用的模型不能设为默认，请先启用后再设为默认")
+		return
+	}
 	gw.IsDefault = false
 	if err := h.store.Create(r.Context(), gw, req.APIKey); err != nil {
 		http.Error(w, `{"code":"internal","message":"failed to create gateway"}`, http.StatusInternalServerError)
@@ -322,6 +329,14 @@ func (h *GatewayHandler) update(w http.ResponseWriter, r *http.Request) {
 	if req.Enabled != nil {
 		gw.Enabled = *req.Enabled
 	}
+	if !gw.Enabled && gw.IsDefault {
+		writeDefaultGatewayError(w, "默认模型必须保持启用状态，请先切换默认模型后再停用")
+		return
+	}
+	if cur.IsDefault && req.IsDefault != nil && !*req.IsDefault {
+		writeDefaultGatewayError(w, "当前模型是默认模型，请先用「设为默认」切换其他已启用模型后再取消默认")
+		return
+	}
 	var saveErr error
 	if oldKind != kind {
 		saveErr = h.store.ChangeKind(r.Context(), gw, oldKind, req.APIKey)
@@ -363,6 +378,38 @@ func (h *GatewayHandler) delete(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"code":"invalid","message":"kind query param is required (tts|llm|asr)"}`, http.StatusBadRequest)
 		return
 	}
+	cur, err := h.store.Get(r.Context(), p.TenantID, name, kind)
+	if err != nil {
+		if errors.Is(err, gateway.ErrNotFound) {
+			http.Error(w, `{"code":"not_found","message":"gateway not found"}`, http.StatusNotFound)
+			return
+		}
+		http.Error(w, `{"code":"internal","message":"failed to load gateway"}`, http.StatusInternalServerError)
+		return
+	}
+	replacement := ""
+	fallback := false
+	if cur != nil && cur.IsDefault {
+		own, lerr := h.store.List(r.Context(), p.TenantID, kind)
+		if lerr != nil {
+			http.Error(w, `{"code":"internal","message":"failed to list gateways"}`, http.StatusInternalServerError)
+			return
+		}
+		repl, perr := pickGatewayReplacement(own, name, strings.TrimSpace(r.URL.Query().Get("replacement")))
+		if perr != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"code": "invalid", "message": perr.Error()})
+			return
+		}
+		if repl != "" {
+			if serr := h.store.SetDefault(r.Context(), p.TenantID, repl, kind); serr != nil {
+				http.Error(w, `{"code":"internal","message":"failed to switch default before delete"}`, http.StatusInternalServerError)
+				return
+			}
+			replacement = repl
+		} else {
+			fallback = p.TenantID != gateway.PlatformTenantID
+		}
+	}
 	if err := h.store.Delete(r.Context(), p.TenantID, name, kind); err != nil {
 		if errors.Is(err, gateway.ErrNotFound) {
 			http.Error(w, `{"code":"not_found","message":"gateway not found"}`, http.StatusNotFound)
@@ -372,6 +419,7 @@ func (h *GatewayHandler) delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = h.record(r, p, "gateway.delete", name, map[string]any{"kind": string(kind)})
+	setGatewayDeleteHeaders(w, replacement, fallback)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -384,6 +432,19 @@ func (h *GatewayHandler) setDefault(w http.ResponseWriter, r *http.Request) {
 	kind, _ := parseKind(r.URL.Query().Get("kind"))
 	if kind == "" {
 		http.Error(w, `{"code":"invalid","message":"kind query param is required (tts|llm|asr)"}`, http.StatusBadRequest)
+		return
+	}
+	target, gerr := h.store.Get(r.Context(), p.TenantID, name, kind)
+	if gerr != nil {
+		if errors.Is(gerr, gateway.ErrNotFound) {
+			http.Error(w, `{"code":"not_found","message":"gateway not found"}`, http.StatusNotFound)
+			return
+		}
+		http.Error(w, `{"code":"internal","message":"failed to load gateway"}`, http.StatusInternalServerError)
+		return
+	}
+	if target == nil || !target.Enabled {
+		writeDefaultGatewayError(w, "禁用的模型不能设为默认，请先启用该模型")
 		return
 	}
 	if err := h.store.SetDefault(r.Context(), p.TenantID, name, kind); err != nil {

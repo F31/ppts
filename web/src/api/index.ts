@@ -19,8 +19,8 @@ export type { NarrationEstimate, ProjectArtifact, LibraryArtifact, NarrationSlid
 export { createUpload, uploadToURL, completeUpload, abortUpload } from './upload';
 export type { UploadSession, CompletedUpload } from './upload';
 export { listAuditEvents, listAuditArchives, sha256Hex } from './audit';
-export { listGateways, listGatewayCatalog, createGateway, updateGateway, deleteGateway, setDefaultGateway, testGateway } from './gateway';
-export type { ModelGateway, GatewayProtocol, GatewayKind, GatewayOptions, GatewayTestResult, GatewayScope } from './gateway';
+export { listGateways, listGatewaysDetailed, listGatewayCatalog, createGateway, updateGateway, deleteGateway, setDefaultGateway, testGateway } from './gateway';
+export type { ModelGateway, GatewayProtocol, GatewayKind, GatewayOptions, GatewayTestResult, GatewayScope, EffectiveGatewayDefault, GatewayDeleteResult } from './gateway';
 export { getImportReport } from './report';
 export type { ImportReport, ImportReportPage, ImportReportRevision, ImportReportResponse, ImportFinding, ImportFeatures } from './report';
 export { getVoiceSettings, saveVoiceSettings, listVoiceModels, previewVoice } from './voice';
@@ -49,3 +49,7 @@ export type { MessageEmailConfig, MessageSMSConfig, MessageChannels, EmailChanne
 // ConnectError 由 core.ts 定义（P2-C1 把错误处理从业务 API 层降到 HTTP 核心层），
 // 仍从这里转出以保持既有 import 路径不变；新代码建议直接从 ./core 引入。
 export { ConnectError } from '../core';
+export { createTenantInvite, listTenantInvites, revokeTenantInvite, getPublicInvitation, registerByInvitation } from './invite';
+export type { TenantInvitation, CreateInvitationResult, PublicInvitation, InvitationAuthResult } from './invite';
+export { listProjectCollaborators, addProjectCollaborator, updateProjectCollaboratorRole, removeProjectCollaborator, listProjectShareLinks, createProjectShareLink, revokeProjectShareLink, collaboratorRoles } from './collaboration';
+export type { ProjectCollaborator, ProjectShareLink } from './collaboration';

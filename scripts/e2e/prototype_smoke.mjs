@@ -364,7 +364,7 @@ await check('AppShell 个人资料弹窗四个输入可修改且不崩溃（Reac
   await ev(`document.querySelector('[data-action="open-user-menu"]').click()`);
   await sleep(120);
   await ev(`document.querySelector('[data-action="open-profile"]').click()`);
-  await waitFor(() => ev(`!!document.querySelector('input[data-field="fullName"]')`), { label: '个人资料弹窗打开' });
+  await waitFor(() => ev(`!!document.querySelector('input[data-field="fullName"]') && !document.querySelector('input[data-field="fullName"]').disabled`), { label: '个人资料弹窗打开且档案加载完成' });
   await ev(`(() => {
     const setV = (sel, v) => { const el = document.querySelector(sel); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, v); el.dispatchEvent(new Event('input', { bubbles: true })); };
     setV('input[data-field="fullName"]', '资料验收姓名');

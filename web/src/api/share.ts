@@ -2,11 +2,8 @@
 //
 // P2-C2：本文件是原 `src/api.ts` 的一部分，按域拆出，便于按功能定位而不是在近两千行里翻找。
 //
-// 范围说明：项目级「私密分享与协作者」管理端接口（/projects/{pid}/shares 与
-// /collaborators）曾在这里有完整封装，其唯一调用方 ShareDialog 在账号分叉
-// （c460bf2）后已从路由树摘除，接口随之成为死代码并已删除。匿名侧的 /shared/{token}
-// 仍在使用中，因此本文件保留匿名取数与 shareUrl。要恢复管理端，从 git 历史取回
-// ShareDialog.tsx 与对应的七个函数即可。
+// 范围说明：本文件只保留匿名播放侧的 /shared/{token} 取数与 shareUrl 拼接。
+// 项目级「协作者与私密分享链接」管理端接口在 ./collaboration.ts（由 ProjectCollaborationPanel 使用）。
 
 import { requestJSON } from '../core';
 import type { PlaybackManifest, SharedMeta } from '../types';

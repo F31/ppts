@@ -16,7 +16,7 @@ var capabilityMinRole = map[string]membership.Role{
 	"script.review":      membership.RoleReviewer,
 	"narration.read":     membership.RoleEditor,
 	"narration.generate": membership.RoleEditor,
-	"artifact.list":      membership.RoleEditor,
+	"artifact.list":      membership.RoleViewer,
 	"export.create":      membership.RoleEditor,
 	"artifact.download":  membership.RoleViewer,
 	"job.control":        membership.RoleEditor,

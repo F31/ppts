@@ -3,7 +3,7 @@
 // 协议、默认模板与能力清单由后端目录接口下发（GET /api/model-gateways/catalog），
 // 前端不再硬编码「哪些 provider 支持什么能力」。
 
-import { requestJSON } from '../core';
+import { requestJSON, requestRaw } from '../core';
 import type { ClientIdentity } from './identity';
 import { identityHeaders } from './identity';
 
@@ -89,15 +89,33 @@ export async function listGatewayCatalog(identity: ClientIdentity): Promise<Gate
   return data.protocols ?? [];
 }
 
-export async function listGateways(identity: ClientIdentity, kind?: GatewayKind, scope: GatewayScope = 'tenant'): Promise<ModelGateway[]> {
+export type EffectiveGatewayDefault = { name: string; source: 'tenant' | 'platform' };
+
+export async function listGatewaysDetailed(
+  identity: ClientIdentity,
+  kind?: GatewayKind,
+  scope: GatewayScope = 'tenant'
+): Promise<{ gateways: ModelGateway[]; effectiveDefaults: Record<string, EffectiveGatewayDefault | null> }> {
   const suffix = `?scope=${scope}${kind ? `&kind=${kind}` : ''}`;
-  const data = (await gatewayPath(identity, 'GET', `/api/model-gateways${suffix}`)) as { gateways?: ModelGateway[] };
-  return data.gateways ?? [];
+  const data = (await gatewayPath(identity, 'GET', `/api/model-gateways${suffix}`)) as {
+    gateways?: ModelGateway[];
+    effectiveDefaults?: Record<string, EffectiveGatewayDefault | null>;
+  };
+  return { gateways: data.gateways ?? [], effectiveDefaults: data.effectiveDefaults ?? {} };
 }
+
+export async function listGateways(identity: ClientIdentity, kind?: GatewayKind, scope: GatewayScope = 'tenant'): Promise<ModelGateway[]> {
+  return (await listGatewaysDetailed(identity, kind, scope)).gateways;
+}
+
+export type GatewayDeleteResult = {
+  replacementDefault?: string;
+  fallbackToPlatform: boolean;
+};
 
 export async function createGateway(
   identity: ClientIdentity,
-  input: { kind: GatewayKind; name: string; baseUrl: string; apiKey: string; model: string; provider?: string; visionModel?: string; voice?: string; sampleRate?: number; options?: GatewayOptions; isDefault?: boolean },
+  input: { kind: GatewayKind; name: string; baseUrl: string; apiKey: string; model: string; provider?: string; visionModel?: string; voice?: string; sampleRate?: number; options?: GatewayOptions; isDefault?: boolean; enabled?: boolean },
   scope: GatewayScope = 'tenant'
 ): Promise<ModelGateway> {
   const data = (await gatewayPath(identity, 'POST', `/api/model-gateways?scope=${scope}`, input)) as { gateway?: ModelGateway };
@@ -114,8 +132,18 @@ export async function updateGateway(
   return data.gateway!;
 }
 
-export async function deleteGateway(identity: ClientIdentity, name: string, kind: GatewayKind, scope: GatewayScope = 'tenant'): Promise<void> {
-  await gatewayPath(identity, 'DELETE', `/api/model-gateways/${encodeURIComponent(name)}?kind=${kind}&scope=${scope}`);
+export async function deleteGateway(identity: ClientIdentity, name: string, kind: GatewayKind, scope: GatewayScope = 'tenant'): Promise<GatewayDeleteResult> {
+  const res = await requestRaw({
+    method: 'DELETE',
+    url: `/api/model-gateways/${encodeURIComponent(name)}?kind=${kind}&scope=${scope}`,
+    headers: { ...identityHeaders(identity) },
+    label: `DELETE ${name}`
+  });
+  const rawRepl = res.headers.get('x-ppts-replacement-default');
+  return {
+    replacementDefault: rawRepl ? decodeURIComponent(rawRepl) : undefined,
+    fallbackToPlatform: res.headers.get('x-ppts-fallback-to-platform') === 'true'
+  };
 }
 
 export async function setDefaultGateway(identity: ClientIdentity, name: string, kind: GatewayKind, scope: GatewayScope = 'tenant'): Promise<void> {

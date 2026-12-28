@@ -103,6 +103,9 @@ export type JobDetail = {
   // stepsError：'unsupported'（后端 store 未提供步骤读取能力）| 'load_failed'（读取失败）。
   // 非空时 steps 必为空数组，界面必须显示原因，不得显示成"没有步骤"。
   stepsError?: string;
+  // artifactId：导出任务成功时对应的成品 ID（来自步骤 result_ref），供任务详情直接下载/预览。
+  artifactId?: string;
+  state?: string;
 };
 
 export async function getJobDetail(identity: ClientIdentity, jobId: string): Promise<JobDetail> {
@@ -120,7 +123,7 @@ export async function getJobsSummary(
 }
 
 // ---- B4-M6b：任务列表的筛选 / 排序 / 翻页（原生 HTTP 端点）----
-// 为什么不复用 listJobsPage（proto JobService.List）：本环境 protoc 不可用，无法为它加
+// 为什么不复用 listJobsPage（proto JobService.List）：沿用既有原生 HTTP 契约，端点可带
 // sort/phase 参数；此端点还改用 (排序键, id) 的 keyset 游标，翻页不受并发插入影响。
 
 export type JobListSort = 'created' | 'updated' | 'phase' | 'pages';
