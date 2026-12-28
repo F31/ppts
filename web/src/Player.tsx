@@ -250,13 +250,18 @@ export function Player({ manifest, activeSlideId, activeSlideIndex = -1, activeI
     };
   }, [activeSegIdx, seekNonce, hasAudio, audioSegments]);
 
-  // 播放/暂停与倍速 effect：只在用户切换播放状态或倍速时执行，不在时钟帧里重复 audio.play()。
+  // 播放/暂停与倍速 effect：只在播放状态、倍速、段索引或显式跳转变化时执行，绝不随 10Hz 时钟帧重复 play()。
   useEffect(() => {
     const audio = audioRef.current;
     if (!hasAudio || !audio) return;
     audio.playbackRate = speed;
-    if (!playing) audio.pause();
-  }, [playing, speed, hasAudio]);
+    if (!playing) {
+      audio.pause();
+      return;
+    }
+    // seek 偏移进行中由切源 effect 的 applyOffset 在落好 currentTime 后负责 play，避免从 0 抢播。
+    if (!seekingRef.current) void audio.play().catch(() => {});
+  }, [playing, speed, activeSegIdx, seekNonce, hasAudio]);
 
   // 主时钟：rAF 读取音频真实位置，但 React state 按 100ms 量子节流（10Hz）+ 跨段立即提交。
   // 中文字级高亮每字约 150–300ms，10Hz 采样足以逐字平滑高亮，避免 60fps 全组件重渲染。
