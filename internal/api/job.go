@@ -183,8 +183,6 @@ func (s *JobService) WatchEvents(ctx context.Context, req *connect.Request[pptsv
 	if !ok {
 		return connect.NewError(connect.CodeUnimplemented, errors.New("WatchEvents is not supported by the configured job store"))
 	}
-	// 经 Nginx 反代时提示关闭代理缓冲（配合站点配置中的 WatchEvents 专用 location）。
-	stream.Header().Set("X-Accel-Buffering", "no")
 	afterSeq := req.Msg.GetAfterSeq()
 	ticker := time.NewTicker(watchEventsPollInterval)
 	defer ticker.Stop()
